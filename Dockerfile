@@ -8,7 +8,9 @@ COPY package.json package-lock.json ./
 COPY apps/api/package.json apps/api/package.json
 COPY apps/web/package.json apps/web/package.json
 
-RUN npm ci --include=dev
+# Resolve Linux x64 optional native binaries (esbuild, lightningcss, tailwind oxide, napi-rs canvas) cleanly
+RUN rm -f package-lock.json \
+    && npm install --include=dev --no-audit --no-fund
 
 RUN ./node_modules/.bin/playwright install --with-deps chromium \
     && rm -rf /var/lib/apt/lists/*
