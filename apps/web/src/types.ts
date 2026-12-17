@@ -332,4 +332,5 @@ export type AgentStreamEvent =
   | { type: 'state'; snapshot: Omit<AgentSessionSnapshot, 'latestFrame'> }
   | { type: 'frame'; data: string; width: number; height: number; url: string; title: string }
   | { type: 'cursor'; cursor: AgentCursorState }
+  | { type: 'pong'; ts: number }
   | { type: 'error'; error: string };

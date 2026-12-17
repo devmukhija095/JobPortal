@@ -148,9 +148,12 @@ export function registerAgentRoutes(
     const initialUrl = typeof query?.url === 'string' && query.url.trim() ? query.url.trim() : undefined;
 
     const sendSafe = (payload: unknown) => {
-      if (socket.readyState === 1) {
-        socket.send(JSON.stringify(payload));
+      if (socket.readyState !== 1) return;
+      const evType = (payload as { type?: string } | null)?.type;
+      if (evType === 'frame' && socket.bufferedAmount > 256 * 1024) {
+        return;
       }
+      socket.send(JSON.stringify(payload));
     };
 
     const snapshot = await agent.ensureSession(user, platform, initialUrl, {
@@ -165,7 +168,9 @@ export function registerAgentRoutes(
     socket.on('message', async (raw: { toString(): string }) => {
       try {
         const msg = JSON.parse(raw.toString()) as Record<string, unknown>;
-        if (msg.type === 'mouse') {
+        if (msg.type === 'ping') {
+          sendSafe({ type: 'pong', ts: Date.now() });
+        } else if (msg.type === 'mouse') {
           await agent.forwardMouse(user, platform, {
             action: (msg.action as 'move' | 'click' | 'dblclick' | 'down' | 'up') || 'click',
             x: Number(msg.x ?? 0),
@@ -323,6 +328,33 @@ export function registerAgentRoutes(
       return reply.code(400).send({ error: 'Unknown platform' });
     }
     const snapshot = await agent.saveSession(req.authUser!, parsedPlatform.data);
+    return { snapshot };
+  });
+
+  app.post('/api/agent/:platform/import-session', { preHandler: [requireAuth] }, async (req, reply) => {
+    const parsedPlatform = PlatformSchema.safeParse((req.params as { platform: string }).platform);
+    if (!parsedPlatform.success) {
+      return reply.code(400).send({ error: 'Unknown platform' });
+    }
+    const parsed = z.object({ rawCookies: z.string().min(3).max(500_000) }).safeParse(req.body ?? {});
+    if (!parsed.success) {
+      return reply.code(400).send({ error: 'Paste exported cookies JSON or a raw Cookie header.' });
+    }
+    try {
+      return await agent.importSessionCookies(req.authUser!, parsedPlatform.data, parsed.data.rawCookies);
+    } catch (err) {
+      return reply.code(400).send({
+        error: err instanceof Error ? err.message : 'Unable to import session cookies',
+      });
+    }
+  });
+
+  app.post('/api/agent/:platform/restart', { preHandler: [requireAuth] }, async (req, reply) => {
+    const parsedPlatform = PlatformSchema.safeParse((req.params as { platform: string }).platform);
+    if (!parsedPlatform.success) {
+      return reply.code(400).send({ error: 'Unknown platform' });
+    }
+    const snapshot = await agent.restartSession(req.authUser!, parsedPlatform.data);
     return { snapshot };
   });
 

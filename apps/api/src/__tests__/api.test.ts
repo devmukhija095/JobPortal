@@ -3030,3 +3030,136 @@ Portfolio: https://aaravmehta.dev
     await fs.rm(tmpDir, { recursive: true, force: true });
   }
 });
+
+test('portal login URLs, Chromium channel order, and Chrome cookie import work cleanly', async () => {
+  const { parseAndNormalizeImportedCookies } = await import('../services/browser-agent.service.js');
+  const { env, resolveChromiumChannels, getChromiumLaunchArgs } = await import('../config/env.js');
+
+  const cutshort = ALL_PLATFORM_ADAPTERS.find((p) => p.id === 'cutshort');
+  const yc = ALL_PLATFORM_ADAPTERS.find((p) => p.id === 'workatastartup');
+  const weekday = ALL_PLATFORM_ADAPTERS.find((p) => p.id === 'weekday');
+  const internshala = ALL_PLATFORM_ADAPTERS.find((p) => p.id === 'internshala');
+  assert.equal(cutshort?.loginUrl, 'https://cutshort.io/');
+  assert.equal(yc?.loginUrl, 'https://www.workatastartup.com/');
+  assert.equal(weekday?.loginUrl, 'https://jobs.weekday.works/');
+  assert.equal(internshala?.loginUrl, 'https://internshala.com/login/user');
+
+  const prevChannel = env.BROWSER_CHANNEL;
+  try {
+    env.BROWSER_CHANNEL = '';
+    const containerChannels = resolveChromiumChannels();
+    assert.equal(containerChannels[0], 'chromium');
+  } finally {
+    env.BROWSER_CHANNEL = prevChannel;
+  }
+  assert.ok(resolveChromiumChannels().includes('chromium'));
+  assert.ok(getChromiumLaunchArgs().includes('--disable-blink-features=AutomationControlled'));
+
+  // 1) Cookie-Editor JSON array format
+  const fromJsonArray = parseAndNormalizeImportedCookies(
+    JSON.stringify([
+      {
+        name: 'li_at',
+        value: 'AQEDATestToken123',
+        domain: '.linkedin.com',
+        path: '/',
+        secure: true,
+        httpOnly: true,
+        sameSite: 'no_restriction',
+      },
+    ]),
+    'linkedin.com',
+  );
+  assert.equal(fromJsonArray.cookies.length, 1);
+  assert.equal(fromJsonArray.cookies[0].name, 'li_at');
+  assert.equal(fromJsonArray.cookies[0].sameSite, 'None');
+
+  // 2) Playwright storageState object format
+  const fromStorageState = parseAndNormalizeImportedCookies(
+    JSON.stringify({
+      cookies: [
+        {
+          name: 'JSESSIONID',
+          value: 'ajax:123',
+          domain: '.linkedin.com',
+          path: '/',
+          expires: -1,
+          httpOnly: false,
+          secure: true,
+          sameSite: 'Lax',
+        },
+      ],
+      origins: [],
+    }),
+    'linkedin.com',
+  );
+  assert.equal(fromStorageState.cookies.length, 1);
+  assert.equal(fromStorageState.cookies[0].name, 'JSESSIONID');
+
+  // 3) Raw Cookie header format
+  const fromHeader = parseAndNormalizeImportedCookies(
+    'Cookie: li_at=abc123; bcookie="v=2&xyz"',
+    'linkedin.com',
+  );
+  assert.equal(fromHeader.cookies.length, 2);
+  assert.equal(fromHeader.cookies[0].domain, '.linkedin.com');
+
+  assert.throws(() => parseAndNormalizeImportedCookies('not-valid-cookie-text', 'linkedin.com'));
+
+  // 4) API routes: /api/agent/:platform/import-session and validation
+  const tmpDir = await fs.mkdtemp(path.join(os.tmpdir(), 'jobportal-cookie-import-'));
+  const { app } = await buildApp({ logger: false, dataDir: tmpDir });
+  try {
+    const signup = await app.inject({
+      method: 'POST',
+      url: '/api/auth/signup',
+      payload: { email: 'cookie.tester@example.com', password: 'password123' },
+    });
+    assert.equal(signup.statusCode, 201);
+    const token = signup.json().user.accessToken as string;
+
+    const badReq = await app.inject({
+      method: 'POST',
+      url: '/api/agent/linkedin/import-session',
+      headers: { authorization: `Bearer ${token}` },
+      payload: { rawCookies: 'invalid' },
+    });
+    assert.equal(badReq.statusCode, 400);
+
+    const goodReq = await app.inject({
+      method: 'POST',
+      url: '/api/agent/linkedin/import-session',
+      headers: { authorization: `Bearer ${token}` },
+      payload: {
+        rawCookies: JSON.stringify([
+          { name: 'li_at', value: 'AQEDACookieImport', domain: '.linkedin.com', path: '/' },
+        ]),
+      },
+    });
+    assert.equal(goodReq.statusCode, 200);
+    assert.equal(goodReq.json().importedCount, 1);
+    assert.equal(goodReq.json().snapshot?.platform, 'linkedin');
+    assert.equal(goodReq.json().snapshot?.sessionSaved, true);
+
+    const platformsRes = await app.inject({
+      method: 'GET',
+      url: '/api/platforms',
+      headers: { authorization: `Bearer ${token}` },
+    });
+    assert.equal(platformsRes.statusCode, 200);
+    const liPlatform = platformsRes
+      .json()
+      .platforms.find((p: { platform: string }) => p.platform === 'linkedin');
+    assert.equal(liPlatform?.sessionSaved, true);
+
+    const badRestart = await app.inject({
+      method: 'POST',
+      url: '/api/agent/not_a_real_platform/restart',
+      headers: { authorization: `Bearer ${token}` },
+    });
+    assert.equal(badRestart.statusCode, 400);
+  } finally {
+    await app.close();
+    await fs.rm(tmpDir, { recursive: true, force: true });
+  }
+});

@@ -1,4 +1,4 @@
-import { KeyRound, ListOrdered, Sparkles, X } from 'lucide-react';
+import { Cookie, KeyRound, ListOrdered, RotateCw, Sparkles, X } from 'lucide-react';
 import { AnimatePresence, motion } from 'motion/react';
 import { useCallback, useEffect, useRef, useState, type KeyboardEvent, type WheelEvent } from 'react';
 import { NavLink } from 'react-router-dom';
@@ -159,27 +159,41 @@ export function PlatformAgentStudioPage({
   const [newJobUrl, setNewJobUrl] = useState('');
   const [toastError, setToastError] = useState('');
   const [toastInfo, setToastInfo] = useState('');
+  const [cookieModalOpen, setCookieModalOpen] = useState(false);
+  const [cookieInput, setCookieInput] = useState('');
+  const [importingCookies, setImportingCookies] = useState(false);
+  const [restartingBrowser, setRestartingBrowser] = useState(false);
+  const [slowLoadHint, setSlowLoadHint] = useState(false);
 
   const wsRef = useRef<WebSocket | null>(null);
   const viewportRef = useRef<HTMLDivElement | null>(null);
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
-  const streamImgRef = useRef<HTMLImageElement | null>(null);
   const chatEndRef = useRef<HTMLDivElement | null>(null);
   const pendingFrameRef = useRef<string | null>(null);
   const frameRafRef = useRef<number>(0);
+  const frameSeqRef = useRef<number>(0);
+  const hasFirstFrameRef = useRef<boolean>(false);
+  const urlInputFocusedRef = useRef<boolean>(false);
+  const lastJobsSyncRef = useRef<{ extracted: number; completed: number }>({
+    extracted: 0,
+    completed: -1,
+  });
 
   const paintFrameNow = useCallback((b64: string) => {
     const canvas = canvasRef.current;
     if (!canvas || !b64) return;
-    if (!streamImgRef.current) {
-      streamImgRef.current = new Image();
-    }
-    const img = streamImgRef.current;
+    const seq = ++frameSeqRef.current;
+    const img = new Image();
     img.onload = () => {
-      const ctx = canvas.getContext('2d');
+      if (seq < frameSeqRef.current - 2) return;
+      const target = canvasRef.current;
+      const ctx = target?.getContext('2d');
       if (!ctx) return;
       ctx.drawImage(img, 0, 0, VIEWPORT_W, VIEWPORT_H);
-      setHasFirstFrame(true);
+      if (!hasFirstFrameRef.current) {
+        hasFirstFrameRef.current = true;
+        setHasFirstFrame(true);
+      }
     };
     img.src = `data:image/jpeg;base64,${b64}`;
   }, []);
@@ -223,7 +237,14 @@ export function PlatformAgentStudioPage({
   }, [loadJobs]);
 
   useEffect(() => {
+    hasFirstFrameRef.current = false;
     setHasFirstFrame(false);
+    setSlowLoadHint(false);
+    lastJobsSyncRef.current = { extracted: 0, completed: -1 };
+    const timer = window.setTimeout(() => {
+      if (!hasFirstFrameRef.current) setSlowLoadHint(true);
+    }, 6000);
+    return () => window.clearTimeout(timer);
   }, [platform]);
 
   useEffect(() => {
@@ -234,6 +255,7 @@ export function PlatformAgentStudioPage({
     let disposed = false;
     let reconnectTimer: number | null = null;
     let connectTimer: number | null = null;
+    let heartbeatTimer: number | null = null;
 
     const connect = () => {
       if (disposed) return;
@@ -247,19 +269,26 @@ export function PlatformAgentStudioPage({
         }
         setWsConnected(true);
         setToastError('');
+        if (heartbeatTimer) window.clearInterval(heartbeatTimer);
+        heartbeatTimer = window.setInterval(() => {
+          if (ws.readyState === WebSocket.OPEN) {
+            ws.send(JSON.stringify({ type: 'ping' }));
+          }
+        }, 20_000);
       };
 
       ws.onmessage = (evt) => {
         if (disposed) return;
         try {
           const event = JSON.parse(evt.data as string) as AgentStreamEvent;
+          if (event.type === 'pong') return;
           if (event.type === 'snapshot') {
             setSnapshot(event.snapshot);
             setCursor(event.snapshot.cursor);
             if (event.snapshot.latestFrame) {
               paintFrameNow(event.snapshot.latestFrame);
             }
-            if (event.snapshot.currentUrl) {
+            if (event.snapshot.currentUrl && !urlInputFocusedRef.current) {
               setUrlInput(event.snapshot.currentUrl);
             }
           } else if (event.type === 'state') {
@@ -268,15 +297,26 @@ export function PlatformAgentStudioPage({
               latestFrame: prev?.latestFrame ?? null,
             }));
             setCursor(event.snapshot.cursor);
-            if (event.snapshot.currentUrl) {
+            if (event.snapshot.currentUrl && !urlInputFocusedRef.current) {
               setUrlInput(event.snapshot.currentUrl);
             }
-            if (event.snapshot.extractedCount > 0 || event.snapshot.batchQueue !== undefined) {
+            const nextCompleted = event.snapshot.batchQueue?.completed ?? -1;
+            const prevSync = lastJobsSyncRef.current;
+            if (
+              event.snapshot.extractedCount > prevSync.extracted ||
+              nextCompleted !== prevSync.completed
+            ) {
+              lastJobsSyncRef.current = {
+                extracted: event.snapshot.extractedCount,
+                completed: nextCompleted,
+              };
               void loadJobs();
             }
           } else if (event.type === 'frame') {
             scheduleCanvasFrame(event.data);
-            setUrlInput((prev) => (event.url && prev !== event.url ? event.url : prev));
+            if (!urlInputFocusedRef.current && event.url) {
+              setUrlInput((prev) => (prev !== event.url ? event.url : prev));
+            }
           } else if (event.type === 'cursor') {
             setCursor(event.cursor);
           } else if (event.type === 'error') {
@@ -288,6 +328,10 @@ export function PlatformAgentStudioPage({
       };
 
       ws.onclose = () => {
+        if (heartbeatTimer) {
+          window.clearInterval(heartbeatTimer);
+          heartbeatTimer = null;
+        }
         if (disposed) return;
         setWsConnected(false);
         reconnectTimer = window.setTimeout(connect, 1800);
@@ -304,6 +348,7 @@ export function PlatformAgentStudioPage({
       disposed = true;
       if (connectTimer) window.clearTimeout(connectTimer);
       if (reconnectTimer) window.clearTimeout(reconnectTimer);
+      if (heartbeatTimer) window.clearInterval(heartbeatTimer);
       if (frameRafRef.current) window.cancelAnimationFrame(frameRafRef.current);
       const activeWs = wsRef.current;
       wsRef.current = null;
@@ -451,6 +496,48 @@ export function PlatformAgentStudioPage({
       await onPlatformsRefresh();
     } catch (err) {
       setToastError(err instanceof Error ? err.message : 'Could not save session');
+    }
+  };
+
+  const handleRestartBrowser = async () => {
+    setToastError('');
+    setToastInfo('');
+    setRestartingBrowser(true);
+    hasFirstFrameRef.current = false;
+    setHasFirstFrame(false);
+    setSlowLoadHint(false);
+    try {
+      const res = await api.agentRestart(platform);
+      setSnapshot(res.snapshot);
+      if (res.snapshot.latestFrame) paintFrameNow(res.snapshot.latestFrame);
+      setToastInfo(`Restarted ${platformSummary?.meta.name ?? platform} browser session cleanly.`);
+    } catch (err) {
+      setToastError(err instanceof Error ? err.message : 'Unable to restart browser');
+    } finally {
+      setRestartingBrowser(false);
+    }
+  };
+
+  const handleImportSessionCookies = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!cookieInput.trim()) return;
+    setToastError('');
+    setToastInfo('');
+    setImportingCookies(true);
+    try {
+      const res = await api.agentImportSession(platform, cookieInput);
+      setSnapshot(res.snapshot);
+      if (res.snapshot.latestFrame) paintFrameNow(res.snapshot.latestFrame);
+      setCookieModalOpen(false);
+      setCookieInput('');
+      setToastInfo(
+        `Synced ${res.importedCount} Chrome cookie(s) for ${platformSummary?.meta.name ?? platform} into your database and reloaded the session.`,
+      );
+      await onPlatformsRefresh();
+    } catch (err) {
+      setToastError(err instanceof Error ? err.message : 'Could not import cookies');
+    } finally {
+      setImportingCookies(false);
     }
   };
 
@@ -828,6 +915,12 @@ export function PlatformAgentStudioPage({
                 <input
                   type="text"
                   value={urlInput}
+                  onFocus={() => {
+                    urlInputFocusedRef.current = true;
+                  }}
+                  onBlur={() => {
+                    urlInputFocusedRef.current = false;
+                  }}
                   onChange={(e) => setUrlInput(e.target.value)}
                   aria-label="Browser URL"
                   className="min-w-0 flex-1 bg-transparent text-xs text-slate-700 focus:outline-none"
@@ -855,8 +948,28 @@ export function PlatformAgentStudioPage({
 
               <button
                 type="button"
+                onClick={() => setCookieModalOpen(true)}
+                title="Already logged in inside your own Chrome? Paste cookies JSON or Cookie header to bypass cloud login checks."
+                className="inline-flex items-center gap-1.5 rounded-full bg-slate-100 px-3 py-1.5 text-xs font-semibold text-slate-700 transition hover:bg-[#e8effc] hover:text-[#204887]"
+              >
+                <Cookie className="h-3.5 w-3.5" />
+                <span>Sync Chrome</span>
+              </button>
+
+              <button
+                type="button"
+                disabled={restartingBrowser}
+                onClick={handleRestartBrowser}
+                title="Restart browser session if page stops responding"
+                className="inline-flex items-center gap-1 rounded-full bg-slate-100 p-1.5 text-xs font-semibold text-slate-600 transition hover:bg-slate-200/80 hover:text-[#204887] disabled:opacity-50"
+              >
+                <RotateCw className={`h-3.5 w-3.5 ${restartingBrowser ? 'animate-spin' : ''}`} />
+              </button>
+
+              <button
+                type="button"
                 onClick={handlePopout}
-                title="Open external desktop Chrome synced with saved cookies"
+                title="Open external desktop Chrome (when running locally) or focus live Studio browser"
                 className="rounded-full bg-slate-100 px-3 py-1.5 text-xs font-semibold text-slate-600 transition hover:bg-slate-200/80 hover:text-[#204887]"
               >
                 Pop Out
@@ -876,6 +989,15 @@ export function PlatformAgentStudioPage({
                   </span>
                 </div>
                 <div className="flex items-center gap-2">
+                  {(snapshot.status === 'waiting_login' || snapshot.status === 'waiting_captcha') && (
+                    <button
+                      type="button"
+                      onClick={() => setCookieModalOpen(true)}
+                      className="rounded-full bg-white px-3 py-1 font-semibold text-[#204887] shadow-2xs hover:bg-[#eef4ff]"
+                    >
+                      Sync Chrome Session
+                    </button>
+                  )}
                   {snapshot.status === 'waiting_login' && (
                     <button
                       type="button"
@@ -940,6 +1062,24 @@ export function PlatformAgentStudioPage({
                         Preparing live interactive viewport (1280×800)
                       </p>
                     </div>
+                    {slowLoadHint && (
+                      <div className="mt-1 flex flex-wrap items-center justify-center gap-2">
+                        <button
+                          type="button"
+                          onClick={handleRestartBrowser}
+                          className="rounded-full bg-[#204887] px-3.5 py-1.5 text-xs font-semibold text-white hover:bg-[#173566]"
+                        >
+                          Retry Browser Launch
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => setCookieModalOpen(true)}
+                          className="rounded-full bg-white px-3.5 py-1.5 text-xs font-semibold text-[#204887] shadow-2xs hover:bg-[#eef4ff]"
+                        >
+                          Sync Chrome Session
+                        </button>
+                      </div>
+                    )}
                   </div>
                 )}
 
@@ -1486,6 +1626,105 @@ export function PlatformAgentStudioPage({
         onCountChange={(count) => setTrainedCount(count)}
         defaultNoticePeriod={profile.noticePeriod}
       />
+
+      <AnimatePresence>
+        {cookieModalOpen && (
+          <motion.div
+            key="sync-cookie-backdrop"
+            initial={{ opacity: 0 }}
+            animate={{ opacity: 1 }}
+            exit={{ opacity: 0 }}
+            transition={{ duration: 0.16 }}
+            className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/35 p-4 backdrop-blur-xs"
+          >
+            <motion.div
+              key="sync-cookie-modal"
+              initial={{ opacity: 0, scale: 0.96, y: 8 }}
+              animate={{ opacity: 1, scale: 1, y: 0 }}
+              exit={{ opacity: 0, scale: 0.96, y: 8 }}
+              transition={springs.snappy}
+              className="w-full max-w-lg rounded-3xl bg-white p-6 shadow-2xl"
+            >
+              <div className="flex items-start justify-between gap-3">
+                <div>
+                  <span className="inline-flex items-center gap-1.5 rounded-full bg-[#eef4ff] px-2.5 py-0.5 text-[11px] font-semibold text-[#204887]">
+                    <Cookie className="h-3 w-3" />
+                    Cloud Login Bypass · Direct Session Sync
+                  </span>
+                  <h3 className="mt-2 text-lg font-bold text-slate-900">
+                    Sync {platformSummary?.meta.name ?? platform} from Your Chrome
+                  </h3>
+                  <p className="mt-1 text-xs leading-relaxed text-slate-500">
+                    Skip Google Sign-In blocks or Cloudflare security challenges on cloud servers by
+                    signing into{' '}
+                    <span className="font-semibold text-slate-700">
+                      {platformSummary?.meta.domain ?? platform}
+                    </span>{' '}
+                    in your own browser once and importing the session cookies here.
+                  </p>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setCookieModalOpen(false)}
+                  className="rounded-full bg-slate-100 p-1.5 text-slate-500 hover:text-slate-800"
+                >
+                  <X className="h-4 w-4" />
+                </button>
+              </div>
+
+              <div className="mt-4 rounded-2xl bg-slate-50 p-3.5 text-[11px] leading-relaxed text-slate-600">
+                <div className="font-semibold text-slate-800">How to grab cookies in 10 seconds:</div>
+                <ol className="mt-1 list-inside list-decimal space-y-1">
+                  <li>
+                    Open{' '}
+                    <a
+                      href={platformSummary?.meta.baseUrl || platformSummary?.meta.loginUrl}
+                      target="_blank"
+                      rel="noreferrer"
+                      className="font-semibold text-[#204887] underline"
+                    >
+                      {platformSummary?.meta.name ?? platform}
+                    </a>{' '}
+                    in a normal browser tab and finish signing in.
+                  </li>
+                  <li>
+                    Use <strong>Cookie-Editor → Export → Export as JSON</strong> (best for HTTP-only
+                    cookies), <em>or</em> in DevTools → Network copy the <code>Cookie:</code> header.
+                  </li>
+                  <li>Paste below — cookies save securely into your database session.</li>
+                </ol>
+              </div>
+
+              <form onSubmit={handleImportSessionCookies} className="mt-4 space-y-3">
+                <textarea
+                  rows={5}
+                  value={cookieInput}
+                  onChange={(e) => setCookieInput(e.target.value)}
+                  placeholder='[{"name":"...","value":"...","domain":"..."}]  or  session_id=...; auth_token=...'
+                  className="ap-field ap-scroll w-full rounded-2xl px-3.5 py-2.5 font-mono text-xs text-slate-800"
+                  required
+                />
+                <div className="flex items-center justify-end gap-2">
+                  <button
+                    type="button"
+                    onClick={() => setCookieModalOpen(false)}
+                    className="rounded-full bg-slate-100 px-4 py-2 text-xs font-semibold text-slate-600 hover:bg-slate-200"
+                  >
+                    Cancel
+                  </button>
+                  <button
+                    type="submit"
+                    disabled={importingCookies || !cookieInput.trim()}
+                    className="rounded-full bg-[#204887] px-5 py-2 text-xs font-semibold text-white hover:bg-[#173566] disabled:opacity-50"
+                  >
+                    {importingCookies ? 'Syncing Session…' : 'Sync & Connect Studio'}
+                  </button>
+                </div>
+              </form>
+            </motion.div>
+          </motion.div>
+        )}
+      </AnimatePresence>
     </>
   );
 }

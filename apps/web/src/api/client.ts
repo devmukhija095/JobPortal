@@ -272,6 +272,20 @@ export const api = {
       method: 'POST',
     }),
 
+  agentImportSession: (platform: PlatformName, rawCookies: string) =>
+    request<{ snapshot: AgentSessionSnapshot; importedCount: number }>(
+      `/api/agent/${platform}/import-session`,
+      {
+        method: 'POST',
+        body: JSON.stringify({ rawCookies }),
+      },
+    ),
+
+  agentRestart: (platform: PlatformName) =>
+    request<{ snapshot: AgentSessionSnapshot }>(`/api/agent/${platform}/restart`, {
+      method: 'POST',
+    }),
+
   agentApplyJobs: (
     platform: PlatformName,
     payload: { jobIds: string[]; pauseBeforeSubmit?: boolean; delaySeconds?: number },

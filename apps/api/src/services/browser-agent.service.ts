@@ -188,6 +188,7 @@ export type AgentStreamEvent =
   | { type: 'state'; snapshot: Omit<AgentSessionSnapshot, 'latestFrame'> }
   | { type: 'frame'; data: string; width: number; height: number; url: string; title: string }
   | { type: 'cursor'; cursor: AgentCursorState }
+  | { type: 'pong'; ts: number }
   | { type: 'error'; error: string };
 
 export type AgentIntent =
@@ -249,6 +250,7 @@ interface ManagedSession {
   queueNavigatedJobId: string | null;
   latestFrame: string | null;
   lastFrameAt: number;
+  lastScreencastEmitAt?: number;
   fallbackTimer: NodeJS.Timeout | null;
   fallbackInFlight: boolean;
   inputQueue: Promise<void>;
@@ -834,19 +836,9 @@ function buildInitialPlan(platformName: string): AgentPlanStep[] {
 }
 
 const BLOCKED_TRACKER_PATTERNS = [
-  'google-analytics.com',
-  'googletagmanager.com',
   'doubleclick.net',
   'googlesyndication.com',
   'adservice.google.',
-  'hotjar.com',
-  'clarity.ms',
-  'mixpanel.com',
-  'api.segment.io',
-  'amplitude.com',
-  'connect.facebook.net',
-  'bat.bing.com',
-  'scorecardresearch.com',
 ];
 
 function isBlockedTrackerRequest(rawUrl: string): boolean {
@@ -863,17 +855,134 @@ function isBlockedTrackerRequest(rawUrl: string): boolean {
   return BLOCKED_TRACKER_PATTERNS.some((host) => lower.includes(host));
 }
 
-const BROWSER_USER_AGENT =
-  'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/134.0.0.0 Safari/537.36';
+function normalizeSameSite(raw: unknown): 'Strict' | 'Lax' | 'None' {
+  const s = String(raw ?? '').trim().toLowerCase();
+  if (s === 'strict') return 'Strict';
+  if (s === 'none' || s === 'no_restriction' || s === 'unspecified') return 'None';
+  return 'Lax';
+}
+
+function normalizeCookieDomain(rawDomain: unknown, fallbackDomain: string): string {
+  const cleanedFallback = fallbackDomain
+    .split('/')[0]
+    .trim()
+    .toLowerCase()
+    .replace(/^www\./, '');
+  const safeFallback = /^[a-z0-9.-]+$/i.test(cleanedFallback) ? `.${cleanedFallback}` : '';
+  const candidate = String(rawDomain ?? '').trim().toLowerCase();
+  if (!candidate) return safeFallback;
+  if (!/^[a-z0-9.-]+$/i.test(candidate)) return safeFallback;
+  return candidate;
+}
+
+/** Parses Cookie-Editor/EditThisCookie JSON, Playwright storageState JSON, or raw Cookie header text. */
+export function parseAndNormalizeImportedCookies(
+  rawInput: string,
+  defaultDomain: string,
+): PortalStorageState {
+  const trimmed = rawInput.trim();
+  if (!trimmed) {
+    throw new Error('Paste exported cookies JSON or a raw Cookie header first.');
+  }
+
+  const cookies: Array<Record<string, unknown>> = [];
+  let origins: PortalStorageState['origins'] | undefined;
+
+  const normalizeCookieObj = (item: Record<string, unknown>) => {
+    const name = String(item.name ?? '').trim();
+    const value = item.value !== undefined && item.value !== null ? String(item.value) : '';
+    if (!name || /[\r\n;]/.test(name) || /[\r\n]/.test(value)) return;
+    const domain = normalizeCookieDomain(item.domain, defaultDomain);
+    if (!domain) return;
+    const rawExp = item.expires ?? item.expirationDate;
+    let expires: number | undefined;
+    if (typeof rawExp === 'number' && Number.isFinite(rawExp) && rawExp > 0) {
+      expires = rawExp > 1e12 ? Math.floor(rawExp / 1000) : rawExp;
+    }
+    const sameSite = normalizeSameSite(item.sameSite);
+    const secure = sameSite === 'None' ? true : Boolean(item.secure ?? true);
+    cookies.push({
+      name,
+      value,
+      domain,
+      path: typeof item.path === 'string' && item.path.startsWith('/') ? item.path : '/',
+      httpOnly: Boolean(item.httpOnly ?? false),
+      secure,
+      sameSite,
+      ...(expires ? { expires } : {}),
+    });
+  };
+
+  if (trimmed.startsWith('{') || trimmed.startsWith('[')) {
+    try {
+      const parsed = JSON.parse(trimmed) as unknown;
+      if (Array.isArray(parsed)) {
+        for (const entry of parsed) {
+          if (entry && typeof entry === 'object') {
+            normalizeCookieObj(entry as Record<string, unknown>);
+          }
+        }
+      } else if (parsed && typeof parsed === 'object') {
+        const obj = parsed as Record<string, unknown>;
+        if (Array.isArray(obj.cookies)) {
+          for (const entry of obj.cookies) {
+            if (entry && typeof entry === 'object') {
+              normalizeCookieObj(entry as Record<string, unknown>);
+            }
+          }
+        }
+        if (Array.isArray(obj.origins)) {
+          origins = obj.origins.filter(
+            (o): o is NonNullable<PortalStorageState['origins']>[number] =>
+              Boolean(o && typeof o === 'object' && typeof (o as { origin?: unknown }).origin === 'string'),
+          );
+        }
+      }
+    } catch {
+      throw new Error('Invalid JSON format. Copy the full cookies JSON array from Cookie-Editor or paste a raw Cookie: header string.');
+    }
+  } else {
+    const cleanedHeader = trimmed.replace(/^cookie\s*:\s*/i, '');
+    const ignoredAttrs = new Set(['path', 'domain', 'expires', 'max-age', 'samesite', 'secure', 'httponly']);
+    for (const part of cleanedHeader.split(';')) {
+      const eqIdx = part.indexOf('=');
+      if (eqIdx <= 0) continue;
+      const name = part.slice(0, eqIdx).trim();
+      const value = part.slice(eqIdx + 1).trim();
+      if (!name || ignoredAttrs.has(name.toLowerCase())) continue;
+      normalizeCookieObj({ name, value, domain: normalizeCookieDomain('', defaultDomain), secure: true, sameSite: 'Lax' });
+    }
+  }
+
+  if (cookies.length === 0) {
+    throw new Error('No valid cookies found. Export JSON via Cookie-Editor or paste a Cookie header from DevTools.');
+  }
+
+  return { cookies, ...(origins ? { origins } : {}) };
+}
 
 export class BrowserAgentService {
   private sessions = new Map<string, ManagedSession>();
+  private launchingSessions = new Map<string, Promise<AgentSessionSnapshot>>();
   private attachedPageListenersSet = new WeakSet<Page>();
 
   constructor(private readonly store: DataStoreService) {}
 
   private sessionKey(userId: string, platform: PlatformName): string {
     return `${userId}::${platform}`;
+  }
+
+  private async evictIdleUserSessions(userId: string, keepKey: string): Promise<void> {
+    for (const [key, sess] of this.sessions.entries()) {
+      if (key === keepKey || sess.user.id !== userId) continue;
+      if (sess.isBackgroundWorker) continue;
+      const isBusy =
+        sess.status === 'working' ||
+        Boolean(sess.batchQueue && sess.batchQueue.completed < sess.batchQueue.total);
+      if (!isBusy && sess.subscriberCount === 0) {
+        await this.closeSession(userId, sess.platform).catch(() => undefined);
+      }
+    }
   }
 
   private async launchPersistentSessionContext(profileDir: string): Promise<BrowserContext> {
@@ -886,19 +995,28 @@ export class BrowserAgentService {
     let lastError: unknown;
     for (const channel of candidates) {
       try {
-        return await chromium.launchPersistentContext(profileDir, {
+        const ctx = await chromium.launchPersistentContext(profileDir, {
           headless: true,
           channel,
+          locale: 'en-IN',
+          timezoneId: 'Asia/Kolkata',
           viewport: { width: VIEWPORT_WIDTH, height: VIEWPORT_HEIGHT },
-          userAgent: BROWSER_USER_AGENT,
-          args: getChromiumLaunchArgs([
-            '--disable-blink-features=AutomationControlled',
-            '--no-default-browser-check',
-            '--no-first-run',
-            '--disable-background-timer-throttling',
-            '--disable-renderer-backgrounding',
-          ]),
+          args: getChromiumLaunchArgs(),
         });
+        await ctx
+          .addInitScript(() => {
+            try {
+              Object.defineProperty(navigator, 'webdriver', { get: () => undefined });
+              Object.defineProperty(navigator, 'languages', { get: () => ['en-IN', 'en-US', 'en'] });
+              if (!(window as unknown as { chrome?: unknown }).chrome) {
+                (window as unknown as { chrome?: unknown }).chrome = { runtime: {} };
+              }
+            } catch {
+              // ignore non-configurable browser properties
+            }
+          })
+          .catch(() => undefined);
+        return ctx;
       } catch (err) {
         lastError = err;
       }
@@ -1043,7 +1161,47 @@ export class BrowserAgentService {
       if (session.subscriberCount === 0) {
         void this.closeSession(session.user.id, session.platform);
       }
-    }, 10 * 60 * 1000);
+    }, 90 * 1000);
+  }
+
+  private async applyDynamicUserAgentOverride(cdp: CDPSession): Promise<void> {
+    try {
+      const evalRes = (await cdp.send('Runtime.evaluate', {
+        expression: 'navigator.userAgent',
+        returnByValue: true,
+      })) as { result?: { value?: string } };
+      const rawUa = evalRes?.result?.value;
+      if (!rawUa || !/HeadlessChrome\//i.test(rawUa)) return;
+      const cleanUa = rawUa.replace(/HeadlessChrome\//gi, 'Chrome/');
+      const verMatch = cleanUa.match(/Chrome\/((\d+)\.\d+\.\d+\.\d+)/i);
+      const fullVersion = verMatch?.[1] ?? '136.0.0.0';
+      const major = verMatch?.[2] ?? '136';
+      const isLinux = process.platform === 'linux';
+      await cdp
+        .send('Network.setUserAgentOverride', {
+          userAgent: cleanUa,
+          acceptLanguage: 'en-IN,en-US;q=0.9,en;q=0.8',
+          platform: isLinux ? 'Linux x86_64' : 'Win32',
+          userAgentMetadata: {
+            brands: [
+              { brand: 'Chromium', version: major },
+              { brand: 'Google Chrome', version: major },
+              { brand: 'Not_A Brand', version: '24' },
+            ],
+            fullVersion,
+            platform: isLinux ? 'Linux' : 'Windows',
+            platformVersion: isLinux ? '6.1.0' : '15.0.0',
+            architecture: 'x86',
+            model: '',
+            mobile: false,
+            bitness: '64',
+            wow64: false,
+          },
+        })
+        .catch(() => undefined);
+    } catch {
+      // ignore if CDP context closed during attach
+    }
   }
 
   private async attachPageListeners(session: ManagedSession, page: Page): Promise<void> {
@@ -1060,12 +1218,19 @@ export class BrowserAgentService {
     const context = session.context!;
     const cdp = await context.newCDPSession(page);
     session.cdp = cdp;
+    await this.applyDynamicUserAgentOverride(cdp);
 
     cdp.on('Page.screencastFrame', (params) => {
+      void cdp.send('Page.screencastFrameAck', { sessionId: params.sessionId }).catch(() => undefined);
       if (session.page !== page) return;
+      const now = Date.now();
       session.latestFrame = params.data;
-      session.lastFrameAt = Date.now();
+      session.lastFrameAt = now;
       session.currentUrl = page.url() || session.currentUrl;
+      if (session.lastScreencastEmitAt && now - session.lastScreencastEmitAt < 65) {
+        return;
+      }
+      session.lastScreencastEmitAt = now;
       const frameEvent: AgentStreamEvent = {
         type: 'frame',
         data: params.data,
@@ -1075,15 +1240,14 @@ export class BrowserAgentService {
         title: session.pageTitle,
       };
       session.emitter.emit('event', frameEvent);
-      void cdp.send('Page.screencastFrameAck', { sessionId: params.sessionId }).catch(() => undefined);
     });
 
     await cdp.send('Page.startScreencast', {
       format: 'jpeg',
-      quality: 60,
+      quality: 48,
       maxWidth: VIEWPORT_WIDTH,
       maxHeight: VIEWPORT_HEIGHT,
-      everyNthFrame: 1,
+      everyNthFrame: 2,
     });
 
     if (this.attachedPageListenersSet.has(page)) {
@@ -1202,6 +1366,34 @@ export class BrowserAgentService {
       }
       return this.toSnapshot(existing, true);
     }
+
+    const inflight = this.launchingSessions.get(key);
+    if (inflight) {
+      const snap = await inflight;
+      if (initialUrl) {
+        return this.navigate(user, platform, initialUrl);
+      }
+      return snap;
+    }
+
+    const launchPromise = this.createAndLaunchSession(user, platform, initialUrl, waitForLoad);
+    this.launchingSessions.set(key, launchPromise);
+    try {
+      return await launchPromise;
+    } finally {
+      this.launchingSessions.delete(key);
+    }
+  }
+
+  private async createAndLaunchSession(
+    user: AuthUser,
+    platform: PlatformName,
+    initialUrl: string | undefined,
+    waitForLoad: boolean,
+  ): Promise<AgentSessionSnapshot> {
+    const key = this.sessionKey(user.id, platform);
+    await this.evictIdleUserSessions(user.id, key);
+    const existing = this.sessions.get(key);
 
     const [profile, platforms, agentCfg, savedDbState] = await Promise.all([
       this.store.getProfile(user),
@@ -1381,6 +1573,7 @@ export class BrowserAgentService {
 
         if (page.isClosed()) return;
         await this.captureFallbackFrame(session);
+        this.scheduleFallbackFrame(session, 900);
 
         const gate = await detectPortalGate(page);
         if (gate.kind === 'captcha') {
@@ -1642,6 +1835,67 @@ export class BrowserAgentService {
     });
     this.emitState(session);
     return this.toSnapshot(session, true);
+  }
+
+  async importSessionCookies(
+    user: AuthUser,
+    platform: PlatformName,
+    rawCookies: string,
+  ): Promise<{ snapshot: AgentSessionSnapshot; importedCount: number }> {
+    const adapter = getPlatformAdapter(platform);
+    const parsed = parseAndNormalizeImportedCookies(rawCookies, adapter.domain);
+    const prevState = await this.store.loadPortalSessionState(user, platform);
+    const mergedMap = new Map<string, Record<string, unknown>>();
+    for (const c of prevState?.cookies ?? []) {
+      const k = `${String(c.name ?? '')}::${String(c.domain ?? '')}`;
+      if (k !== '::') mergedMap.set(k, c);
+    }
+    for (const c of parsed.cookies) {
+      const k = `${String(c.name ?? '')}::${String(c.domain ?? '')}`;
+      if (k !== '::') mergedMap.set(k, c);
+    }
+    const mergedState: PortalStorageState = {
+      cookies: Array.from(mergedMap.values()),
+      origins: parsed.origins ?? prevState?.origins,
+    };
+
+    await this.store.savePortalSessionState(user, platform, mergedState);
+    await this.store.upsertPlatformConnection(user, platform, {
+      isSelected: true,
+      sessionSaved: true,
+      lastUsedAt: nowIso(),
+    });
+
+    const session = await this.ensureSession(user, platform, adapter.baseUrl, { waitForLoad: false });
+    const active = this.sessions.get(this.sessionKey(user.id, platform));
+    if (active?.context) {
+      await active.context.addCookies(parsed.cookies as never).catch(() => undefined);
+      if (active.page && !active.page.isClosed()) {
+        await active.page.goto(adapter.baseUrl, { waitUntil: 'domcontentloaded', timeout: 25_000 }).catch(() => undefined);
+        active.currentUrl = active.page.url() || adapter.baseUrl;
+        active.pageTitle = await active.page.title().catch(() => adapter.name);
+        await this.captureFallbackFrame(active);
+        await this.evaluateGateAfterAction(active);
+      }
+      active.sessionSaved = true;
+      active.pauseReason = null;
+      active.pauseMessage = null;
+      active.status = 'ready';
+      this.updatePlanStep(active, 'login', 'done', 'Synced from Chrome cookies');
+      this.pushMessage(active, {
+        role: 'agent',
+        kind: 'action',
+        text: `Imported ${parsed.cookies.length} cookie(s) for ${adapter.name} and saved to ${this.store.mode === 'local' ? 'disk' : 'database'}. Ready to search or apply!`,
+      });
+      this.emitState(active);
+      return { snapshot: this.toSnapshot(active, true), importedCount: parsed.cookies.length };
+    }
+    return { snapshot: session, importedCount: parsed.cookies.length };
+  }
+
+  async restartSession(user: AuthUser, platform: PlatformName): Promise<AgentSessionSnapshot> {
+    await this.closeSession(user.id, platform);
+    return this.ensureSession(user, platform, undefined, { waitForLoad: false });
   }
 
   async popoutExternalWindow(

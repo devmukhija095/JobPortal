@@ -57,19 +57,30 @@ export function hasDesktopDisplay(): boolean {
   return process.platform !== 'linux' || Boolean(process.env.DISPLAY || process.env.WAYLAND_DISPLAY);
 }
 
-/** Returns Chromium launch flags safe for both desktop and Linux Docker/Railway containers. */
+/** Returns Chromium launch flags safe and tuned for both desktop and Linux Docker/Railway containers. */
 export function getChromiumLaunchArgs(extra: string[] = []): string[] {
+  const perfAndStealthFlags = [
+    '--disable-blink-features=AutomationControlled',
+    '--disable-features=Translate,OptimizationHints,MediaRouter,DialMediaRouteProvider',
+    '--disable-sync',
+    '--metrics-recording-only',
+    '--mute-audio',
+    '--no-default-browser-check',
+    '--no-first-run',
+    '--disable-background-timer-throttling',
+    '--disable-renderer-backgrounding',
+  ];
   const containerFlags =
     process.platform === 'linux'
       ? ['--no-sandbox', '--disable-setuid-sandbox', '--disable-dev-shm-usage']
       : [];
-  return Array.from(new Set([...extra, ...containerFlags]));
+  return Array.from(new Set([...perfAndStealthFlags, ...extra, ...containerFlags]));
 }
 
-/** Ordered list of Playwright Chromium channels (`undefined` means bundled Chromium). */
+/** Ordered list of Playwright Chromium channels (`'chromium'` prefers full headless Chrome over headless-shell). */
 export function resolveChromiumChannels(): Array<string | undefined> {
   const raw = env.BROWSER_CHANNEL
-    ? [env.BROWSER_CHANNEL, 'chrome', 'msedge', '']
-    : ['', 'chrome', 'msedge'];
+    ? [env.BROWSER_CHANNEL, 'chromium', 'chrome', 'msedge', '']
+    : ['chromium', '', 'chrome', 'msedge'];
   return Array.from(new Set(raw)).map((channel) => (channel ? channel : undefined));
 }
