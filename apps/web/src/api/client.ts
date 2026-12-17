@@ -55,18 +55,21 @@ async function request<T>(path: string, init: RequestInit = {}): Promise<T> {
   }
 
   const res = await fetch(path, { ...init, headers });
-  const data = (await res.json().catch(() => ({}))) as T & { error?: string };
+  const data = (await res.json().catch(() => ({}))) as T & { error?: string; message?: string };
   if (!res.ok) {
-    throw new ApiError(res.status, data.error || `Request failed (${res.status})`);
+    throw new ApiError(res.status, data.error || data.message || `Request failed (${res.status})`);
   }
   return data;
 }
 
 export const api = {
   health: () =>
-    request<{ status: string; storageMode: 'postgres' | 'supabase' | 'local'; timestamp: string }>(
-      '/api/health',
-    ),
+    request<{
+      status: string;
+      storageMode: 'postgres' | 'supabase' | 'local';
+      capabilities?: { externalPopout: boolean };
+      timestamp: string;
+    }>('/api/health'),
 
   signup: (email: string, password: string) =>
     request<{ user: AuthSession | null; needsEmailConfirmation: boolean }>('/api/auth/signup', {
@@ -300,9 +303,12 @@ export const api = {
     }),
 
   agentPopout: (platform: PlatformName) =>
-    request<{ opened: boolean; url: string; message: string }>(`/api/agent/${platform}/popout`, {
-      method: 'POST',
-    }),
+    request<{ opened: boolean; cloudHeadless?: boolean; url: string; message: string }>(
+      `/api/agent/${platform}/popout`,
+      {
+        method: 'POST',
+      },
+    ),
 
   agentGetConfig: () =>
     request<{ config: AgentConfigView; providers: AgentProviderMeta[] }>('/api/agent/config'),

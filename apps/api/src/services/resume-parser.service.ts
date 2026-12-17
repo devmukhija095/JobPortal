@@ -150,7 +150,10 @@ const SECTION_HEADINGS: Array<{ key: string; re: RegExp }> = [
   { key: 'education', re: /^(?:education(?:al)?(?:\s+background|\s+qualifications?)?|academic(?:\s+details|\s+qualifications?)?)\b[:\s-]*$/i },
   { key: 'achievements', re: /^(?:achievements?|awards?|honors?|accomplishments?|certifications?|certificates?|highlights|extracurricular(?:\s+activities)?)(?:\s*(?:&|and|\/)\s*(?:achievements?|awards?|honors?|accomplishments?|certifications?|certificates?|highlights))?[:\s-]*$/i },
   { key: 'projects', re: /^(?:projects?|key\s+projects?|personal\s+projects?)\b[:\s-]*$/i },
-  { key: 'personal', re: /^(?:personal\s+details|personal\s+information|additional\s+information|declaration)\b[:\s-]*$/i },
+  { key: 'links', re: /^(?:links?|social\s+links?|online\s+profiles?|profiles?|connect)\b[:\s-]*$/i },
+  { key: 'languages', re: /^(?:languages?(?:\s+known)?)\b[:\s-]*$/i },
+  { key: 'references', re: /^(?:references?|declaration)\b[:\s-]*$/i },
+  { key: 'personal', re: /^(?:personal\s+details|personal\s+information|additional\s+information)\b[:\s-]*$/i },
 ];
 
 function cleanLine(raw: string): string {
@@ -504,14 +507,23 @@ export function parseResumeDeterministically(
     /\b(University|Institute\s+of|College|IIT|NIT|IIIT|BITS|VIT|SRM|School\s+of)\b/i.test(l),
   );
   if (univLine) {
-    const cleanedUniv = cleanLine(
+    const baseClean = cleanLine(
       univLine
         .replace(/\(?\b(?:19|20)\d{2}\s*[-–]\s*(?:(?:19|20)\d{2}|Present)\)?/gi, '')
-        .replace(/[,|]\s*(?:CGPA|GPA|Percentage).*$/i, '')
+        .replace(/\(\s*(?:19|20)\d{2}\s*\)/g, '')
+        .replace(/[—–\-|,]\s*(?:CGPA|GPA|Percentage).*$/i, '')
         .trim(),
     );
-    if (cleanedUniv.length >= 4 && cleanedUniv.length <= 120) {
-      out.university = cleanedUniv;
+    const segments = baseClean
+      .split(/\s*[—–|,]\s*|\s+from\s+|\s+at\s+/i)
+      .map((seg) => cleanLine(seg))
+      .filter(Boolean);
+    const bestSegment =
+      segments.find((seg) =>
+        /\b(University|Institute\s+of|College|IIT|NIT|IIIT|BITS|VIT|SRM|School\s+of)\b/i.test(seg),
+      ) ?? baseClean;
+    if (bestSegment.length >= 4 && bestSegment.length <= 120) {
+      out.university = bestSegment;
     }
   }
 
@@ -546,11 +558,14 @@ export function parseResumeDeterministically(
   out.skills = dedupeStrings(detectedSkills, 25);
 
   // 8. Achievements, Awards & Certifications
+  const isLinkOrContactLine = (text: string) =>
+    /^(?:linkedin|github|portfolio|website|twitter|x|email|phone|mobile)\s*:/i.test(text) ||
+    /^https?:\/\/\S+$/i.test(text);
   const achCandidates: string[] = [];
   if (sections.achievements && sections.achievements.length > 0) {
     for (const l of sections.achievements) {
       const cleaned = cleanLine(l);
-      if (cleaned.length >= 8 && cleaned.length <= 240) {
+      if (cleaned.length >= 8 && cleaned.length <= 240 && !isLinkOrContactLine(cleaned)) {
         achCandidates.push(cleaned);
       }
     }
@@ -563,7 +578,9 @@ export function parseResumeDeterministically(
         )
       ) {
         const cleaned = cleanLine(l);
-        if (cleaned.length >= 8 && cleaned.length <= 220) achCandidates.push(cleaned);
+        if (cleaned.length >= 8 && cleaned.length <= 220 && !isLinkOrContactLine(cleaned)) {
+          achCandidates.push(cleaned);
+        }
       }
     }
   }

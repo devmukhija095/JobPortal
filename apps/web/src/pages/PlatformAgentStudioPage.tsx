@@ -158,6 +158,7 @@ export function PlatformAgentStudioPage({
   const [newJobTitle, setNewJobTitle] = useState('');
   const [newJobUrl, setNewJobUrl] = useState('');
   const [toastError, setToastError] = useState('');
+  const [toastInfo, setToastInfo] = useState('');
 
   const wsRef = useRef<WebSocket | null>(null);
   const viewportRef = useRef<HTMLDivElement | null>(null);
@@ -519,8 +520,15 @@ export function PlatformAgentStudioPage({
   };
 
   const handlePopout = async () => {
+    setToastError('');
+    setToastInfo('');
     try {
-      await api.agentPopout(platform);
+      const res = await api.agentPopout(platform);
+      if (!res.opened) {
+        setToastInfo(res.message);
+        viewportRef.current?.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+        viewportRef.current?.focus();
+      }
     } catch (err) {
       setToastError(err instanceof Error ? err.message : 'Unable to launch Chrome window');
     }
@@ -703,6 +711,15 @@ export function PlatformAgentStudioPage({
           <div className="flex items-center justify-between rounded-2xl bg-rose-50 px-4 py-2.5 text-xs text-rose-700">
             <span>{toastError}</span>
             <button type="button" onClick={() => setToastError('')} className="font-semibold underline">
+              Dismiss
+            </button>
+          </div>
+        )}
+
+        {toastInfo && (
+          <div className="flex items-center justify-between rounded-2xl bg-[#eef4ff] px-4 py-2.5 text-xs text-[#204887]">
+            <span>{toastInfo}</span>
+            <button type="button" onClick={() => setToastInfo('')} className="font-semibold underline">
               Dismiss
             </button>
           </div>

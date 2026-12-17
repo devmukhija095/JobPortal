@@ -2991,3 +2991,42 @@ test('postgres storageMode persists auth, profiles, resume BYTEA, portal session
     await fs.rm(localDataDir, { recursive: true, force: true });
   }
 });
+
+test('resume parser separates LINKS from ACHIEVEMENTS, extracts clean university name, and health reports capabilities', async () => {
+  const { parseResumeDeterministically } = await import('../services/resume-parser.service.js');
+  const sampleResume = `
+Aarav Mehta
+aarav.qa@example.com
++91 9811122334
+Bengaluru, Karnataka, India
+
+EDUCATION
+B.Tech in Computer Science and Engineering — NIT Surathkal (2021) — CGPA: 8.8
+
+ACHIEVEMENTS
+- Led migration cutting cold start latency by 45%.
+- Built automated browser QA workflows.
+
+LINKS
+LinkedIn: https://linkedin.com/in/aaravmehta-qa
+GitHub: https://github.com/aaravmehta-qa
+Portfolio: https://aaravmehta.dev
+`;
+  const parsed = parseResumeDeterministically(sampleResume, []);
+  assert.equal(parsed.university, 'NIT Surathkal');
+  assert.equal(parsed.achievements.length, 2);
+  assert.ok(!parsed.achievements.some((a) => /linkedin|github|portfolio/i.test(a)));
+  assert.equal(parsed.linkedinUrl, 'https://linkedin.com/in/aaravmehta-qa');
+  assert.equal(parsed.githubUrl, 'https://github.com/aaravmehta-qa');
+
+  const tmpDir = await fs.mkdtemp(path.join(os.tmpdir(), 'jobportal-cap-'));
+  const { app } = await buildApp({ logger: false, dataDir: tmpDir });
+  try {
+    const health = await app.inject({ method: 'GET', url: '/api/health' });
+    assert.equal(health.statusCode, 200);
+    assert.equal(typeof health.json().capabilities?.externalPopout, 'boolean');
+  } finally {
+    await app.close();
+    await fs.rm(tmpDir, { recursive: true, force: true });
+  }
+});

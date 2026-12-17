@@ -390,7 +390,13 @@ export function registerAgentRoutes(
     if (!parsedPlatform.success) {
       return reply.code(400).send({ error: 'Unknown platform' });
     }
-    return agent.popoutExternalWindow(req.authUser!, parsedPlatform.data);
+    try {
+      return await agent.popoutExternalWindow(req.authUser!, parsedPlatform.data);
+    } catch (err) {
+      return reply.code(400).send({
+        error: err instanceof Error ? err.message : 'Unable to launch external Chrome window',
+      });
+    }
   });
 
   app.delete('/api/agent/:platform', { preHandler: [requireAuth] }, async (req, reply) => {

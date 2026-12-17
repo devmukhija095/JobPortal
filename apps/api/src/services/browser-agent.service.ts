@@ -1647,18 +1647,22 @@ export class BrowserAgentService {
   async popoutExternalWindow(
     user: AuthUser,
     platform: PlatformName,
-  ): Promise<{ opened: boolean; url: string; message: string }> {
-    if (!hasDesktopDisplay()) {
-      throw new Error(
-        'External desktop browser windows are unavailable on a headless cloud server. Sign in directly inside the live embedded Studio browser on the left.',
-      );
-    }
+  ): Promise<{ opened: boolean; cloudHeadless?: boolean; url: string; message: string }> {
     const session = await this.getActivePage(user, platform);
+    const targetUrl = session.currentUrl || getPlatformAdapter(platform).loginUrl;
+    if (!hasDesktopDisplay()) {
+      return {
+        opened: false,
+        cloudHeadless: true,
+        url: targetUrl,
+        message:
+          'Cloud mode runs Chromium inside the live Studio viewport on the left so your portal cookies stay saved in your database. Desktop pop-out windows only launch when running locally.',
+      };
+    }
     if (session.context) {
       await this.persistContextStorageState(user, platform, session.context, false).catch(() => undefined);
     }
     const savedState = await this.store.loadPortalSessionState(user, platform);
-    const targetUrl = session.currentUrl || getPlatformAdapter(platform).loginUrl;
     const browser = await chromium.launch({
       headless: false,
       channel: env.BROWSER_CHANNEL || 'chrome',
