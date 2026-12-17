@@ -2677,6 +2677,30 @@ test('production single-server mode serves built SPA assets, client routes, and 
     assert.equal(assetRes.statusCode, 200);
     assert.ok(assetRes.body.includes('console.log("ok")'));
 
+    // Same-host crossorigin module asset requests succeed even after domain rename without restart
+    const sameHostCors = await app.inject({
+      method: 'GET',
+      url: '/assets/bundle.js',
+      headers: {
+        host: 'applypilot.up.railway.app',
+        origin: 'https://applypilot.up.railway.app',
+      },
+    });
+    assert.equal(sameHostCors.statusCode, 200);
+    assert.equal(sameHostCors.headers['access-control-allow-origin'], 'https://applypilot.up.railway.app');
+
+    // Disallowed third-party origin never triggers a 500 Internal Server Error
+    const foreignOrigin = await app.inject({
+      method: 'GET',
+      url: '/assets/bundle.js',
+      headers: {
+        host: 'applypilot.up.railway.app',
+        origin: 'https://evil.example.com',
+      },
+    });
+    assert.equal(foreignOrigin.statusCode, 200);
+    assert.equal(foreignOrigin.headers['access-control-allow-origin'], undefined);
+
     const missingApi = await app.inject({ method: 'GET', url: '/api/does-not-exist' });
     assert.equal(missingApi.statusCode, 404);
     assert.equal(missingApi.json().error, 'Not found');

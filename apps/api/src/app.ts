@@ -17,6 +17,31 @@ import { BrowserAgentService } from './services/browser-agent.service.js';
 import { DataStoreService } from './services/data-store.service.js';
 import { PlaywrightRunnerService } from './services/playwright-runner.service.js';
 
+function normalizeHost(raw: unknown): string {
+  return String(raw ?? '')
+    .split(',')[0]
+    .trim()
+    .toLowerCase()
+    .replace(/:(80|443)$/, '');
+}
+
+function isAllowedCorsOrigin(originHeader: string, requestHost: string): boolean {
+  const normalizedOrigin = originHeader.replace(/\/+$/, '');
+  if (!normalizedOrigin) return false;
+  if (
+    ALLOWED_WEB_ORIGINS.has(normalizedOrigin) ||
+    /^https?:\/\/(localhost|127\.0\.0\.1)(:\d+)?$/i.test(normalizedOrigin)
+  ) {
+    return true;
+  }
+  try {
+    const originHost = normalizeHost(new URL(normalizedOrigin).host);
+    return Boolean(originHost && requestHost && originHost === requestHost);
+  } catch {
+    return false;
+  }
+}
+
 export interface BuildAppOptions {
   logger?: boolean;
   dataDir?: string;
@@ -36,19 +61,16 @@ export async function buildApp(options: BuildAppOptions = {}): Promise<{
   await app.register(websocket);
 
   await app.register(cors, {
-    origin: (origin, cb) => {
-      const normalized = origin?.replace(/\/+$/, '');
-      if (
-        !normalized ||
-        ALLOWED_WEB_ORIGINS.has(normalized) ||
-        /^https?:\/\/(localhost|127\.0\.0\.1)(:\d+)?$/i.test(normalized)
-      ) {
-        cb(null, true);
+    delegator: (req, cb) => {
+      const originHeader = typeof req.headers.origin === 'string' ? req.headers.origin : '';
+      if (!originHeader) {
+        cb(null, { origin: false });
         return;
       }
-      cb(new Error('Origin not allowed by CORS'), false);
+      const requestHost = normalizeHost(req.headers['x-forwarded-host'] || req.headers.host);
+      const allowed = isAllowedCorsOrigin(originHeader, requestHost);
+      cb(null, { origin: allowed, credentials: allowed });
     },
-    credentials: true,
   });
 
   await app.register(multipart, {
