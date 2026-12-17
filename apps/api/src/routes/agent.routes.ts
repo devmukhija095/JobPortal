@@ -156,14 +156,21 @@ export function registerAgentRoutes(
       socket.send(JSON.stringify(payload));
     };
 
+    let readySnapshotSent = false;
+    const unsubscribe = agent.subscribe(user.id, platform, (event) => {
+      if (!readySnapshotSent) return;
+      sendSafe(event);
+    });
+
+    socket.on('close', () => {
+      unsubscribe();
+    });
+
     const snapshot = await agent.ensureSession(user, platform, initialUrl, {
       waitForLoad: false,
     });
+    readySnapshotSent = true;
     sendSafe({ type: 'snapshot', snapshot });
-
-    const unsubscribe = agent.subscribe(user.id, platform, (event) => {
-      sendSafe(event);
-    });
 
     socket.on('message', async (raw: { toString(): string }) => {
       try {
@@ -216,10 +223,6 @@ export function registerAgentRoutes(
           error: err instanceof Error ? err.message : 'Invalid WebSocket payload',
         });
       }
-    });
-
-    socket.on('close', () => {
-      unsubscribe();
     });
   });
 

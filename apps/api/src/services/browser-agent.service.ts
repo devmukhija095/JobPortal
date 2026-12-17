@@ -964,12 +964,28 @@ export function parseAndNormalizeImportedCookies(
 export class BrowserAgentService {
   private sessions = new Map<string, ManagedSession>();
   private launchingSessions = new Map<string, Promise<AgentSessionSnapshot>>();
+  private channelEmitters = new Map<string, EventEmitter>();
+  private channelSubscriberCounts = new Map<string, number>();
   private attachedPageListenersSet = new WeakSet<Page>();
 
   constructor(private readonly store: DataStoreService) {}
 
   private sessionKey(userId: string, platform: PlatformName): string {
     return `${userId}::${platform}`;
+  }
+
+  private getChannelEmitter(key: string): EventEmitter {
+    let emitter = this.channelEmitters.get(key);
+    if (!emitter) {
+      emitter = new EventEmitter();
+      emitter.setMaxListeners(50);
+      this.channelEmitters.set(key, emitter);
+    }
+    return emitter;
+  }
+
+  private getSubscriberCount(key: string): number {
+    return this.channelSubscriberCounts.get(key) ?? 0;
   }
 
   private async evictIdleUserSessions(userId: string, keepKey: string): Promise<void> {
@@ -979,7 +995,7 @@ export class BrowserAgentService {
       const isBusy =
         sess.status === 'working' ||
         Boolean(sess.batchQueue && sess.batchQueue.completed < sess.batchQueue.total);
-      if (!isBusy && sess.subscriberCount === 0) {
+      if (!isBusy && this.getSubscriberCount(key) === 0) {
         await this.closeSession(userId, sess.platform).catch(() => undefined);
       }
     }
@@ -1156,9 +1172,9 @@ export class BrowserAgentService {
 
   private scheduleIdleCleanup(session: ManagedSession): void {
     this.clearIdleTimer(session);
-    if (session.subscriberCount > 0) return;
+    if (this.getSubscriberCount(session.key) > 0) return;
     session.idleTimer = setTimeout(() => {
-      if (session.subscriberCount === 0) {
+      if (this.getSubscriberCount(session.key) === 0) {
         void this.closeSession(session.user.id, session.platform);
       }
     }, 90 * 1000);
@@ -1297,6 +1313,9 @@ export class BrowserAgentService {
       } catch {
         // ignore
       }
+      if (session.status === 'connecting') {
+        session.status = 'ready';
+      }
       this.emitState(session);
       await this.captureFallbackFrame(session);
     });
@@ -1424,8 +1443,8 @@ export class BrowserAgentService {
       context: null,
       page: null,
       cdp: null,
-      emitter: new EventEmitter(),
-      subscriberCount: existing?.subscriberCount ?? 0,
+      emitter: this.getChannelEmitter(key),
+      subscriberCount: this.getSubscriberCount(key),
       status: 'connecting',
       currentUrl: initialUrl || (hasExistingSession ? adapter.baseUrl : adapter.loginUrl),
       pageTitle: `${adapter.name} — Connecting…`,
@@ -1461,7 +1480,6 @@ export class BrowserAgentService {
       idleTimer: null,
     };
 
-    session.emitter.setMaxListeners(25);
     this.sessions.set(key, session);
 
     try {
@@ -1564,11 +1582,13 @@ export class BrowserAgentService {
           session.currentUrl = page.url() || targetUrl;
         } catch (navErr) {
           const msg = navErr instanceof Error ? navErr.message : 'Navigation timed out';
-          this.pushMessage(session, {
-            role: 'system',
-            kind: 'text',
-            text: `Page load slowed (${msg.slice(0, 120)}). You can continue interacting on the left or reload.`,
-          });
+          if (!/ERR_ABORTED/i.test(msg)) {
+            this.pushMessage(session, {
+              role: 'system',
+              kind: 'text',
+              text: `Page load slowed (${msg.slice(0, 120)}). You can continue interacting on the left or reload.`,
+            });
+          }
         }
 
         if (page.isClosed()) return;
@@ -1608,6 +1628,7 @@ export class BrowserAgentService {
         await loadPageAndDetect();
       } else {
         void loadPageAndDetect();
+        this.scheduleFallbackFrame(session, 500);
       }
 
       return this.toSnapshot(session, true);
@@ -1634,16 +1655,35 @@ export class BrowserAgentService {
     platform: PlatformName,
     listener: (event: AgentStreamEvent) => void,
   ): () => void {
-    const session = this.sessions.get(this.sessionKey(userId, platform));
-    if (!session) return () => undefined;
-    this.clearIdleTimer(session);
-    session.subscriberCount += 1;
-    session.emitter.on('event', listener);
+    const key = this.sessionKey(userId, platform);
+    const emitter = this.getChannelEmitter(key);
+    const nextCount = this.getSubscriberCount(key) + 1;
+    this.channelSubscriberCounts.set(key, nextCount);
+
+    const session = this.sessions.get(key);
+    if (session) {
+      this.clearIdleTimer(session);
+      session.subscriberCount = nextCount;
+    }
+
+    emitter.on('event', listener);
+    let activeListener = true;
     return () => {
-      session.emitter.off('event', listener);
-      session.subscriberCount = Math.max(0, session.subscriberCount - 1);
-      if (session.subscriberCount === 0) {
-        this.scheduleIdleCleanup(session);
+      if (!activeListener) return;
+      activeListener = false;
+      emitter.off('event', listener);
+      const remaining = Math.max(0, this.getSubscriberCount(key) - 1);
+      if (remaining === 0) {
+        this.channelSubscriberCounts.delete(key);
+      } else {
+        this.channelSubscriberCounts.set(key, remaining);
+      }
+      const active = this.sessions.get(key);
+      if (active) {
+        active.subscriberCount = remaining;
+        if (remaining === 0) {
+          this.scheduleIdleCleanup(active);
+        }
       }
     };
   }
@@ -1866,21 +1906,27 @@ export class BrowserAgentService {
       lastUsedAt: nowIso(),
     });
 
-    const session = await this.ensureSession(user, platform, adapter.baseUrl, { waitForLoad: false });
-    const active = this.sessions.get(this.sessionKey(user.id, platform));
+    const key = this.sessionKey(user.id, platform);
+    const hadExisting = this.sessions.has(key);
+    const session = await this.ensureSession(user, platform, hadExisting ? undefined : adapter.baseUrl, {
+      waitForLoad: false,
+    });
+    const active = this.sessions.get(key);
     if (active?.context) {
-      await active.context.addCookies(parsed.cookies as never).catch(() => undefined);
-      if (active.page && !active.page.isClosed()) {
-        await active.page.goto(adapter.baseUrl, { waitUntil: 'domcontentloaded', timeout: 25_000 }).catch(() => undefined);
-        active.currentUrl = active.page.url() || adapter.baseUrl;
-        active.pageTitle = await active.page.title().catch(() => adapter.name);
-        await this.captureFallbackFrame(active);
-        await this.evaluateGateAfterAction(active);
+      if (hadExisting) {
+        await active.context.addCookies(parsed.cookies as never).catch(() => undefined);
+        if (active.page && !active.page.isClosed()) {
+          await active.page.goto(adapter.baseUrl, { waitUntil: 'domcontentloaded', timeout: 25_000 }).catch(() => undefined);
+          active.currentUrl = active.page.url() || adapter.baseUrl;
+          active.pageTitle = await active.page.title().catch(() => adapter.name);
+          await this.captureFallbackFrame(active);
+          await this.evaluateGateAfterAction(active);
+        }
       }
       active.sessionSaved = true;
-      active.pauseReason = null;
-      active.pauseMessage = null;
-      active.status = 'ready';
+      if (!active.pauseReason) {
+        active.status = 'ready';
+      }
       this.updatePlanStep(active, 'login', 'done', 'Synced from Chrome cookies');
       this.pushMessage(active, {
         role: 'agent',
@@ -1894,8 +1940,11 @@ export class BrowserAgentService {
   }
 
   async restartSession(user: AuthUser, platform: PlatformName): Promise<AgentSessionSnapshot> {
+    const prev = this.sessions.get(this.sessionKey(user.id, platform));
+    const prevUrl =
+      prev?.currentUrl && /^https?:\/\//i.test(prev.currentUrl) ? prev.currentUrl : undefined;
     await this.closeSession(user.id, platform);
-    return this.ensureSession(user, platform, undefined, { waitForLoad: false });
+    return this.ensureSession(user, platform, prevUrl, { waitForLoad: false });
   }
 
   async popoutExternalWindow(

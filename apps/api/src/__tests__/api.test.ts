@@ -3158,6 +3158,62 @@ test('portal login URLs, Chromium channel order, and Chrome cookie import work c
       headers: { authorization: `Bearer ${token}` },
     });
     assert.equal(badRestart.statusCode, 400);
+
+    // 5) Real WebSocket stays subscribed and receives fresh frames + state after POST /restart
+    const mockPortal = http.createServer((_req, res) => {
+      res.writeHead(200, { 'Content-Type': 'text/html' });
+      res.end('<!doctype html><html><body><h1>Restart Live Portal</h1><p>Loaded cleanly.</p></body></html>');
+    });
+    await new Promise<void>((resolve) => mockPortal.listen(0, '127.0.0.1', () => resolve()));
+    const mockAddr = mockPortal.address();
+    const mockPort = typeof mockAddr === 'object' && mockAddr ? mockAddr.port : 0;
+    const mockUrl = `http://127.0.0.1:${mockPort}/jobs`;
+
+    const apiAddr = await app.listen({ port: 0, host: '127.0.0.1' });
+    const wsUrl = apiAddr.replace(/^http/, 'ws') + `/api/agent/company_ats/ws?token=${encodeURIComponent(token)}&url=${encodeURIComponent(mockUrl)}`;
+    const eventsAfterRestart: string[] = [];
+    let restartTriggered = false;
+    let readyAfterRestart = false;
+    let frameAfterRestart = false;
+
+    const ws = new WebSocket(wsUrl);
+    try {
+      await new Promise<void>((resolve, reject) => {
+        const timer = setTimeout(() => reject(new Error(`WS restart timed out; events=${eventsAfterRestart.join(',')}`)), 15_000);
+        ws.onmessage = async (evt) => {
+          const payload = JSON.parse(String(evt.data)) as { type?: string; snapshot?: { status?: string } };
+          if (!restartTriggered && payload.type === 'snapshot') {
+            restartTriggered = true;
+            const rRes = await fetch(`${apiAddr}/api/agent/company_ats/restart`, {
+              method: 'POST',
+              headers: { authorization: `Bearer ${token}` },
+            });
+            assert.equal(rRes.status, 200);
+            return;
+          }
+          if (restartTriggered && payload.type) {
+            eventsAfterRestart.push(payload.type);
+            if (payload.type === 'frame') frameAfterRestart = true;
+            if (payload.type === 'state' && payload.snapshot?.status && payload.snapshot.status !== 'connecting') {
+              readyAfterRestart = true;
+            }
+            if (frameAfterRestart && readyAfterRestart) {
+              clearTimeout(timer);
+              resolve();
+            }
+          }
+        };
+        ws.onerror = () => {
+          clearTimeout(timer);
+          reject(new Error('WebSocket error during restart test'));
+        };
+      });
+    } finally {
+      ws.close();
+      mockPortal.close();
+    }
+    assert.equal(frameAfterRestart, true);
+    assert.equal(readyAfterRestart, true);
   } finally {
     await app.close();
     await fs.rm(tmpDir, { recursive: true, force: true });

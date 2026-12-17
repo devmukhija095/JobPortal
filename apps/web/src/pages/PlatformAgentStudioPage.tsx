@@ -238,13 +238,22 @@ export function PlatformAgentStudioPage({
 
   useEffect(() => {
     hasFirstFrameRef.current = false;
+    pendingFrameRef.current = null;
+    setSnapshot(null);
+    setUrlInput(platforms.find((p) => p.platform === platform)?.meta.loginUrl ?? '');
     setHasFirstFrame(false);
     setSlowLoadHint(false);
+    setToastError('');
+    setToastInfo('');
+    setCookieModalOpen(false);
+    setCookieInput('');
+    setRestartingBrowser(false);
     lastJobsSyncRef.current = { extracted: 0, completed: -1 };
     const timer = window.setTimeout(() => {
       if (!hasFirstFrameRef.current) setSlowLoadHint(true);
     }, 6000);
     return () => window.clearTimeout(timer);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [platform]);
 
   useEffect(() => {
@@ -506,10 +515,13 @@ export function PlatformAgentStudioPage({
     hasFirstFrameRef.current = false;
     setHasFirstFrame(false);
     setSlowLoadHint(false);
+    setSnapshot(null);
     try {
       const res = await api.agentRestart(platform);
-      setSnapshot(res.snapshot);
-      if (res.snapshot.latestFrame) paintFrameNow(res.snapshot.latestFrame);
+      setSnapshot((prev) => prev ?? res.snapshot);
+      if (!hasFirstFrameRef.current && res.snapshot.latestFrame) {
+        paintFrameNow(res.snapshot.latestFrame);
+      }
       setToastInfo(`Restarted ${platformSummary?.meta.name ?? platform} browser session cleanly.`);
     } catch (err) {
       setToastError(err instanceof Error ? err.message : 'Unable to restart browser');
