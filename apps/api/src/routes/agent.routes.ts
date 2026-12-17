@@ -1,0 +1,404 @@
+import type { FastifyInstance } from 'fastify';
+import { z } from 'zod';
+import { createAuthGuard, extractBearerToken } from '../middleware/auth.middleware.js';
+import {
+  AGENT_PROVIDER_CATALOG,
+  testAgentProviderConnection,
+} from '../services/agent-llm.service.js';
+import type { BrowserAgentService } from '../services/browser-agent.service.js';
+import type { DataStoreService } from '../services/data-store.service.js';
+import { CreateTrainedAnswerSchema, PlatformSchema, UpdateAgentConfigSchema } from '../types.js';
+
+const StartSchema = z.object({
+  url: z.string().max(1000).optional(),
+});
+
+const ChatSchema = z.object({
+  message: z.string().min(1).max(2000),
+});
+
+const RequirementsSchema = z.object({
+  targetRole: z.string().max(120).optional(),
+  location: z.string().max(120).optional(),
+  minSalary: z.string().max(80).optional(),
+  noticePeriod: z.string().max(80).optional(),
+  workMode: z.string().max(60).optional(),
+  autoFillProfile: z.boolean().optional(),
+  pauseBeforeSubmit: z.boolean().optional(),
+  maxJobsPerBatch: z.coerce.number().int().min(1).max(25).optional(),
+  customNotes: z.string().max(1500).optional(),
+});
+
+const NavigateSchema = z.object({
+  url: z.string().min(1).max(1000),
+});
+
+const HistorySchema = z.object({
+  dir: z.enum(['back', 'forward', 'reload']),
+});
+
+const ApplyJobsSchema = z.object({
+  jobIds: z.array(z.string().min(1)).min(1).max(50),
+  pauseBeforeSubmit: z.boolean().optional(),
+  delaySeconds: z.coerce.number().int().min(1).max(120).optional(),
+});
+
+const InputSchema = z.discriminatedUnion('type', [
+  z.object({
+    type: z.literal('mouse'),
+    action: z.enum(['move', 'click', 'dblclick', 'down', 'up']),
+    x: z.number(),
+    y: z.number(),
+    button: z.enum(['left', 'right']).optional(),
+  }),
+  z.object({
+    type: z.literal('wheel'),
+    deltaX: z.number(),
+    deltaY: z.number(),
+    x: z.number().optional(),
+    y: z.number().optional(),
+  }),
+  z.object({
+    type: z.literal('key'),
+    action: z.enum(['press', 'type']),
+    key: z.string().max(40).optional(),
+    text: z.string().max(500).optional(),
+  }),
+]);
+
+export function registerAgentRoutes(
+  app: FastifyInstance,
+  store: DataStoreService,
+  agent: BrowserAgentService,
+): void {
+  const requireAuth = createAuthGuard(store);
+
+  app.get('/api/agent/config', { preHandler: [requireAuth] }, async (req) => {
+    const config = await store.getAgentConfigView(req.authUser!.id);
+    return { config, providers: AGENT_PROVIDER_CATALOG };
+  });
+
+  app.put('/api/agent/config', { preHandler: [requireAuth] }, async (req, reply) => {
+    const parsed = UpdateAgentConfigSchema.safeParse(req.body ?? {});
+    if (!parsed.success) {
+      return reply.code(400).send({ error: 'Invalid agent provider configuration.' });
+    }
+    const config = await store.saveAgentConfig(req.authUser!.id, parsed.data);
+    await agent.syncConfigForUser(req.authUser!.id);
+    return { config, providers: AGENT_PROVIDER_CATALOG };
+  });
+
+  app.get('/api/agent/training', { preHandler: [requireAuth] }, async (req) => {
+    const rules = await store.listTrainedAnswers(req.authUser!.id);
+    return { rules };
+  });
+
+  app.post('/api/agent/training', { preHandler: [requireAuth] }, async (req, reply) => {
+    const parsed = CreateTrainedAnswerSchema.safeParse(req.body ?? {});
+    if (!parsed.success) {
+      return reply.code(400).send({ error: 'Enter both a question keyword/phrase and an answer.' });
+    }
+    const rule = await store.upsertTrainedAnswer(req.authUser!.id, parsed.data);
+    return { rule };
+  });
+
+  app.delete('/api/agent/training/:id', { preHandler: [requireAuth] }, async (req, reply) => {
+    const { id } = req.params as { id: string };
+    const deleted = await store.deleteTrainedAnswer(req.authUser!.id, id);
+    if (!deleted) {
+      return reply.code(404).send({ error: 'Training rule not found' });
+    }
+    return { deleted: true };
+  });
+
+  app.post('/api/agent/config/test', { preHandler: [requireAuth] }, async (req, reply) => {
+    const parsed = UpdateAgentConfigSchema.safeParse(req.body ?? {});
+    if (!parsed.success) {
+      return reply.code(400).send({ error: 'Invalid agent test configuration.' });
+    }
+    const saved = await store.getDecryptedAgentConfig(req.authUser!.id);
+    const effectiveKey = parsed.data.apiKey?.trim() || (parsed.data.provider === saved.provider ? saved.apiKey : '');
+    const result = await testAgentProviderConnection({
+      provider: parsed.data.provider,
+      model: parsed.data.model ?? saved.model,
+      baseUrl: parsed.data.baseUrl ?? saved.baseUrl,
+      apiKey: effectiveKey,
+    });
+    return result;
+  });
+
+  app.get('/api/agent/:platform/ws', { websocket: true }, async (socket, req) => {
+    const parsedPlatform = PlatformSchema.safeParse((req.params as { platform?: string }).platform);
+    if (!parsedPlatform.success) {
+      socket.send(JSON.stringify({ type: 'error', error: 'Unknown platform' }));
+      socket.close(1008, 'Unknown platform');
+      return;
+    }
+
+    const token = extractBearerToken(req);
+    const user = await store.verifyToken(token);
+    if (!user) {
+      socket.send(JSON.stringify({ type: 'error', error: 'Unauthorized' }));
+      socket.close(1008, 'Unauthorized');
+      return;
+    }
+
+    const platform = parsedPlatform.data;
+    const query = req.query as Record<string, unknown> | undefined;
+    const initialUrl = typeof query?.url === 'string' && query.url.trim() ? query.url.trim() : undefined;
+
+    const sendSafe = (payload: unknown) => {
+      if (socket.readyState === 1) {
+        socket.send(JSON.stringify(payload));
+      }
+    };
+
+    const snapshot = await agent.ensureSession(user, platform, initialUrl, {
+      waitForLoad: false,
+    });
+    sendSafe({ type: 'snapshot', snapshot });
+
+    const unsubscribe = agent.subscribe(user.id, platform, (event) => {
+      sendSafe(event);
+    });
+
+    socket.on('message', async (raw: { toString(): string }) => {
+      try {
+        const msg = JSON.parse(raw.toString()) as Record<string, unknown>;
+        if (msg.type === 'mouse') {
+          await agent.forwardMouse(user, platform, {
+            action: (msg.action as 'move' | 'click' | 'dblclick' | 'down' | 'up') || 'click',
+            x: Number(msg.x ?? 0),
+            y: Number(msg.y ?? 0),
+            button: msg.button === 'right' ? 'right' : 'left',
+          });
+        } else if (msg.type === 'wheel') {
+          await agent.forwardWheel(user, platform, {
+            deltaX: Number(msg.deltaX ?? 0),
+            deltaY: Number(msg.deltaY ?? 0),
+            x: typeof msg.x === 'number' ? msg.x : undefined,
+            y: typeof msg.y === 'number' ? msg.y : undefined,
+          });
+        } else if (msg.type === 'key') {
+          await agent.forwardKey(user, platform, {
+            action: msg.action === 'type' ? 'type' : 'press',
+            key: typeof msg.key === 'string' ? msg.key : undefined,
+            text: typeof msg.text === 'string' ? msg.text : undefined,
+          });
+        } else if (msg.type === 'navigate' && typeof msg.url === 'string') {
+          await agent.navigate(user, platform, msg.url);
+        } else if (msg.type === 'history' && (msg.dir === 'back' || msg.dir === 'forward' || msg.dir === 'reload')) {
+          await agent.historyAction(user, platform, msg.dir);
+        } else if (msg.type === 'chat' && typeof msg.message === 'string') {
+          await agent.handleChat(user, platform, msg.message);
+        } else if (msg.type === 'update_requirements' && msg.requirements && typeof msg.requirements === 'object') {
+          const parsedReq = RequirementsSchema.safeParse(msg.requirements);
+          if (parsedReq.success) {
+            await agent.updateRequirements(user, platform, parsedReq.data);
+          }
+        } else if (msg.type === 'continue') {
+          await agent.continueAfterGate(user, platform);
+        } else if (msg.type === 'skip_job') {
+          await agent.skipQueuedJob(user, platform);
+        } else if (msg.type === 'save_session') {
+          await agent.saveSession(user, platform);
+        } else if (msg.type === 'stop') {
+          await agent.stopAgentWork(user, platform);
+        }
+      } catch (err) {
+        sendSafe({
+          type: 'error',
+          error: err instanceof Error ? err.message : 'Invalid WebSocket payload',
+        });
+      }
+    });
+
+    socket.on('close', () => {
+      unsubscribe();
+    });
+  });
+
+  app.post('/api/agent/:platform/start', { preHandler: [requireAuth] }, async (req, reply) => {
+    const parsedPlatform = PlatformSchema.safeParse((req.params as { platform: string }).platform);
+    if (!parsedPlatform.success) {
+      return reply.code(400).send({ error: 'Unknown platform' });
+    }
+    const parsedBody = StartSchema.safeParse(req.body ?? {});
+    const snapshot = await agent.ensureSession(
+      req.authUser!,
+      parsedPlatform.data,
+      parsedBody.success ? parsedBody.data.url : undefined,
+    );
+    return { snapshot };
+  });
+
+  app.get('/api/agent/:platform/status', { preHandler: [requireAuth] }, async (req, reply) => {
+    const parsedPlatform = PlatformSchema.safeParse((req.params as { platform: string }).platform);
+    if (!parsedPlatform.success) {
+      return reply.code(400).send({ error: 'Unknown platform' });
+    }
+    const snapshot = agent.getSnapshot(req.authUser!.id, parsedPlatform.data);
+    return { snapshot };
+  });
+
+  app.post('/api/agent/:platform/chat', { preHandler: [requireAuth] }, async (req, reply) => {
+    const parsedPlatform = PlatformSchema.safeParse((req.params as { platform: string }).platform);
+    if (!parsedPlatform.success) {
+      return reply.code(400).send({ error: 'Unknown platform' });
+    }
+    const parsed = ChatSchema.safeParse(req.body);
+    if (!parsed.success) {
+      return reply.code(400).send({ error: 'Please enter a message for the agent.' });
+    }
+    const snapshot = await agent.handleChat(req.authUser!, parsedPlatform.data, parsed.data.message);
+    return { snapshot };
+  });
+
+  app.patch('/api/agent/:platform/requirements', { preHandler: [requireAuth] }, async (req, reply) => {
+    const parsedPlatform = PlatformSchema.safeParse((req.params as { platform: string }).platform);
+    if (!parsedPlatform.success) {
+      return reply.code(400).send({ error: 'Unknown platform' });
+    }
+    const parsed = RequirementsSchema.safeParse(req.body);
+    if (!parsed.success) {
+      return reply.code(400).send({ error: 'Invalid requirement settings' });
+    }
+    const snapshot = await agent.updateRequirements(req.authUser!, parsedPlatform.data, parsed.data);
+    return { snapshot };
+  });
+
+  app.post('/api/agent/:platform/navigate', { preHandler: [requireAuth] }, async (req, reply) => {
+    const parsedPlatform = PlatformSchema.safeParse((req.params as { platform: string }).platform);
+    if (!parsedPlatform.success) {
+      return reply.code(400).send({ error: 'Unknown platform' });
+    }
+    const parsed = NavigateSchema.safeParse(req.body);
+    if (!parsed.success) {
+      return reply.code(400).send({ error: 'Enter a valid URL' });
+    }
+    try {
+      const snapshot = await agent.navigate(req.authUser!, parsedPlatform.data, parsed.data.url);
+      return { snapshot };
+    } catch (err) {
+      return reply.code(400).send({ error: err instanceof Error ? err.message : 'Invalid URL' });
+    }
+  });
+
+  app.post('/api/agent/:platform/history', { preHandler: [requireAuth] }, async (req, reply) => {
+    const parsedPlatform = PlatformSchema.safeParse((req.params as { platform: string }).platform);
+    if (!parsedPlatform.success) {
+      return reply.code(400).send({ error: 'Unknown platform' });
+    }
+    const parsed = HistorySchema.safeParse(req.body);
+    if (!parsed.success) {
+      return reply.code(400).send({ error: 'Invalid history action' });
+    }
+    const snapshot = await agent.historyAction(req.authUser!, parsedPlatform.data, parsed.data.dir);
+    return { snapshot };
+  });
+
+  app.post('/api/agent/:platform/input', { preHandler: [requireAuth] }, async (req, reply) => {
+    const parsedPlatform = PlatformSchema.safeParse((req.params as { platform: string }).platform);
+    if (!parsedPlatform.success) {
+      return reply.code(400).send({ error: 'Unknown platform' });
+    }
+    const parsed = InputSchema.safeParse(req.body);
+    if (!parsed.success) {
+      return reply.code(400).send({ error: 'Invalid input event' });
+    }
+    const data = parsed.data;
+    if (data.type === 'mouse') {
+      await agent.forwardMouse(req.authUser!, parsedPlatform.data, data);
+    } else if (data.type === 'wheel') {
+      await agent.forwardWheel(req.authUser!, parsedPlatform.data, data);
+    } else {
+      await agent.forwardKey(req.authUser!, parsedPlatform.data, data);
+    }
+    return { ok: true };
+  });
+
+  app.post('/api/agent/:platform/save-session', { preHandler: [requireAuth] }, async (req, reply) => {
+    const parsedPlatform = PlatformSchema.safeParse((req.params as { platform: string }).platform);
+    if (!parsedPlatform.success) {
+      return reply.code(400).send({ error: 'Unknown platform' });
+    }
+    const snapshot = await agent.saveSession(req.authUser!, parsedPlatform.data);
+    return { snapshot };
+  });
+
+  app.post('/api/agent/:platform/apply-jobs', { preHandler: [requireAuth] }, async (req, reply) => {
+    const parsedPlatform = PlatformSchema.safeParse((req.params as { platform: string }).platform);
+    if (!parsedPlatform.success) {
+      return reply.code(400).send({ error: 'Unknown platform' });
+    }
+    const parsed = ApplyJobsSchema.safeParse(req.body ?? {});
+    if (!parsed.success) {
+      return reply.code(400).send({ error: 'Select at least one job opening to run with Agent Studio.' });
+    }
+    try {
+      const snapshot = await agent.applyQueueJobs(req.authUser!, parsedPlatform.data, parsed.data);
+      return { snapshot };
+    } catch (err) {
+      return reply.code(400).send({
+        error: err instanceof Error ? err.message : 'Unable to start Agent Studio queue run',
+      });
+    }
+  });
+
+  app.post('/api/agent/:platform/continue', { preHandler: [requireAuth] }, async (req, reply) => {
+    const parsedPlatform = PlatformSchema.safeParse((req.params as { platform: string }).platform);
+    if (!parsedPlatform.success) {
+      return reply.code(400).send({ error: 'Unknown platform' });
+    }
+    const snapshot = await agent.continueAfterGate(req.authUser!, parsedPlatform.data);
+    return { snapshot };
+  });
+
+  app.post('/api/agent/:platform/skip', { preHandler: [requireAuth] }, async (req, reply) => {
+    const parsedPlatform = PlatformSchema.safeParse((req.params as { platform: string }).platform);
+    if (!parsedPlatform.success) {
+      return reply.code(400).send({ error: 'Unknown platform' });
+    }
+    const snapshot = await agent.skipQueuedJob(req.authUser!, parsedPlatform.data);
+    return { snapshot };
+  });
+
+  app.post('/api/agent/:platform/focus-job', { preHandler: [requireAuth] }, async (req, reply) => {
+    const parsedPlatform = PlatformSchema.safeParse((req.params as { platform: string }).platform);
+    if (!parsedPlatform.success) {
+      return reply.code(400).send({ error: 'Unknown platform' });
+    }
+    const parsed = z.object({ jobId: z.string().min(1) }).safeParse(req.body ?? {});
+    if (!parsed.success) {
+      return reply.code(400).send({ error: 'Valid jobId is required.' });
+    }
+    const snapshot = await agent.focusQueuedJob(req.authUser!, parsedPlatform.data, parsed.data.jobId);
+    return { snapshot };
+  });
+
+  app.post('/api/agent/:platform/stop', { preHandler: [requireAuth] }, async (req, reply) => {
+    const parsedPlatform = PlatformSchema.safeParse((req.params as { platform: string }).platform);
+    if (!parsedPlatform.success) {
+      return reply.code(400).send({ error: 'Unknown platform' });
+    }
+    const snapshot = await agent.stopAgentWork(req.authUser!, parsedPlatform.data);
+    return { snapshot };
+  });
+
+  app.post('/api/agent/:platform/popout', { preHandler: [requireAuth] }, async (req, reply) => {
+    const parsedPlatform = PlatformSchema.safeParse((req.params as { platform: string }).platform);
+    if (!parsedPlatform.success) {
+      return reply.code(400).send({ error: 'Unknown platform' });
+    }
+    return agent.popoutExternalWindow(req.authUser!, parsedPlatform.data);
+  });
+
+  app.delete('/api/agent/:platform', { preHandler: [requireAuth] }, async (req, reply) => {
+    const parsedPlatform = PlatformSchema.safeParse((req.params as { platform: string }).platform);
+    if (!parsedPlatform.success) {
+      return reply.code(400).send({ error: 'Unknown platform' });
+    }
+    await agent.closeSession(req.authUser!.id, parsedPlatform.data);
+    return { closed: true };
+  });
+}

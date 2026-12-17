@@ -1,0 +1,5541 @@
+import { EventEmitter } from 'node:events';
+import fs from 'node:fs/promises';
+import path from 'node:path';
+import { chromium, type BrowserContext, type CDPSession, type Locator, type Page } from 'playwright';
+import {
+  env,
+  getChromiumLaunchArgs,
+  hasDesktopDisplay,
+  resolveChromiumChannels,
+} from '../config/env.js';
+import type {
+  AgentProviderId,
+  AgentTrainedAnswer,
+  AuthUser,
+  CandidateProfile,
+  JobOpening,
+  PlatformName,
+} from '../types.js';
+import {
+  answerFormFieldsWithExternalAgent,
+  getProviderMeta,
+  planWithExternalAgent,
+  type LlmActionStep,
+} from './agent-llm.service.js';
+import { checkManualCaptchaCleared, detectPortalGate } from './captcha-detector.js';
+import type { DataStoreService } from './data-store.service.js';
+import { getPlatformAdapter } from './platform-registry.js';
+
+export type AgentSessionStatus =
+  | 'idle'
+  | 'connecting'
+  | 'ready'
+  | 'working'
+  | 'waiting_captcha'
+  | 'waiting_login'
+  | 'waiting_review'
+  | 'error';
+
+export interface AgentCursorBox {
+  x: number;
+  y: number;
+  width: number;
+  height: number;
+}
+
+export interface AgentCursorState {
+  visible: boolean;
+  x: number;
+  y: number;
+  clicking: boolean;
+  mode: 'idle' | 'moving' | 'clicking' | 'typing' | 'scanning' | 'paused';
+  label: string;
+  highlightBox: AgentCursorBox | null;
+}
+
+export interface AgentRequirements {
+  targetRole: string;
+  location: string;
+  minSalary: string;
+  noticePeriod: string;
+  workMode: string;
+  autoFillProfile: boolean;
+  pauseOnCaptcha: boolean;
+  pauseBeforeSubmit: boolean;
+  maxJobsPerBatch: number;
+  customNotes: string;
+}
+
+export interface AgentPlanStep {
+  id: string;
+  title: string;
+  status: 'pending' | 'in_progress' | 'done' | 'paused' | 'failed';
+  detail?: string;
+}
+
+export interface AgentJobPreview {
+  id?: string;
+  title: string;
+  company: string;
+  location: string;
+  salary?: string;
+  jobUrl: string;
+}
+
+export interface AgentChatMessage {
+  id: string;
+  role: 'user' | 'agent' | 'system';
+  kind: 'text' | 'action' | 'gate' | 'jobs' | 'plan';
+  text: string;
+  detail?: string;
+  providerLabel?: string;
+  timestamp: string;
+  jobsPreview?: AgentJobPreview[];
+}
+
+export interface AgentDomControl {
+  index: number;
+  ref: string;
+  tag: string;
+  type: string;
+  role: string;
+  label: string;
+  name: string;
+  id: string;
+  placeholder: string;
+  autocomplete: string;
+  dataTestId: string;
+  required: boolean;
+  checked?: boolean;
+  offscreen?: boolean;
+  groupLabel?: string;
+  frameUrl?: string;
+  options?: Array<{ value: string; text: string }>;
+  selectedText?: string;
+  min?: string;
+  max?: string;
+  customCombobox?: boolean;
+  valuePreview: string;
+  text: string;
+  inSearchOrNavChrome?: boolean;
+  box: AgentCursorBox;
+}
+
+interface PendingQuestionItem {
+  ref: string;
+  frameUrl?: string;
+  questionLabel: string;
+  tag: string;
+  type: string;
+  name: string;
+  filledValue?: string;
+}
+
+export interface AgentBatchWorkerStatus {
+  jobId: string;
+  jobTitle: string;
+  company: string;
+  status:
+    | 'queued'
+    | 'applying'
+    | 'waiting_review'
+    | 'waiting_captcha'
+    | 'waiting_login'
+    | 'applied'
+    | 'failed'
+    | 'skipped';
+  detail?: string;
+  currentUrl?: string;
+}
+
+export interface AgentBatchQueueState {
+  activeJobId: string | null;
+  activeJobTitle: string | null;
+  total: number;
+  completed: number;
+  pendingJobIds: string[];
+  pauseBeforeSubmit: boolean;
+  delaySeconds: number;
+  parallelWorkers?: AgentBatchWorkerStatus[];
+}
+
+export interface AgentSessionSnapshot {
+  platform: PlatformName;
+  platformName: string;
+  domain: string;
+  activeProvider: AgentProviderId;
+  activeModel: string;
+  status: AgentSessionStatus;
+  currentUrl: string;
+  pageTitle: string;
+  canGoBack: boolean;
+  canGoForward: boolean;
+  sessionSaved: boolean;
+  pauseReason: 'captcha' | 'login' | 'review' | null;
+  pauseMessage: string | null;
+  cursor: AgentCursorState;
+  requirements: AgentRequirements;
+  plan: AgentPlanStep[];
+  messages: AgentChatMessage[];
+  lastControlsCount: number;
+  extractedCount: number;
+  batchQueue: AgentBatchQueueState | null;
+  latestFrame: string | null;
+}
+
+export type AgentStreamEvent =
+  | { type: 'snapshot'; snapshot: AgentSessionSnapshot }
+  | { type: 'state'; snapshot: Omit<AgentSessionSnapshot, 'latestFrame'> }
+  | { type: 'frame'; data: string; width: number; height: number; url: string; title: string }
+  | { type: 'cursor'; cursor: AgentCursorState }
+  | { type: 'error'; error: string };
+
+export type AgentIntent =
+  | { kind: 'continue' }
+  | { kind: 'save_session' }
+  | { kind: 'open_login' }
+  | { kind: 'navigate'; url: string }
+  | { kind: 'find_and_apply'; maxJobs?: number }
+  | { kind: 'fill_form' }
+  | { kind: 'search_jobs'; role?: string; location?: string }
+  | { kind: 'apply_jobs'; maxJobs?: number }
+  | { kind: 'inspect' }
+  | { kind: 'set_requirements' }
+  | { kind: 'help_or_chat' };
+
+const VIEWPORT_WIDTH = 1280;
+const VIEWPORT_HEIGHT = 800;
+const MAX_PARALLEL_JOBS = 10;
+
+interface ParallelWorkerRecord {
+  job: JobOpening;
+  workerSession: ManagedSession;
+  outcome: 'gated' | 'review' | 'applied' | 'aborted' | 'done' | 'failed' | null;
+  status: AgentBatchWorkerStatus['status'];
+  detail: string;
+  settled: boolean;
+  messagesMerged: boolean;
+  promise?: Promise<void>;
+}
+
+interface ManagedSession {
+  key: string;
+  user: AuthUser;
+  platform: PlatformName;
+  activeProvider: AgentProviderId;
+  activeModel: string;
+  context: BrowserContext | null;
+  page: Page | null;
+  cdp: CDPSession | null;
+  emitter: EventEmitter;
+  subscriberCount: number;
+  status: AgentSessionStatus;
+  currentUrl: string;
+  pageTitle: string;
+  historyBackStack: string[];
+  historyForwardStack: string[];
+  sessionSaved: boolean;
+  sawAuthPage: boolean;
+  pauseReason: 'captcha' | 'login' | 'review' | null;
+  pauseMessage: string | null;
+  cursor: AgentCursorState;
+  requirements: AgentRequirements;
+  plan: AgentPlanStep[];
+  messages: AgentChatMessage[];
+  lastControlsCount: number;
+  extractedCount: number;
+  batchQueue: AgentBatchQueueState | null;
+  queueRunEpoch: number;
+  queueNavigatedJobId: string | null;
+  latestFrame: string | null;
+  lastFrameAt: number;
+  fallbackTimer: NodeJS.Timeout | null;
+  fallbackInFlight: boolean;
+  inputQueue: Promise<void>;
+  abortWork: boolean;
+  idleTimer: NodeJS.Timeout | null;
+  pendingQuestions?: PendingQuestionItem[];
+  isBackgroundWorker?: boolean;
+  parentSession?: ManagedSession;
+  workerJobId?: string;
+  pendingBackgroundPages?: number;
+  workerOwnedPages?: Set<Page>;
+  parallelWorkers?: Map<string, ParallelWorkerRecord>;
+}
+
+function parseChatTrainingRule(message: string): { questionPattern: string; answer: string } | null {
+  const arrowMatch = message.match(/^(?:train|teach|learn|remember)\s*:?\s*(.+?)\s*(?:->|=>|=|:)\s*(.+)$/i);
+  if (arrowMatch?.[1] && arrowMatch[2]) {
+    return { questionPattern: arrowMatch[1].trim(), answer: arrowMatch[2].trim() };
+  }
+  const whenMatch = message.match(/^when\s+(?:asked|prompted\s+for|you\s+see)\s+["']?(.+?)["']?\s+(?:answer|fill|enter|reply|use)\s+["']?(.+?)["']?$/i);
+  if (whenMatch?.[1] && whenMatch[2]) {
+    return { questionPattern: whenMatch[1].trim(), answer: whenMatch[2].trim() };
+  }
+  return null;
+}
+
+function parseCtcNumericVariants(rawCtc: string): { annual: number; monthly: number; lakhs: number } | null {
+  const cleaned = rawCtc.replace(/,/g, '').trim().toLowerCase();
+  const numMatch = cleaned.match(/(\d+(?:\.\d+)?)/);
+  if (!numMatch) return null;
+  const val = Number(numMatch[1]);
+  if (!Number.isFinite(val) || val <= 0) return null;
+  if (/(lpa|lac|lakh)/i.test(cleaned) || val < 100) {
+    const annual = Math.round(val * 100_000);
+    return { annual, monthly: Math.round(annual / 12), lakhs: val };
+  }
+  if (/(month|pm|\/mo)/i.test(cleaned) || val < 120_000) {
+    const monthly = Math.round(val);
+    const annual = monthly * 12;
+    return { annual, monthly, lakhs: Number((annual / 100_000).toFixed(2)) };
+  }
+  const annual = Math.round(val);
+  return { annual, monthly: Math.round(annual / 12), lakhs: Number((annual / 100_000).toFixed(2)) };
+}
+
+export function findMatchingTrainedRule(
+  questionKey: string,
+  rules: AgentTrainedAnswer[],
+  platform?: PlatformName,
+): AgentTrainedAnswer | null {
+  const normKey = questionKey.replace(/\s+/g, ' ').trim().toLowerCase();
+  if (!normKey || rules.length === 0) return null;
+
+  const scopedRules = rules.filter((r) => {
+    const scope = r.platformScope ?? 'global';
+    return scope === 'global' || (platform !== undefined && scope === platform);
+  });
+  if (scopedRules.length === 0) return null;
+
+  const rankSort = (a: AgentTrainedAnswer, b: AgentTrainedAnswer) => {
+    const aExactScope = platform && a.platformScope === platform ? 1 : 0;
+    const bExactScope = platform && b.platformScope === platform ? 1 : 0;
+    if (bExactScope !== aExactScope) return bExactScope - aExactScope;
+    const confDiff = (b.confidence ?? 0.7) - (a.confidence ?? 0.7);
+    if (Math.abs(confDiff) > 0.05) return confDiff;
+    return b.questionPattern.length - a.questionPattern.length;
+  };
+
+  const exactMatches = scopedRules
+    .filter((r) => r.matchMode === 'exact' && normKey === r.questionPattern.trim().toLowerCase())
+    .sort(rankSort);
+  if (exactMatches.length > 0) return exactMatches[0]!;
+
+  const sorted = [...scopedRules].sort(rankSort);
+  for (const rule of sorted) {
+    const tokens = rule.questionPattern
+      .toLowerCase()
+      .split(/[;|,]+/)
+      .map((t) => t.trim())
+      .filter((t) => t.length >= 2);
+    if (tokens.some((tok) => normKey.includes(tok))) {
+      return rule;
+    }
+  }
+  return null;
+}
+
+const CITY_GEO_MAP: Array<{ keys: string[]; state: string; country: string; postalCode: string }> = [
+  { keys: ['jaipur', 'jagatpura', 'malviya nagar', 'vaishali nagar'], state: 'Rajasthan', country: 'India', postalCode: '302017' },
+  { keys: ['bengaluru', 'bangalore', 'koramangala', 'indiranagar', 'whitefield'], state: 'Karnataka', country: 'India', postalCode: '560001' },
+  { keys: ['mumbai', 'andheri', 'bandra', 'powai'], state: 'Maharashtra', country: 'India', postalCode: '400001' },
+  { keys: ['pune', 'hinjewadi', 'kharadi'], state: 'Maharashtra', country: 'India', postalCode: '411001' },
+  { keys: ['new delhi', 'delhi'], state: 'Delhi', country: 'India', postalCode: '110001' },
+  { keys: ['noida', 'greater noida'], state: 'Uttar Pradesh', country: 'India', postalCode: '201301' },
+  { keys: ['gurugram', 'gurgaon'], state: 'Haryana', country: 'India', postalCode: '122001' },
+  { keys: ['hyderabad', 'gachibowli', 'madhapur'], state: 'Telangana', country: 'India', postalCode: '500001' },
+  { keys: ['chennai', 'adyar'], state: 'Tamil Nadu', country: 'India', postalCode: '600001' },
+  { keys: ['kolkata', 'salt lake'], state: 'West Bengal', country: 'India', postalCode: '700001' },
+  { keys: ['ahmedabad', 'gandhinagar'], state: 'Gujarat', country: 'India', postalCode: '380001' },
+  { keys: ['chandigarh', 'mohali'], state: 'Chandigarh', country: 'India', postalCode: '160001' },
+  { keys: ['indore'], state: 'Madhya Pradesh', country: 'India', postalCode: '452001' },
+  { keys: ['kochi', 'ernakulam'], state: 'Kerala', country: 'India', postalCode: '682001' },
+];
+
+const PLACEHOLDER_OPTION_RE = /^(?:select(?:\s+an?)?(?:\s+option)?|choose(?:\s+one|\s+an?)?|please\s+select|none\s+selected|pick\s+one|-+|--.*)$/i;
+const BLOCKED_SECRET_FIELD_RE = /(password|passcode|otp|one.?time|verification\s*code|captcha|cvv|card\s*pin|security\s*code|g-recaptcha|h-captcha|cf-turnstile)/i;
+const NEGATIVE_ELIGIBILITY_RE = /(require[\s\w]{0,16}(?:visa|sponsorship)|need[\s\w]{0,16}(?:visa|sponsorship)|previously\s+(?:worked|employed)|former\s+employee|conflict\s+of\s+interest|family\s+member|relative\s+working|non[-\s]?compete|criminal|felony|misdemeanor|terminated|opt\s*out|do\s+not\s+contact)/i;
+
+function deriveLocationParts(
+  rawLocation: string,
+  rawPhone = '',
+  profile?: Partial<CandidateProfile>,
+): {
+  city: string;
+  state: string;
+  country: string;
+  postalCode: string;
+  streetAddress: string;
+} {
+  const cleaned = (rawLocation || '').replace(/\s+/g, ' ').trim();
+  const segments = cleaned.split(',').map((s) => s.trim()).filter(Boolean);
+  const lower = cleaned.toLowerCase();
+  const cityMatch = CITY_GEO_MAP.find((entry) => entry.keys.some((k) => lower.includes(k)));
+
+  const city = segments[0] || 'Jaipur';
+  const looksUs = /^\+?1\s/.test(rawPhone) || /\b(?:usa|united states|california|new york|texas)\b/i.test(lower);
+  const state =
+    profile?.state?.trim() ||
+    cityMatch?.state ||
+    (segments.length >= 2 ? segments[segments.length - 1] : looksUs ? 'California' : 'Rajasthan');
+  const country = profile?.country?.trim() || cityMatch?.country || (looksUs ? 'United States' : 'India');
+  const postalCode = profile?.postalCode?.trim() || cityMatch?.postalCode || (looksUs ? '10001' : '302017');
+  const streetAddress =
+    profile?.streetAddress?.trim() ||
+    (segments.length >= 2 ? segments.slice(0, 2).join(', ') : `${city}, Main Road`);
+
+  return { city, state, country, postalCode, streetAddress };
+}
+
+function calculateAgeFromDob(dobRaw: string): number | null {
+  const clean = dobRaw.trim();
+  if (!clean) return null;
+  const iso = clean.match(/^(\d{4})-(\d{2})-(\d{2})$/);
+  const dmy = clean.match(/^(\d{2})[/.-](\d{2})[/.-](\d{4})$/);
+  const year = iso ? Number(iso[1]) : dmy ? Number(dmy[3]) : Number.NaN;
+  const month = iso ? Number(iso[2]) : dmy ? Number(dmy[2]) : Number.NaN;
+  const day = iso ? Number(iso[3]) : dmy ? Number(dmy[1]) : Number.NaN;
+  if (!Number.isFinite(year) || year < 1940 || year > 2015) return null;
+  const now = new Date();
+  let age = now.getFullYear() - year;
+  if (now.getMonth() + 1 < month || (now.getMonth() + 1 === month && now.getDate() < day)) {
+    age -= 1;
+  }
+  return age >= 14 && age <= 90 ? age : null;
+}
+
+function formatDobForControl(dobRaw: string, control: AgentDomControl): string {
+  const clean = dobRaw.trim();
+  if (!clean) return '';
+  if (control.type === 'date') {
+    const dmy = clean.match(/^(\d{2})[/.-](\d{2})[/.-](\d{4})$/);
+    if (dmy) return `${dmy[3]}-${dmy[2]}-${dmy[1]}`;
+    return clean;
+  }
+  const iso = clean.match(/^(\d{4})-(\d{2})-(\d{2})$/);
+  if (iso && /dd[/.-]mm[/.-]yyyy/i.test(`${control.placeholder} ${control.label}`)) {
+    return `${iso[3]}/${iso[2]}/${iso[1]}`;
+  }
+  return clean;
+}
+
+function formatFutureDateIso(daysAhead: number): string {
+  const d = new Date(Date.now() + daysAhead * 86_400_000);
+  return d.toISOString().slice(0, 10);
+}
+
+function clampNumericToControl(num: number, control: AgentDomControl): string {
+  let result = num;
+  const minVal = control.min ? Number(control.min) : Number.NaN;
+  const maxVal = control.max ? Number(control.max) : Number.NaN;
+  if (Number.isFinite(minVal) && result < minVal) result = minVal;
+  if (Number.isFinite(maxVal) && result > maxVal) result = maxVal;
+  return String(Math.round(result));
+}
+
+function matchBestSelectOption(
+  control: AgentDomControl,
+  targetValue?: string,
+  questionKey = '',
+): { value: string; label: string } | null {
+  const allOpts = control.options ?? [];
+  const validOpts = allOpts.filter(
+    (o) =>
+      o.text.trim().length > 0 &&
+      !PLACEHOLDER_OPTION_RE.test(o.text.trim()) &&
+      o.value.trim().length > 0,
+  );
+  const pool =
+    validOpts.length > 0
+      ? validOpts
+      : allOpts.filter((o) => o.text.trim().length > 0 && !PLACEHOLDER_OPTION_RE.test(o.text.trim()));
+  if (pool.length === 0) return null;
+
+  if (targetValue) {
+    const t = targetValue.trim().toLowerCase();
+    const exact = pool.find(
+      (o) => o.text.trim().toLowerCase() === t || o.value.trim().toLowerCase() === t,
+    );
+    if (exact) return { value: exact.value || exact.text, label: exact.text };
+
+    const partial = pool.find((o) => {
+      const ot = o.text.trim().toLowerCase();
+      return ot.includes(t) || (ot.length >= 2 && t.includes(ot));
+    });
+    if (partial) return { value: partial.value || partial.text, label: partial.text };
+
+    const targetDigits = t.match(/\d+/)?.[0];
+    if (targetDigits) {
+      const numMatch = pool.find((o) => o.text.includes(targetDigits));
+      if (numMatch) return { value: numMatch.value || numMatch.text, label: numMatch.text };
+    }
+  }
+
+  const key = questionKey.toLowerCase();
+  const findPreferred = (patterns: RegExp[]) => {
+    for (const pat of patterns) {
+      const hit = pool.find((o) => pat.test(o.text) || pat.test(o.value));
+      if (hit) return { value: hit.value || hit.text, label: hit.text };
+    }
+    return null;
+  };
+
+  if (/(gender|sex|race|ethnicity|veteran|disability|diverse)/i.test(key)) {
+    return (
+      findPreferred([/prefer\s+not/i, /decline/i, /not\s+wish/i, /\bno\b/i]) ??
+      { value: pool[0]!.value || pool[0]!.text, label: pool[0]!.text }
+    );
+  }
+  if (/(degree|qualification|education)/i.test(key)) {
+    return (
+      findPreferred([/bachelor|b\.?\s*tech|b\.?\s*e\b/i, /graduate/i, /master/i]) ??
+      { value: pool[0]!.value || pool[0]!.text, label: pool[0]!.text }
+    );
+  }
+  if (/(hear\s+about|source|referral|channel|platform)/i.test(key)) {
+    return (
+      findPreferred([/indeed/i, /job\s*board/i, /linkedin/i, /company|website|portal/i]) ??
+      { value: pool[0]!.value || pool[0]!.text, label: pool[0]!.text }
+    );
+  }
+  if (/(currency)/i.test(key)) {
+    return (
+      findPreferred([/\binr\b|rupee|₹/i, /\busd\b|\$/i]) ??
+      { value: pool[0]!.value || pool[0]!.text, label: pool[0]!.text }
+    );
+  }
+  if (/(work\s*type|work\s*mode|arrangement|schedule)/i.test(key)) {
+    return (
+      findPreferred([/full[-\s]*time/i, /hybrid/i, /remote/i, /on[-\s]*site/i]) ??
+      { value: pool[0]!.value || pool[0]!.text, label: pool[0]!.text }
+    );
+  }
+  if (NEGATIVE_ELIGIBILITY_RE.test(key)) {
+    return (
+      findPreferred([/^no$/i, /\bno\b/i]) ??
+      { value: pool[0]!.value || pool[0]!.text, label: pool[0]!.text }
+    );
+  }
+  if (/(authoriz|eligib|relocat|commut|agree|consent|confirm|background|18\s*\+|legal)/i.test(key)) {
+    return (
+      findPreferred([/^yes$/i, /\byes\b/i, /agree/i]) ??
+      { value: pool[0]!.value || pool[0]!.text, label: pool[0]!.text }
+    );
+  }
+
+  return { value: pool[0]!.value || pool[0]!.text, label: pool[0]!.text };
+}
+
+function nowIso(): string {
+  return new Date().toISOString();
+}
+
+function uid(prefix: string): string {
+  return `${prefix}-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`;
+}
+
+async function exists(filePath: string): Promise<boolean> {
+  try {
+    await fs.access(filePath);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+async function getFileMtimeMs(filePath: string): Promise<number | null> {
+  try {
+    const stat = await fs.stat(filePath);
+    return stat.mtimeMs;
+  } catch {
+    return null;
+  }
+}
+
+async function resolveProfileCookiesFile(profileDir: string): Promise<string | null> {
+  const candidates = [
+    path.join(profileDir, 'Default', 'Network', 'Cookies'),
+    path.join(profileDir, 'Default', 'Cookies'),
+  ];
+  for (const candidate of candidates) {
+    if (await exists(candidate)) return candidate;
+  }
+  return null;
+}
+
+async function isSignedInPortalDom(page: Page): Promise<boolean> {
+  return page
+    .evaluate(() =>
+      Boolean(
+        document.querySelector(
+          '#AccountMenu, [data-gnav-element-name="AccountMenu"], [aria-label="Account"], a[href*="myjobs"], a[href*="logout" i], [class*="nI-gNb-drawer"], [data-testid="nav-settings"], #ia-container',
+        ),
+      ),
+    )
+    .catch(() => false);
+}
+
+const BLOCKED_METADATA_HOSTS = new Set([
+  '169.254.169.254',
+  'metadata.google.internal',
+  'metadata.azure.internal',
+  '0.0.0.0',
+]);
+
+export function normalizeTargetUrl(raw: string): string | null {
+  const trimmed = raw.trim();
+  if (!trimmed || /[\u0000-\u001f\u007f]/.test(trimmed)) return null;
+
+  let candidate: string | null = null;
+  if (/^https?:\/\//i.test(trimmed)) {
+    candidate = trimmed;
+  } else if (/^[a-z0-9-]+(\.[a-z0-9-]+)+(\/.*)?$/i.test(trimmed)) {
+    candidate = `https://${trimmed}`;
+  } else {
+    return null;
+  }
+
+  try {
+    const parsed = new URL(candidate);
+    if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') return null;
+    if (parsed.username || parsed.password) return null;
+
+    const host = parsed.hostname.toLowerCase();
+    if (!host || BLOCKED_METADATA_HOSTS.has(host) || host.startsWith('169.254.')) {
+      return null;
+    }
+    return parsed.toString();
+  } catch {
+    return null;
+  }
+}
+
+export function parseRequirementsFromMessage(
+  message: string,
+  current: AgentRequirements,
+): { updated: AgentRequirements; changedKeys: string[] } {
+  const next: AgentRequirements = { ...current };
+  const changedKeys: string[] = [];
+
+  const roleKv = message.match(/(?:role|title|position)\s*[:=]\s*([^,\n;]+)/i);
+  const rolePhrase =
+    roleKv?.[1]?.trim() ||
+    message.match(/looking\s+for\s+([a-z0-9+#.\s/-]{2,45}?)(?:\s+(?:jobs?|roles?|openings?))?(?:\s+in\s+|\s+at\s+|\s+and\s+|,|$)/i)?.[1]?.trim() ||
+    message.match(/(?:search|find)\s+(?:for\s+)?([a-z0-9+#.\s/-]{2,45}?)(?:\s+(?:jobs?|roles?|openings?))(?:\s+in\s+|\s+at\s+|\s+and\s+|,|$)/i)?.[1]?.trim();
+
+  if (
+    rolePhrase &&
+    !/^(out|the|my|all|any|some|more|matching|related|out\s+the|jobs?|openings?|page|form|login|screen|portal|this)$/i.test(
+      rolePhrase,
+    ) &&
+    !/\b(related\s+to|my\s+profile|and\s+apply|and\s+then|out\s+the)\b/i.test(rolePhrase) &&
+    rolePhrase.length >= 2 &&
+    rolePhrase.length <= 50
+  ) {
+    const cleaned = rolePhrase.replace(/\b(jobs?|roles?|openings?)\b$/i, '').trim();
+    if (cleaned && cleaned !== next.targetRole) {
+      next.targetRole = cleaned;
+      changedKeys.push('targetRole');
+    }
+  }
+
+  const locKv = message.match(/(?:location|city)\s*[:=]\s*([^,\n;]+)/i);
+  const locPhrase =
+    locKv?.[1]?.trim() ||
+    message.match(/\b(?:in|at)\s+(remote|hybrid|india|bengaluru|bangalore|mumbai|delhi(?:\s+ncr)?|ncr|hyderabad|pune|chennai|noida|gurgaon|gurugram|kolkata|ahmedabad|[A-Z][a-zA-Z]{2,20})\b/i)?.[1]?.trim();
+  if (locPhrase && locPhrase !== next.location) {
+    next.location = locPhrase;
+    changedKeys.push('location');
+  }
+
+  const salaryMatch = message.match(
+    /(?:ctc|salary|package|expected\s*ctc|compensation)\s*[:=]?\s*([0-9]+(?:\.[0-9]+)?(?:\s*-\s*[0-9]+(?:\.[0-9]+)?)?\s*(?:lpa|lakhs?|k|cr|crore|usd|\$|inr)?)/i,
+  );
+  if (salaryMatch?.[1]) {
+    const val = salaryMatch[1].trim();
+    if (val && val !== next.minSalary) {
+      next.minSalary = val;
+      changedKeys.push('minSalary');
+    }
+  }
+
+  const noticeMatch = message.match(
+    /(?:notice(?:\s*period)?|joining)\s*[:=]?\s*(immediate(?:ly)?|serving|[0-9]+\s*(?:days?|weeks?|months?))/i,
+  );
+  if (noticeMatch?.[1]) {
+    const val = noticeMatch[1].trim();
+    if (val && val !== next.noticePeriod) {
+      next.noticePeriod = val;
+      changedKeys.push('noticePeriod');
+    }
+  }
+
+  const modeMatch = message.match(/\b(remote|hybrid|on-?site|wfh)\b/i);
+  if (modeMatch?.[1]) {
+    const val = modeMatch[1].toLowerCase() === 'wfh' ? 'Remote' : modeMatch[1];
+    if (val.toLowerCase() !== next.workMode.toLowerCase()) {
+      next.workMode = val;
+      changedKeys.push('workMode');
+    }
+  }
+
+  if (/\b(?:pause|ask|review)\s+before\s+submit\b/i.test(message)) {
+    if (!next.pauseBeforeSubmit) {
+      next.pauseBeforeSubmit = true;
+      changedKeys.push('pauseBeforeSubmit');
+    }
+  } else if (/\bauto[\s-]?submit\b/i.test(message)) {
+    if (next.pauseBeforeSubmit) {
+      next.pauseBeforeSubmit = false;
+      changedKeys.push('pauseBeforeSubmit');
+    }
+  }
+
+  // Human CAPTCHA verification pause is always enforced for compliance.
+  next.pauseOnCaptcha = true;
+
+  return { updated: next, changedKeys };
+}
+
+export function classifyAgentIntent(message: string, changedKeys: string[] = []): AgentIntent {
+  const lower = message.trim().toLowerCase();
+  if (!lower) return { kind: 'help_or_chat' };
+
+  if (/^(continue|resume|done|solved|i\s*solved|logged\s*in|verified|proceed|go\s*ahead)\b/i.test(lower)) {
+    return { kind: 'continue' };
+  }
+  if (/\b(save\s+session|save\s+login|remember\s+login|keep\s+cookies)\b/i.test(lower)) {
+    return { kind: 'save_session' };
+  }
+  if (/\b(open\s+login|login\s+page|sign\s*-?\s*in\s+page|go\s+to\s+login|help\s+me\s+log\s*in)\b/i.test(lower)) {
+    return { kind: 'open_login' };
+  }
+  const navMatch = message.match(/(?:go\s+to|open|visit|navigate\s+to)\s+(https?:\/\/\S+|[a-z0-9-]+(?:\.[a-z]{2,})+\S*)/i);
+  if (navMatch?.[1]) {
+    const normalized = normalizeTargetUrl(navMatch[1]);
+    if (normalized) return { kind: 'navigate', url: normalized };
+  }
+  if (/^https?:\/\/\S+$/i.test(message.trim())) {
+    return { kind: 'navigate', url: message.trim() };
+  }
+
+  const wantsSearch =
+    /\b(search|find(?:\s+out)?|discover|fetch|look\s+for|get\s+jobs|show\s+openings|related\s+to\s+(?:my\s+)?profile|matching\s+(?:jobs|roles|profile))\b/i.test(
+      lower,
+    );
+  const wantsApply = /\b(apply|submit|start\s+agent|run\s+agent|auto[\s-]?apply|click\s+apply)\b/i.test(lower);
+  const wantsFill = /\b(fill|autofill|auto-fill|populate|complete\s+(?:the\s+)?form|upload\s+resume|attach\s+resume)\b/i.test(
+    lower,
+  );
+  const countMatch = lower.match(/\b([1-9]|1[0-9]|20)\s+jobs?\b/);
+  const maxJobs = countMatch ? Number(countMatch[1]) : undefined;
+
+  if (wantsSearch && wantsApply) {
+    return { kind: 'find_and_apply', maxJobs };
+  }
+  if (wantsFill && !wantsSearch) {
+    return { kind: 'fill_form' };
+  }
+  if (wantsSearch) {
+    return { kind: 'search_jobs' };
+  }
+  if (wantsApply) {
+    return { kind: 'apply_jobs', maxJobs };
+  }
+  if (/\b(inspect|analyze|analyse|scan|what'?s\s+on|read\s+page|check\s+page|fields)\b/i.test(lower)) {
+    return { kind: 'inspect' };
+  }
+  if (changedKeys.length > 0) {
+    return { kind: 'set_requirements' };
+  }
+  return { kind: 'help_or_chat' };
+}
+
+function buildDefaultRequirements(profile: CandidateProfile): AgentRequirements {
+  const derivedRole =
+    profile.preferredRoles[0] ||
+    profile.headline ||
+    (profile.skills.length > 0 ? `${profile.skills.slice(0, 2).join(' ')} Developer` : '') ||
+    'Software Engineer';
+  return {
+    targetRole: derivedRole,
+    location: profile.preferredLocations[0] || profile.location || 'Bengaluru',
+    minSalary: profile.expectedCtc || '',
+    noticePeriod: profile.noticePeriod || '30 days',
+    workMode: profile.workModePreference || 'Hybrid / Remote',
+    autoFillProfile: true,
+    pauseOnCaptcha: true,
+    pauseBeforeSubmit: true,
+    maxJobsPerBatch: 5,
+    customNotes: profile.summary || '',
+  };
+}
+
+function isAuthOrAccountSettingsUrl(rawUrl: string): boolean {
+  return /(\/login|\/signin|\/sign-in|\/auth|\/nlogin|\/settings|\/account|secure\.indeed\.com|accounts\.google)/i.test(
+    rawUrl,
+  );
+}
+
+function isStrictAuthUrl(rawUrl: string): boolean {
+  return /(\/login|\/signin|\/sign-in|\/auth\b|\/nlogin|accounts\.google)/i.test(rawUrl);
+}
+
+function isAuthenticatedDashboardUrl(rawUrl: string): boolean {
+  return /(\/settings\/account|\/account\/settings|\/dashboard|\/mnjuser\/homepage|\/myjobs|my\.indeed\.com)/i.test(
+    rawUrl,
+  );
+}
+
+function isApplicationFormControl(control: AgentDomControl): boolean {
+  return (
+    (['input', 'textarea', 'select'].includes(control.tag) ||
+      control.role === 'combobox' ||
+      control.customCombobox === true) &&
+    !control.inSearchOrNavChrome &&
+    !['search', 'checkbox', 'radio', 'submit', 'button'].includes(control.type)
+  );
+}
+
+function hasRealApplicationForm(controls: AgentDomControl[]): boolean {
+  const appInputs = controls.filter((c) => isApplicationFormControl(c));
+  const choiceControls = controls.filter(
+    (c) => !c.inSearchOrNavChrome && (c.type === 'radio' || c.role === 'radio' || c.type === 'checkbox' || c.role === 'checkbox'),
+  );
+  if (appInputs.some((c) => c.tag === 'input' && c.type === 'file')) return true;
+  if (
+    controls.some(
+      (c) =>
+        !c.inSearchOrNavChrome &&
+        (c.tag === 'button' || c.tag === 'a' || c.type === 'submit' || c.type === 'button') &&
+        /\b(submit|send\s+application|finish\s+application|complete\s+application|continue|next(?:\s+step)?|save\s*(?:&|and)\s*continue|proceed|review(?:\s+your\s+application)?)\b/i.test(
+          `${c.text} ${c.label}`,
+        ),
+    )
+  ) {
+    return appInputs.length >= 1 || choiceControls.length >= 1;
+  }
+  if (appInputs.length >= 2) return true;
+  return appInputs.some((c) =>
+    /(email|tel|given-name|family-name|address-level2|full[_\s-]*name|first[_\s-]*name|last[_\s-]*name|phone|mobile|resume|cover[_\s-]*letter|current[_\s-]*ctc|expected[_\s-]*ctc|notice|experience|locality|postal)/i.test(
+      `${c.autocomplete} ${c.label} ${c.placeholder} ${c.name} ${c.id}`,
+    ),
+  );
+}
+
+function buildInitialPlan(platformName: string): AgentPlanStep[] {
+  return [
+    { id: 'login', title: `Sign in to ${platformName}`, status: 'in_progress' },
+    { id: 'search', title: 'Find matching openings', status: 'pending' },
+    { id: 'fill', title: 'Fill application & upload resume', status: 'pending' },
+    { id: 'review', title: 'Human CAPTCHA / final review', status: 'pending' },
+  ];
+}
+
+const BLOCKED_TRACKER_PATTERNS = [
+  'google-analytics.com',
+  'googletagmanager.com',
+  'doubleclick.net',
+  'googlesyndication.com',
+  'adservice.google.',
+  'hotjar.com',
+  'clarity.ms',
+  'mixpanel.com',
+  'api.segment.io',
+  'amplitude.com',
+  'connect.facebook.net',
+  'bat.bing.com',
+  'scorecardresearch.com',
+];
+
+function isBlockedTrackerRequest(rawUrl: string): boolean {
+  if (!rawUrl || rawUrl.startsWith('http://127.0.0.1') || rawUrl.startsWith('http://localhost')) {
+    return false;
+  }
+  const lower = rawUrl.toLowerCase();
+  if (/recaptcha|hcaptcha|turnstile|challenges\.cloudflare/i.test(lower)) {
+    return false;
+  }
+  if (/\.(mp4|webm|m3u8)(\?|$)/i.test(lower)) {
+    return true;
+  }
+  return BLOCKED_TRACKER_PATTERNS.some((host) => lower.includes(host));
+}
+
+const BROWSER_USER_AGENT =
+  'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/134.0.0.0 Safari/537.36';
+
+export class BrowserAgentService {
+  private sessions = new Map<string, ManagedSession>();
+  private attachedPageListenersSet = new WeakSet<Page>();
+
+  constructor(private readonly store: DataStoreService) {}
+
+  private sessionKey(userId: string, platform: PlatformName): string {
+    return `${userId}::${platform}`;
+  }
+
+  private async launchPersistentSessionContext(profileDir: string): Promise<BrowserContext> {
+    await fs.mkdir(profileDir, { recursive: true });
+    for (const lockName of ['SingletonLock', 'SingletonCookie', 'SingletonSocket']) {
+      await fs.rm(path.join(profileDir, lockName), { force: true }).catch(() => undefined);
+    }
+
+    const candidates = resolveChromiumChannels();
+    let lastError: unknown;
+    for (const channel of candidates) {
+      try {
+        return await chromium.launchPersistentContext(profileDir, {
+          headless: true,
+          channel,
+          viewport: { width: VIEWPORT_WIDTH, height: VIEWPORT_HEIGHT },
+          userAgent: BROWSER_USER_AGENT,
+          args: getChromiumLaunchArgs([
+            '--disable-blink-features=AutomationControlled',
+            '--no-default-browser-check',
+            '--no-first-run',
+            '--disable-background-timer-throttling',
+            '--disable-renderer-backgrounding',
+          ]),
+        });
+      } catch (err) {
+        lastError = err;
+      }
+    }
+    throw lastError instanceof Error ? lastError : new Error('Failed to launch Chromium browser');
+  }
+
+  private toSnapshot(session: ManagedSession, includeFrame = false): AgentSessionSnapshot {
+    const adapter = getPlatformAdapter(session.platform);
+    return {
+      platform: session.platform,
+      platformName: adapter.name,
+      domain: adapter.domain,
+      activeProvider: session.activeProvider,
+      activeModel: session.activeModel,
+      status: session.status,
+      currentUrl: session.currentUrl,
+      pageTitle: session.pageTitle,
+      canGoBack: session.historyBackStack.length > 0,
+      canGoForward: session.historyForwardStack.length > 0,
+      sessionSaved: session.sessionSaved,
+      pauseReason: session.pauseReason,
+      pauseMessage: session.pauseMessage,
+      cursor: { ...session.cursor },
+      requirements: { ...session.requirements },
+      plan: session.plan.map((p) => ({ ...p })),
+      messages: session.messages.slice(-80),
+      lastControlsCount: session.lastControlsCount,
+      extractedCount: session.extractedCount,
+      batchQueue: session.batchQueue
+        ? {
+            ...session.batchQueue,
+            pendingJobIds: [...session.batchQueue.pendingJobIds],
+            parallelWorkers: session.batchQueue.parallelWorkers
+              ? session.batchQueue.parallelWorkers.map((w) => ({ ...w }))
+              : undefined,
+          }
+        : null,
+      latestFrame: includeFrame ? session.latestFrame : null,
+    };
+  }
+
+  async syncConfigForUser(userId: string): Promise<void> {
+    const cfg = await this.store.getAgentConfigView(userId);
+    const model = cfg.model || getProviderMeta(cfg.provider).defaultModel;
+    for (const session of this.sessions.values()) {
+      if (session.user.id === userId) {
+        session.activeProvider = cfg.provider;
+        session.activeModel = model;
+        this.emitState(session);
+      }
+    }
+  }
+
+  private syncWorkerStatusIntoRoot(workerSession: ManagedSession): void {
+    const root = workerSession.parentSession;
+    const jobId = workerSession.workerJobId;
+    if (!root || !jobId || !root.batchQueue || !root.parallelWorkers) return;
+    const rec = root.parallelWorkers.get(jobId);
+    if (!rec) return;
+
+    rec.workerSession.currentUrl = workerSession.page?.url() || workerSession.currentUrl;
+    if (!rec.settled) {
+      rec.status =
+        workerSession.pauseReason === 'captcha'
+          ? 'waiting_captcha'
+          : workerSession.pauseReason === 'login'
+            ? 'waiting_login'
+            : workerSession.pauseReason === 'review'
+              ? 'waiting_review'
+              : 'applying';
+      rec.detail = workerSession.cursor?.label || rec.detail;
+    }
+
+    root.batchQueue.parallelWorkers = Array.from(root.parallelWorkers.values()).map((r) => ({
+      jobId: r.job.id,
+      jobTitle: r.job.title,
+      company: r.job.company,
+      status: r.status,
+      detail: r.detail,
+      currentUrl: r.workerSession.currentUrl,
+    }));
+    const event: AgentStreamEvent = { type: 'state', snapshot: this.toSnapshot(root, false) };
+    root.emitter.emit('event', event);
+  }
+
+  private emitState(session: ManagedSession): void {
+    if (session.isBackgroundWorker) {
+      this.syncWorkerStatusIntoRoot(session);
+      return;
+    }
+    const event: AgentStreamEvent = { type: 'state', snapshot: this.toSnapshot(session, false) };
+    session.emitter.emit('event', event);
+  }
+
+  private emitCursor(session: ManagedSession): void {
+    if (session.isBackgroundWorker) return;
+    const event: AgentStreamEvent = { type: 'cursor', cursor: { ...session.cursor } };
+    session.emitter.emit('event', event);
+  }
+
+  private pushMessage(
+    session: ManagedSession,
+    msg: Omit<AgentChatMessage, 'id' | 'timestamp'>,
+  ): AgentChatMessage {
+    const item: AgentChatMessage = {
+      id: uid('msg'),
+      timestamp: nowIso(),
+      ...msg,
+    };
+    session.messages.push(item);
+    if (session.messages.length > 100) {
+      session.messages = session.messages.slice(-80);
+    }
+    this.emitState(session);
+    return item;
+  }
+
+  private updatePlanStep(
+    session: ManagedSession,
+    stepId: string,
+    status: AgentPlanStep['status'],
+    detail?: string,
+  ): void {
+    session.plan = session.plan.map((step) =>
+      step.id === stepId ? { ...step, status, detail: detail ?? step.detail } : step,
+    );
+    this.emitState(session);
+  }
+
+  private clearIdleTimer(session: ManagedSession): void {
+    if (session.idleTimer) {
+      clearTimeout(session.idleTimer);
+      session.idleTimer = null;
+    }
+  }
+
+  private scheduleIdleCleanup(session: ManagedSession): void {
+    this.clearIdleTimer(session);
+    if (session.subscriberCount > 0) return;
+    session.idleTimer = setTimeout(() => {
+      if (session.subscriberCount === 0) {
+        void this.closeSession(session.user.id, session.platform);
+      }
+    }, 10 * 60 * 1000);
+  }
+
+  private async attachPageListeners(session: ManagedSession, page: Page): Promise<void> {
+    session.page = page;
+    if (session.cdp) {
+      try {
+        await session.cdp.send('Page.stopScreencast');
+      } catch {
+        // ignore previous session cleanup
+      }
+      session.cdp = null;
+    }
+
+    const context = session.context!;
+    const cdp = await context.newCDPSession(page);
+    session.cdp = cdp;
+
+    cdp.on('Page.screencastFrame', (params) => {
+      if (session.page !== page) return;
+      session.latestFrame = params.data;
+      session.lastFrameAt = Date.now();
+      session.currentUrl = page.url() || session.currentUrl;
+      const frameEvent: AgentStreamEvent = {
+        type: 'frame',
+        data: params.data,
+        width: VIEWPORT_WIDTH,
+        height: VIEWPORT_HEIGHT,
+        url: session.currentUrl,
+        title: session.pageTitle,
+      };
+      session.emitter.emit('event', frameEvent);
+      void cdp.send('Page.screencastFrameAck', { sessionId: params.sessionId }).catch(() => undefined);
+    });
+
+    await cdp.send('Page.startScreencast', {
+      format: 'jpeg',
+      quality: 60,
+      maxWidth: VIEWPORT_WIDTH,
+      maxHeight: VIEWPORT_HEIGHT,
+      everyNthFrame: 1,
+    });
+
+    if (this.attachedPageListenersSet.has(page)) {
+      session.currentUrl = page.url() || session.currentUrl;
+      session.pageTitle = await page.title().catch(() => session.pageTitle);
+      return;
+    }
+    this.attachedPageListenersSet.add(page);
+
+    page.on('close', () => {
+      session.workerOwnedPages?.delete(page);
+      if (session.page === page && session.context && !session.isBackgroundWorker) {
+        const remaining = session.context
+          .pages()
+          .filter((p) => !p.isClosed() && p !== page && !session.workerOwnedPages?.has(p));
+        const fallback = remaining[remaining.length - 1] ?? null;
+        if (fallback) {
+          void this.attachPageListeners(session, fallback).catch(() => undefined);
+        }
+      }
+    });
+
+    page.on('framenavigated', async (frame) => {
+      if (frame !== page.mainFrame() || session.page !== page) return;
+      const url = page.url();
+      if (url && url !== 'about:blank' && url !== session.currentUrl) {
+        if (session.currentUrl && session.currentUrl !== 'about:blank') {
+          session.historyBackStack.push(session.currentUrl);
+          if (session.historyBackStack.length > 30) session.historyBackStack.shift();
+        }
+        session.currentUrl = url;
+        try {
+          session.pageTitle = await page.title();
+        } catch {
+          // ignore mid-navigation title fetch
+        }
+        this.emitState(session);
+        await this.captureFallbackFrame(session);
+      }
+    });
+
+    page.on('load', async () => {
+      if (session.page !== page) return;
+      try {
+        session.currentUrl = page.url();
+        session.pageTitle = await page.title();
+      } catch {
+        // ignore
+      }
+      this.emitState(session);
+      await this.captureFallbackFrame(session);
+    });
+  }
+
+  private async captureFallbackFrame(session: ManagedSession): Promise<void> {
+    if (session.isBackgroundWorker) return;
+    if (!session.page || session.page.isClosed() || session.fallbackInFlight) return;
+    if (Date.now() - session.lastFrameAt < 180 && session.latestFrame) return;
+    session.fallbackInFlight = true;
+    try {
+      const buf = await session.page.screenshot({ type: 'jpeg', quality: 65 });
+      const b64 = buf.toString('base64');
+      session.latestFrame = b64;
+      session.lastFrameAt = Date.now();
+      session.emitter.emit('event', {
+        type: 'frame',
+        data: b64,
+        width: VIEWPORT_WIDTH,
+        height: VIEWPORT_HEIGHT,
+        url: session.currentUrl,
+        title: session.pageTitle,
+      } satisfies AgentStreamEvent);
+    } catch {
+      // ignore if navigating or closing
+    } finally {
+      session.fallbackInFlight = false;
+    }
+  }
+
+  private scheduleFallbackFrame(session: ManagedSession, delayMs = 160): void {
+    if (session.isBackgroundWorker) return;
+    if (session.fallbackTimer) {
+      clearTimeout(session.fallbackTimer);
+    }
+    const scheduledAt = Date.now();
+    session.fallbackTimer = setTimeout(() => {
+      session.fallbackTimer = null;
+      if (session.lastFrameAt < scheduledAt) {
+        void this.captureFallbackFrame(session);
+      }
+    }, delayMs);
+  }
+
+  private enqueueInput(session: ManagedSession, task: () => Promise<void>): Promise<void> {
+    const next = session.inputQueue.then(task, task).catch(() => undefined);
+    session.inputQueue = next;
+    return next;
+  }
+
+  async ensureSession(
+    user: AuthUser,
+    platform: PlatformName,
+    initialUrl?: string,
+    options?: { waitForLoad?: boolean },
+  ): Promise<AgentSessionSnapshot> {
+    const waitForLoad = options?.waitForLoad ?? true;
+    const key = this.sessionKey(user.id, platform);
+    const existing = this.sessions.get(key);
+    if (existing && existing.page && !existing.page.isClosed()) {
+      this.clearIdleTimer(existing);
+      const cfg = await this.store.getAgentConfigView(user.id);
+      existing.activeProvider = cfg.provider;
+      existing.activeModel = cfg.model || getProviderMeta(cfg.provider).defaultModel;
+      if (initialUrl) {
+        await this.navigate(user, platform, initialUrl);
+      }
+      return this.toSnapshot(existing, true);
+    }
+
+    const [profile, platforms, agentCfg] = await Promise.all([
+      this.store.getProfile(user),
+      this.store.getPlatforms(user),
+      this.store.getAgentConfigView(user.id),
+    ]);
+    const adapter = getPlatformAdapter(platform);
+    const conn = platforms.find((p) => p.platform === platform);
+    const sessionPath = this.store.getSessionFilePath(user.id, platform);
+    const profileDir = this.store.getSessionProfileDir(user.id, platform);
+    const storageMtime = await getFileMtimeMs(sessionPath);
+    const profileCookiesPath = await resolveProfileCookiesFile(profileDir);
+    const profileCookiesMtime = profileCookiesPath ? await getFileMtimeMs(profileCookiesPath) : null;
+    const hasSavedStorage = storageMtime !== null;
+    const hasProfileCookies = profileCookiesPath !== null;
+    const hasExistingSession = Boolean((conn?.sessionSaved || hasSavedStorage) && (hasSavedStorage || hasProfileCookies));
+
+    const session: ManagedSession = {
+      key,
+      user,
+      platform,
+      activeProvider: agentCfg.provider,
+      activeModel: agentCfg.model || getProviderMeta(agentCfg.provider).defaultModel,
+      context: null,
+      page: null,
+      cdp: null,
+      emitter: new EventEmitter(),
+      subscriberCount: existing?.subscriberCount ?? 0,
+      status: 'connecting',
+      currentUrl: initialUrl || (hasExistingSession ? adapter.baseUrl : adapter.loginUrl),
+      pageTitle: `${adapter.name} — Connecting…`,
+      historyBackStack: [],
+      historyForwardStack: [],
+      sessionSaved: hasExistingSession,
+      sawAuthPage: false,
+      pauseReason: null,
+      pauseMessage: null,
+      cursor: {
+        visible: false,
+        x: VIEWPORT_WIDTH / 2,
+        y: VIEWPORT_HEIGHT / 2,
+        clicking: false,
+        mode: 'idle',
+        label: 'ApplyPilot Agent Ready',
+        highlightBox: null,
+      },
+      requirements: existing?.requirements ?? buildDefaultRequirements(profile),
+      plan: existing?.plan ?? buildInitialPlan(adapter.name),
+      messages: existing?.messages ?? [],
+      lastControlsCount: 0,
+      extractedCount: 0,
+      batchQueue: null,
+      queueRunEpoch: 0,
+      queueNavigatedJobId: null,
+      latestFrame: null,
+      lastFrameAt: 0,
+      fallbackTimer: null,
+      fallbackInFlight: false,
+      inputQueue: Promise.resolve(),
+      abortWork: false,
+      idleTimer: null,
+    };
+
+    session.emitter.setMaxListeners(25);
+    this.sessions.set(key, session);
+
+    try {
+      const context = await this.launchPersistentSessionContext(profileDir);
+      await context
+        .addInitScript('window.__name = window.__name || function(target) { return target; };')
+        .catch(() => undefined);
+
+      // Import JSON cookies only when the Chrome profile has no Cookies file yet or the JSON file is strictly newer
+      const shouldImportJsonCookies =
+        hasSavedStorage && (!hasProfileCookies || (storageMtime ?? 0) > (profileCookiesMtime ?? 0) + 1000);
+      if (shouldImportJsonCookies) {
+        try {
+          const raw = await fs.readFile(sessionPath, 'utf-8');
+          const parsed = JSON.parse(raw) as { cookies?: Array<Record<string, unknown>> };
+          if (Array.isArray(parsed.cookies) && parsed.cookies.length > 0) {
+            await context.addCookies(parsed.cookies as never).catch(() => undefined);
+          }
+        } catch {
+          // ignore malformed legacy state
+        }
+      }
+
+      await context.route('**/*', (route) => {
+        if (isBlockedTrackerRequest(route.request().url())) {
+          return route.abort().catch(() => undefined);
+        }
+        return route.continue().catch(() => undefined);
+      });
+
+      session.context = context;
+      session.pendingBackgroundPages = 0;
+      session.workerOwnedPages = new Set<Page>();
+      session.parallelWorkers = new Map<string, ParallelWorkerRecord>();
+
+      context.on('page', async (newPage) => {
+        if ((session.pendingBackgroundPages ?? 0) > 0) return;
+        const opener = await newPage.opener().catch(() => null);
+        if (opener && session.workerOwnedPages?.has(opener)) {
+          session.workerOwnedPages.add(newPage);
+          return;
+        }
+        await this.attachPageListeners(session, newPage).catch(() => undefined);
+      });
+
+      const page = context.pages()[0] ?? (await context.newPage());
+      await this.attachPageListeners(session, page);
+
+      const targetUrl =
+        initialUrl ||
+        (hasExistingSession && adapter.supportsSearch
+          ? adapter.buildSearchUrl(session.requirements.targetRole, session.requirements.location)
+          : adapter.loginUrl);
+
+      if (isStrictAuthUrl(targetUrl)) {
+        session.sawAuthPage = true;
+      }
+
+      session.currentUrl = targetUrl;
+      if (session.messages.length === 0) {
+        const providerMeta = getProviderMeta(session.activeProvider);
+        this.pushMessage(session, {
+          role: 'agent',
+          kind: 'text',
+          providerLabel: `${providerMeta.name}`,
+          text: `Connected to ${adapter.name} (${adapter.domain}) using ${providerMeta.name}. Tell me your requirements or click an action below — I will move my cursor across the live browser on the left and pause on any CAPTCHA or final review.`,
+        });
+      }
+      this.emitState(session);
+
+      const loadPageAndDetect = async () => {
+        try {
+          await page.goto(targetUrl, { waitUntil: 'domcontentloaded', timeout: 25_000 });
+          session.pageTitle = (await page.title().catch(() => '')) || adapter.name;
+          session.currentUrl = page.url() || targetUrl;
+        } catch (navErr) {
+          const msg = navErr instanceof Error ? navErr.message : 'Navigation timed out';
+          this.pushMessage(session, {
+            role: 'system',
+            kind: 'text',
+            text: `Page load slowed (${msg.slice(0, 120)}). You can continue interacting on the left or reload.`,
+          });
+        }
+
+        if (page.isClosed()) return;
+        await this.captureFallbackFrame(session);
+
+        const gate = await detectPortalGate(page);
+        if (gate.kind === 'captcha') {
+          session.status = 'waiting_captcha';
+          session.pauseReason = 'captcha';
+          session.pauseMessage = gate.reason;
+          this.updatePlanStep(session, 'review', 'paused', 'Human verification required');
+        } else if (gate.kind === 'login') {
+          session.sawAuthPage = true;
+          session.status = 'waiting_login';
+          session.pauseReason = 'login';
+          session.pauseMessage = `Sign in to ${adapter.name} in the left screen, then click Save Session.`;
+          this.updatePlanStep(session, 'login', 'in_progress', 'Sign in on left pane');
+        } else {
+          session.status = 'ready';
+          const signedInDom = await isSignedInPortalDom(page);
+          if (hasExistingSession || isAuthenticatedDashboardUrl(session.currentUrl) || signedInDom) {
+            session.sessionSaved = true;
+            this.updatePlanStep(session, 'login', 'done', hasExistingSession ? 'Saved session loaded' : 'Signed in');
+          }
+        }
+        this.emitState(session);
+        await this.store
+          .upsertPlatformConnection(user, platform, {
+            isSelected: true,
+            lastUsedAt: nowIso(),
+          })
+          .catch(() => undefined);
+      };
+
+      if (waitForLoad) {
+        await loadPageAndDetect();
+      } else {
+        void loadPageAndDetect();
+      }
+
+      return this.toSnapshot(session, true);
+    } catch (err) {
+      session.status = 'error';
+      session.pauseMessage = err instanceof Error ? err.message : 'Failed to start browser studio';
+      this.pushMessage(session, {
+        role: 'system',
+        kind: 'text',
+        text: `Browser startup error: ${session.pauseMessage}`,
+      });
+      this.emitState(session);
+      return this.toSnapshot(session, true);
+    }
+  }
+
+  getSnapshot(userId: string, platform: PlatformName): AgentSessionSnapshot | null {
+    const session = this.sessions.get(this.sessionKey(userId, platform));
+    return session ? this.toSnapshot(session, true) : null;
+  }
+
+  subscribe(
+    userId: string,
+    platform: PlatformName,
+    listener: (event: AgentStreamEvent) => void,
+  ): () => void {
+    const session = this.sessions.get(this.sessionKey(userId, platform));
+    if (!session) return () => undefined;
+    this.clearIdleTimer(session);
+    session.subscriberCount += 1;
+    session.emitter.on('event', listener);
+    return () => {
+      session.emitter.off('event', listener);
+      session.subscriberCount = Math.max(0, session.subscriberCount - 1);
+      if (session.subscriberCount === 0) {
+        this.scheduleIdleCleanup(session);
+      }
+    };
+  }
+
+  private async getActivePage(user: AuthUser, platform: PlatformName): Promise<ManagedSession> {
+    const existing = this.sessions.get(this.sessionKey(user.id, platform));
+    if (!existing || !existing.page || existing.page.isClosed()) {
+      await this.ensureSession(user, platform);
+    }
+    return this.sessions.get(this.sessionKey(user.id, platform))!;
+  }
+
+  async forwardMouse(
+    user: AuthUser,
+    platform: PlatformName,
+    payload: { action: 'move' | 'click' | 'dblclick' | 'down' | 'up'; x: number; y: number; button?: 'left' | 'right' },
+  ): Promise<void> {
+    const session = this.sessions.get(this.sessionKey(user.id, platform));
+    if (!session?.page || session.page.isClosed()) return;
+    const x = Math.max(0, Math.min(VIEWPORT_WIDTH - 1, Math.round(payload.x)));
+    const y = Math.max(0, Math.min(VIEWPORT_HEIGHT - 1, Math.round(payload.y)));
+    const button = payload.button ?? 'left';
+
+    await this.enqueueInput(session, async () => {
+      if (!session.page || session.page.isClosed()) return;
+      if (payload.action === 'move') {
+        await session.page.mouse.move(x, y);
+      } else if (payload.action === 'down') {
+        await session.page.mouse.move(x, y);
+        await session.page.mouse.down({ button });
+      } else if (payload.action === 'up') {
+        await session.page.mouse.up({ button });
+        this.scheduleFallbackFrame(session, 140);
+      } else if (payload.action === 'dblclick') {
+        await session.page.mouse.dblclick(x, y, { button });
+        this.scheduleFallbackFrame(session, 140);
+      } else {
+        await session.page.mouse.click(x, y, { button });
+        this.scheduleFallbackFrame(session, 140);
+      }
+    });
+  }
+
+  async forwardWheel(
+    user: AuthUser,
+    platform: PlatformName,
+    payload: { deltaX: number; deltaY: number; x?: number; y?: number },
+  ): Promise<void> {
+    const session = this.sessions.get(this.sessionKey(user.id, platform));
+    if (!session?.page || session.page.isClosed()) return;
+    await this.enqueueInput(session, async () => {
+      if (!session.page || session.page.isClosed()) return;
+      if (typeof payload.x === 'number' && typeof payload.y === 'number') {
+        await session.page.mouse.move(
+          Math.max(0, Math.min(VIEWPORT_WIDTH - 1, payload.x)),
+          Math.max(0, Math.min(VIEWPORT_HEIGHT - 1, payload.y)),
+        );
+      }
+      await session.page.mouse.wheel(payload.deltaX, payload.deltaY);
+      this.scheduleFallbackFrame(session, 120);
+    });
+  }
+
+  async forwardKey(
+    user: AuthUser,
+    platform: PlatformName,
+    payload: { action: 'press' | 'type'; key?: string; text?: string },
+  ): Promise<void> {
+    const session = this.sessions.get(this.sessionKey(user.id, platform));
+    if (!session?.page || session.page.isClosed()) return;
+    await this.enqueueInput(session, async () => {
+      if (!session.page || session.page.isClosed()) return;
+      if (payload.action === 'type' && payload.text) {
+        await session.page.keyboard.insertText(payload.text);
+      } else if (payload.key) {
+        await session.page.keyboard.press(payload.key);
+      }
+      this.scheduleFallbackFrame(session, 140);
+    });
+  }
+
+  async navigate(
+    user: AuthUser,
+    platform: PlatformName,
+    rawUrl: string,
+  ): Promise<AgentSessionSnapshot> {
+    const session = await this.getActivePage(user, platform);
+    const normalized = normalizeTargetUrl(rawUrl);
+    if (!normalized || !session.page) {
+      throw new Error('Invalid URL provided.');
+    }
+
+    session.status = 'working';
+    session.pauseReason = null;
+    session.pauseMessage = null;
+    this.emitState(session);
+
+    try {
+      if (session.currentUrl && session.currentUrl !== 'about:blank') {
+        session.historyBackStack.push(session.currentUrl);
+        session.historyForwardStack = [];
+      }
+      await session.page.goto(normalized, { waitUntil: 'domcontentloaded', timeout: 30_000 });
+      await session.page.waitForTimeout(350);
+      session.currentUrl = session.page.url();
+      session.pageTitle = await session.page.title();
+      await this.captureFallbackFrame(session);
+      await this.evaluateGateAfterAction(session);
+    } catch (err) {
+      session.status = 'ready';
+      this.pushMessage(session, {
+        role: 'system',
+        kind: 'text',
+        text: `Could not load ${normalized}: ${err instanceof Error ? err.message : 'navigation error'}`,
+      });
+    }
+
+    return this.toSnapshot(session, true);
+  }
+
+  async historyAction(
+    user: AuthUser,
+    platform: PlatformName,
+    dir: 'back' | 'forward' | 'reload',
+  ): Promise<AgentSessionSnapshot> {
+    const session = await this.getActivePage(user, platform);
+    const page = session.page;
+    if (!page) return this.toSnapshot(session, true);
+
+    try {
+      if (dir === 'back') {
+        const res = await page.goBack({ waitUntil: 'domcontentloaded', timeout: 15_000 }).catch(() => null);
+        if (!res && session.historyBackStack.length > 0) {
+          const prev = session.historyBackStack.pop()!;
+          session.historyForwardStack.push(session.currentUrl);
+          await page.goto(prev, { waitUntil: 'domcontentloaded', timeout: 20_000 });
+        }
+      } else if (dir === 'forward') {
+        await page.goForward({ waitUntil: 'domcontentloaded', timeout: 15_000 }).catch(() => null);
+      } else {
+        await page.reload({ waitUntil: 'domcontentloaded', timeout: 25_000 });
+      }
+      await page.waitForTimeout(300);
+      session.currentUrl = page.url();
+      session.pageTitle = await page.title().catch(() => session.pageTitle);
+      await this.captureFallbackFrame(session);
+      await this.evaluateGateAfterAction(session);
+    } catch {
+      // ignore transient navigation error
+    }
+
+    return this.toSnapshot(session, true);
+  }
+
+  async saveSession(user: AuthUser, platform: PlatformName): Promise<AgentSessionSnapshot> {
+    const session = await this.getActivePage(user, platform);
+    if (!session.context) return this.toSnapshot(session, true);
+
+    const sessionPath = this.store.getSessionFilePath(user.id, platform);
+    await fs.mkdir(sessionPath.replace(/[\\/][^\\/]+$/, ''), { recursive: true });
+    await session.context.storageState({ path: sessionPath });
+    await this.store.upsertPlatformConnection(user, platform, {
+      isSelected: true,
+      sessionSaved: true,
+      lastUsedAt: nowIso(),
+    });
+
+    session.sessionSaved = true;
+    this.updatePlanStep(session, 'login', 'done', 'Cookies & session saved');
+    if (session.pauseReason === 'login') {
+      session.pauseReason = null;
+      session.pauseMessage = null;
+      session.status = 'ready';
+    }
+    this.pushMessage(session, {
+      role: 'agent',
+      kind: 'action',
+      text: `Saved your ${getPlatformAdapter(platform).name} login cookies locally. Tell me "Search jobs" or "Fill this form" whenever you're ready!`,
+    });
+    this.emitState(session);
+    return this.toSnapshot(session, true);
+  }
+
+  async popoutExternalWindow(
+    user: AuthUser,
+    platform: PlatformName,
+  ): Promise<{ opened: boolean; url: string; message: string }> {
+    if (!hasDesktopDisplay()) {
+      throw new Error(
+        'External desktop browser windows are unavailable on a headless cloud server. Sign in directly inside the live embedded Studio browser on the left.',
+      );
+    }
+    const session = await this.getActivePage(user, platform);
+    const sessionPath = this.store.getSessionFilePath(user.id, platform);
+    if (session.context) {
+      await fs.mkdir(sessionPath.replace(/[\\/][^\\/]+$/, ''), { recursive: true });
+      await session.context.storageState({ path: sessionPath }).catch(() => undefined);
+    }
+    const targetUrl = session.currentUrl || getPlatformAdapter(platform).loginUrl;
+    const browser = await chromium.launch({
+      headless: false,
+      channel: env.BROWSER_CHANNEL || 'chrome',
+    });
+    const ctx = await browser.newContext({
+      viewport: { width: 1280, height: 820 },
+      storageState: (await exists(sessionPath)) ? sessionPath : undefined,
+    });
+    const persistExternalState = async () => {
+      try {
+        await fs.mkdir(sessionPath.replace(/[\\/][^\\/]+$/, ''), { recursive: true });
+        await ctx.storageState({ path: sessionPath });
+        await this.store.upsertPlatformConnection(user, platform, {
+          isSelected: true,
+          sessionSaved: true,
+          lastUsedAt: nowIso(),
+        });
+      } catch {
+        // ignore if external browser already closed
+      }
+    };
+    const externalPage = await ctx.newPage();
+    externalPage.on('load', () => {
+      if (!isStrictAuthUrl(externalPage.url())) {
+        void persistExternalState();
+      }
+    });
+    browser.on('disconnected', () => {
+      void persistExternalState();
+    });
+    await externalPage.goto(targetUrl, { waitUntil: 'domcontentloaded', timeout: 30_000 }).catch(() => undefined);
+
+    return {
+      opened: true,
+      url: targetUrl,
+      message: 'Popped out desktop Chrome window with your current session.',
+    };
+  }
+
+  async updateRequirements(
+    user: AuthUser,
+    platform: PlatformName,
+    patch: Partial<AgentRequirements>,
+  ): Promise<AgentSessionSnapshot> {
+    const session = await this.getActivePage(user, platform);
+    session.requirements = {
+      ...session.requirements,
+      ...patch,
+      pauseOnCaptcha: true, // Enforced: never bypass CAPTCHAs
+    };
+    this.emitState(session);
+    return this.toSnapshot(session, false);
+  }
+
+  async continueAfterGate(user: AuthUser, platform: PlatformName): Promise<AgentSessionSnapshot> {
+    const session = await this.getActivePage(user, platform);
+    if (!session.page) return this.toSnapshot(session, true);
+
+    const previousReason = session.pauseReason;
+
+    if (previousReason === 'captcha') {
+      const gate = await detectPortalGate(session.page);
+      const cleared = await checkManualCaptchaCleared(session.page, session.currentUrl);
+      if (gate.kind === 'captcha' && !cleared) {
+        this.pushMessage(session, {
+          role: 'agent',
+          kind: 'gate',
+          text: `The verification challenge (${gate.captchaType}) is still visible on the left screen. Please finish solving it there first, then click Continue.`,
+        });
+        return this.toSnapshot(session, true);
+      }
+      this.updatePlanStep(session, 'review', 'done', 'Human verification completed');
+    }
+
+    if (previousReason === 'login') {
+      await this.saveSession(user, platform);
+    }
+
+    if (previousReason === 'review' || previousReason === 'captcha') {
+      await this.learnFromPendingQuestions(session);
+    }
+
+    if (session.batchQueue && !session.abortWork) {
+      const activeId = session.batchQueue.activeJobId;
+      if (previousReason === 'review' && activeId) {
+        const activeRec = session.parallelWorkers?.get(activeId);
+        if (activeRec) {
+          activeRec.status = 'applied';
+          activeRec.detail = 'Confirmed and submitted';
+          activeRec.outcome = 'applied';
+          activeRec.settled = true;
+        }
+        await this.store
+          .updateJob(session.user, activeId, {
+            status: 'applied',
+            notes: 'Confirmed and submitted via Live Agent Studio.',
+          })
+          .catch(() => undefined);
+        await this.saveSession(user, platform).catch(() => undefined);
+        session.batchQueue.pendingJobIds = session.batchQueue.pendingJobIds.filter((id) => id !== activeId);
+        session.batchQueue.completed += 1;
+        session.batchQueue.activeJobId = session.batchQueue.pendingJobIds[0] ?? null;
+        session.batchQueue.activeJobTitle = null;
+        session.queueNavigatedJobId = null;
+      } else if (previousReason === 'login' && isAuthOrAccountSettingsUrl(session.page.url() || session.currentUrl)) {
+        session.queueNavigatedJobId = null;
+      }
+
+      session.pauseReason = null;
+      session.pauseMessage = null;
+      this.publishParallelWorkerList(session);
+
+      if (session.batchQueue.pendingJobIds.length > 0) {
+        session.status = 'working';
+        const epoch = session.queueRunEpoch;
+        this.pushMessage(session, {
+          role: 'agent',
+          kind: 'action',
+          text:
+            previousReason === 'review'
+              ? `Marked previous job applied! Advancing to the next job (${session.batchQueue.completed + 1}/${session.batchQueue.total})…`
+              : 'Verification cleared! Resuming parallel job application…',
+        });
+        this.emitCursor(session);
+        this.emitState(session);
+        await this.advanceOrResumeBatchQueue(session, epoch);
+        return this.toSnapshot(session, true);
+      }
+
+      const completedTotal = session.batchQueue.completed;
+      await this.cleanupParallelWorkers(session, false);
+      session.batchQueue = null;
+      session.status = 'ready';
+      session.cursor = {
+        ...session.cursor,
+        visible: false,
+        mode: 'idle',
+        label: `Completed ${completedTotal} queued job(s)`,
+        highlightBox: null,
+      };
+      this.updatePlanStep(session, 'review', 'done', `Completed ${completedTotal} queued application(s)`);
+      this.pushMessage(session, {
+        role: 'agent',
+        kind: 'action',
+        text: `Batch queue complete — finished ${completedTotal} ${getPlatformAdapter(platform).name} application(s) cleanly.`,
+      });
+      this.emitCursor(session);
+      this.emitState(session);
+      return this.toSnapshot(session, true);
+    }
+
+    session.pauseReason = null;
+    session.pauseMessage = null;
+    session.status = 'ready';
+    session.cursor = {
+      ...session.cursor,
+      mode: 'idle',
+      label: 'Resumed & Ready',
+      highlightBox: null,
+    };
+    this.pushMessage(session, {
+      role: 'agent',
+      kind: 'action',
+      text: 'Verification cleared! Ready for your next command (e.g. "Fill form" or "Search jobs").',
+    });
+    this.emitCursor(session);
+    this.emitState(session);
+
+    const learned = await this.learnFromPendingQuestions(session);
+    if (previousReason === 'captcha' && !(await this.evaluateGateAfterAction(session))) {
+      const controls = await this.inspectControls(session.page);
+      if (hasRealApplicationForm(controls) || this.findNextStepControl(controls)) {
+        await this.runFillForm(session);
+        if (!session.pauseReason && !session.abortWork) {
+          await this.pauseOnSubmitIfReady(session);
+        }
+      }
+    } else if (previousReason === 'review' && learned.length > 0 && !session.batchQueue) {
+      const controls = await this.inspectControls(session.page);
+      const nextBtn = !this.findSubmitControl(controls) ? this.findNextStepControl(controls) : undefined;
+      if (nextBtn) {
+        await this.runFillForm(session);
+        if (!session.pauseReason && !session.abortWork) {
+          await this.pauseOnSubmitIfReady(session);
+        }
+      }
+    }
+    return this.toSnapshot(session, true);
+  }
+
+  async skipQueuedJob(user: AuthUser, platform: PlatformName): Promise<AgentSessionSnapshot> {
+    const session = await this.getActivePage(user, platform);
+    if (!session.batchQueue) {
+      return this.toSnapshot(session, false);
+    }
+    const activeId = session.batchQueue.activeJobId;
+    if (activeId) {
+      const activeRec = session.parallelWorkers?.get(activeId);
+      if (activeRec) {
+        activeRec.status = 'skipped';
+        activeRec.detail = 'Skipped by user';
+        activeRec.outcome = 'aborted';
+        activeRec.settled = true;
+      }
+      await this.store
+        .updateJob(session.user, activeId, {
+          status: 'skipped',
+          notes: 'Skipped by user from Live Agent Studio queue.',
+        })
+        .catch(() => undefined);
+      session.batchQueue.pendingJobIds = session.batchQueue.pendingJobIds.filter((id) => id !== activeId);
+      session.batchQueue.completed += 1;
+    }
+
+    session.pauseReason = null;
+    session.pauseMessage = null;
+    session.queueNavigatedJobId = null;
+    this.publishParallelWorkerList(session);
+
+    if (session.batchQueue.pendingJobIds.length > 0) {
+      session.batchQueue.activeJobId = session.batchQueue.pendingJobIds[0] ?? null;
+      session.batchQueue.activeJobTitle = null;
+      session.status = 'working';
+      const epoch = session.queueRunEpoch;
+      this.pushMessage(session, {
+        role: 'agent',
+        kind: 'action',
+        text: `Skipped opening. Moving to next queued job (${session.batchQueue.completed + 1}/${session.batchQueue.total})…`,
+      });
+      this.emitState(session);
+      await this.advanceOrResumeBatchQueue(session, epoch);
+    } else {
+      await this.cleanupParallelWorkers(session, false);
+      session.batchQueue = null;
+      session.status = 'ready';
+      this.pushMessage(session, {
+        role: 'agent',
+        kind: 'action',
+        text: 'Skipped final queued opening. Batch queue complete.',
+      });
+      this.emitState(session);
+    }
+    return this.toSnapshot(session, true);
+  }
+
+  async focusQueuedJob(
+    user: AuthUser,
+    platform: PlatformName,
+    jobId: string,
+  ): Promise<AgentSessionSnapshot> {
+    const session = await this.getActivePage(user, platform);
+    const rec = session.parallelWorkers?.get(jobId);
+    if (!session.batchQueue || !rec) {
+      return this.toSnapshot(session, false);
+    }
+    this.snapshotActiveJobIntoWorker(session);
+    if (!rec.settled && rec.promise) {
+      await this.attachWorkerPageOnly(session, rec.workerSession.page);
+      session.batchQueue.activeJobId = rec.job.id;
+      session.batchQueue.activeJobTitle = rec.job.title;
+      session.status = 'working';
+      this.emitState(session);
+      await rec.promise;
+    }
+    if (rec.settled) {
+      await this.switchViewportToWorker(session, rec);
+    }
+    return this.toSnapshot(session, true);
+  }
+
+  async stopAgentWork(user: AuthUser, platform: PlatformName): Promise<AgentSessionSnapshot> {
+    const session = await this.getActivePage(user, platform);
+    session.abortWork = true;
+    session.queueRunEpoch += 1;
+    if (session.parallelWorkers) {
+      for (const rec of session.parallelWorkers.values()) {
+        rec.workerSession.abortWork = true;
+      }
+    }
+    if (session.batchQueue?.activeJobId) {
+      await this.store
+        .updateJob(session.user, session.batchQueue.activeJobId, {
+          status: 'queued',
+          notes: 'Stopped by user before completion.',
+        })
+        .catch(() => undefined);
+    }
+    await this.cleanupParallelWorkers(session, false);
+    session.batchQueue = null;
+    session.queueNavigatedJobId = null;
+    session.status = session.pauseReason ? session.status : 'ready';
+    session.cursor = {
+      ...session.cursor,
+      visible: false,
+      clicking: false,
+      mode: 'idle',
+      label: 'Paused by user',
+      highlightBox: null,
+    };
+    this.pushMessage(session, {
+      role: 'system',
+      kind: 'text',
+      text: 'Stopped the active agent step. Control stays with you in the left viewport.',
+    });
+    this.emitCursor(session);
+    this.emitState(session);
+    return this.toSnapshot(session, false);
+  }
+
+  async handleChat(
+    user: AuthUser,
+    platform: PlatformName,
+    rawMessage: string,
+  ): Promise<AgentSessionSnapshot> {
+    const message = rawMessage.trim();
+    if (!message) {
+      return this.toSnapshot(await this.getActivePage(user, platform), false);
+    }
+
+    const session = await this.getActivePage(user, platform);
+    session.abortWork = false;
+    this.pushMessage(session, { role: 'user', kind: 'text', text: message });
+
+    const trainingCmd = parseChatTrainingRule(message);
+    if (trainingCmd) {
+      const savedRule = await this.store.upsertTrainedAnswer(user.id, {
+        questionPattern: trainingCmd.questionPattern,
+        answer: trainingCmd.answer,
+        category: 'chat',
+        matchMode: 'contains',
+      });
+      this.pushMessage(session, {
+        role: 'agent',
+        kind: 'action',
+        text: `Trained! Whenever a form asks "${savedRule.questionPattern}", I will answer "${savedRule.answer}".`,
+      });
+      this.emitState(session);
+      return this.toSnapshot(session, false);
+    }
+
+    const { updated, changedKeys } = parseRequirementsFromMessage(message, session.requirements);
+    session.requirements = updated;
+    if (changedKeys.length > 0) {
+      this.pushMessage(session, {
+        role: 'agent',
+        kind: 'action',
+        text: `Updated requirements: ${changedKeys
+          .map((k) => `${k}: ${String(updated[k as keyof AgentRequirements])}`)
+          .join(' • ')}`,
+      });
+    }
+
+    const intent = classifyAgentIntent(message, changedKeys);
+
+    if (intent.kind === 'continue') {
+      return this.continueAfterGate(user, platform);
+    }
+    if (intent.kind === 'save_session') {
+      return this.saveSession(user, platform);
+    }
+
+    // If user selected a BYOK AI Agent provider (Claude, Antigravity/Gemini, Cursor, OpenAI, Custom)
+    const agentCfg = await this.store.getDecryptedAgentConfig(user.id);
+    session.activeProvider = agentCfg.provider;
+    session.activeModel = agentCfg.model || getProviderMeta(agentCfg.provider).defaultModel;
+
+    if (agentCfg.provider !== 'builtin' && agentCfg.apiKey && session.page && !session.page.isClosed()) {
+      const handledByExternal = await this.tryExecuteWithExternalAgent(session, agentCfg, message);
+      if (handledByExternal) {
+        return this.toSnapshot(session, true);
+      }
+    }
+    if (intent.kind === 'open_login') {
+      session.sawAuthPage = true;
+      const adapter = getPlatformAdapter(platform);
+      await this.navigate(user, platform, adapter.loginUrl);
+      this.pushMessage(session, {
+        role: 'agent',
+        kind: 'text',
+        text: `Opened ${adapter.name} sign-in page on the left. Click inside the left browser to log in, then click "Save Session" above.`,
+      });
+      return this.toSnapshot(session, true);
+    }
+    if (intent.kind === 'navigate') {
+      await this.navigate(user, platform, intent.url);
+      this.pushMessage(session, {
+        role: 'agent',
+        kind: 'action',
+        text: `Navigated to ${session.currentUrl}. Say "inspect page", "search jobs", or "fill this form" next.`,
+      });
+      return this.toSnapshot(session, true);
+    }
+    if (intent.kind === 'inspect') {
+      await this.runInspectPage(session);
+      return this.toSnapshot(session, true);
+    }
+    if (intent.kind === 'find_and_apply') {
+      await this.syncProfileIntoSession(session);
+      const foundJobs = await this.runSearchJobs(session);
+      if (!session.pauseReason && !session.abortWork && foundJobs.length > 0) {
+        await this.runApplyCurrentOrQueued(session);
+      }
+      return this.toSnapshot(session, true);
+    }
+    if (intent.kind === 'search_jobs') {
+      await this.syncProfileIntoSession(session);
+      await this.runSearchJobs(session);
+      return this.toSnapshot(session, true);
+    }
+    if (intent.kind === 'fill_form') {
+      await this.runFillForm(session);
+      return this.toSnapshot(session, true);
+    }
+    if (intent.kind === 'apply_jobs') {
+      await this.syncProfileIntoSession(session);
+      await this.runApplyCurrentOrQueued(session);
+      return this.toSnapshot(session, true);
+    }
+    if (intent.kind === 'set_requirements') {
+      this.pushMessage(session, {
+        role: 'agent',
+        kind: 'text',
+        text: `Requirements saved for ${session.requirements.targetRole} in ${session.requirements.location}. Ask me to "Search jobs" or "Fill this form" to watch the cursor work on the left!`,
+      });
+      return this.toSnapshot(session, false);
+    }
+
+    const adapter = getPlatformAdapter(platform);
+    this.pushMessage(session, {
+      role: 'agent',
+      kind: 'text',
+      text: `Ready on ${adapter.name} (${session.currentUrl}). Try: "Search ${session.requirements.targetRole} in ${session.requirements.location}", "Fill this form with my profile & resume", "Click Apply", or tell me your salary & notice period requirements.`,
+    });
+    return this.toSnapshot(session, false);
+  }
+
+  private async tryExecuteWithExternalAgent(
+    session: ManagedSession,
+    cfg: { provider: AgentProviderId; model: string; baseUrl: string; apiKey: string },
+    userMessage: string,
+  ): Promise<boolean> {
+    if (!session.page || session.page.isClosed()) return false;
+    const providerMeta = getProviderMeta(cfg.provider);
+    session.status = 'working';
+    session.cursor = {
+      ...session.cursor,
+      visible: true,
+      mode: 'scanning',
+      label: `Thinking via ${providerMeta.name}…`,
+    };
+    this.emitCursor(session);
+    this.emitState(session);
+
+    try {
+      if (await this.evaluateGateAfterAction(session)) return true;
+
+      for (let turn = 0; turn < 4; turn++) {
+        if (session.abortWork || !session.page || session.page.isClosed()) break;
+        if (await this.evaluateGateAfterAction(session)) return true;
+
+        const [profile, controls, resumePath, trainedRules, overview] = await Promise.all([
+          this.store.getProfile(session.user),
+          this.inspectControls(session.page),
+          this.store.getLocalResumeForPlaywright(session.user),
+          this.store.listTrainedAnswers(session.user.id),
+          this.analyzeExternalCareerPage(
+            session.page,
+            session.batchQueue?.activeJobTitle || session.requirements.targetRole,
+            session.requirements.targetRole,
+          ),
+        ]);
+        session.lastControlsCount = controls.length;
+
+        const careerMatches = overview.matchedCta
+          ? [{ title: overview.matchedCta.matchedHeading, ctaLabel: overview.matchedCta.label }]
+          : overview.visibleOpenings.map((t) => ({ title: t, ctaLabel: 'Visible opening' }));
+
+        const plan = await planWithExternalAgent({
+          provider: cfg.provider,
+          model: cfg.model,
+          baseUrl: cfg.baseUrl,
+          apiKey: cfg.apiKey,
+          platformName: getPlatformAdapter(session.platform).name,
+          currentUrl: session.currentUrl,
+          pageTitle: session.pageTitle,
+          userMessage,
+          requirements: { ...session.requirements },
+          profile,
+          controls,
+          pageContext: {
+            headings: overview.headings,
+            bodyTextSample: overview.bodyTextSample,
+            careerMatches,
+            trainedRules: trainedRules.slice(0, 20).map((r) => ({
+              questionPattern: r.questionPattern,
+              answer: r.answer,
+            })),
+          },
+        });
+
+        const badge = `${providerMeta.name} · ${plan.modelUsed} (${plan.latencyMs}ms)`;
+        session.activeModel = plan.modelUsed;
+
+        if (plan.reply) {
+          this.pushMessage(session, {
+            role: 'agent',
+            kind: plan.actions.length > 0 ? 'action' : 'text',
+            providerLabel: badge,
+            text: plan.reply,
+            detail: plan.thought,
+          });
+        }
+
+        if (plan.actions.length === 0) break;
+
+        const hasNavigationStep = plan.actions.some(
+          (a) => a.type === 'click' || a.type === 'navigate' || a.type === 'scroll' || a.type === 'search_jobs',
+        );
+        await this.executeLlmActions(session, controls, resumePath, plan.actions, badge);
+        if (session.pauseReason || session.abortWork || !hasNavigationStep) break;
+      }
+      return true;
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : 'External provider unavailable';
+      this.pushMessage(session, {
+        role: 'system',
+        kind: 'text',
+        providerLabel: providerMeta.name,
+        text: `${providerMeta.name} request failed (${msg.slice(0, 140)}). Falling back to Built-in ApplyPilot Agent cleanly.`,
+      });
+      session.status = 'ready';
+      session.cursor = { ...session.cursor, visible: false, mode: 'idle', highlightBox: null };
+      this.emitCursor(session);
+      this.emitState(session);
+      return false;
+    }
+  }
+
+  private async executeLlmActions(
+    session: ManagedSession,
+    controls: AgentDomControl[],
+    resumePath: string | null,
+    actions: LlmActionStep[],
+    badge: string,
+  ): Promise<void> {
+    if (!session.page || session.page.isClosed()) return;
+    for (const step of actions) {
+      if (session.abortWork || !session.page || session.page.isClosed()) break;
+      if (await this.evaluateGateAfterAction(session)) return;
+
+      if (step.type === 'pause_for_human') {
+        session.status = 'waiting_review';
+        session.pauseReason = 'review';
+        session.pauseMessage = step.reason;
+        session.cursor = { ...session.cursor, mode: 'paused', label: step.reason };
+        this.pushMessage(session, {
+          role: 'agent',
+          kind: 'gate',
+          providerLabel: badge,
+          text: step.reason,
+        });
+        this.emitCursor(session);
+        this.emitState(session);
+        return;
+      }
+
+      if (step.type === 'navigate') {
+        const safeUrl = normalizeTargetUrl(step.url);
+        if (safeUrl) {
+          await this.navigate(session.user, session.platform, safeUrl);
+        }
+        continue;
+      }
+
+      if (step.type === 'scroll') {
+        await session.page.mouse.wheel(0, step.deltaY).catch(() => undefined);
+        this.scheduleFallbackFrame(session, 100);
+        continue;
+      }
+
+      if (step.type === 'press_key') {
+        await session.page.keyboard.press(step.key).catch(() => undefined);
+        this.scheduleFallbackFrame(session, 100);
+        continue;
+      }
+
+      if (step.type === 'search_jobs') {
+        if (step.role) session.requirements.targetRole = step.role;
+        if (step.location) session.requirements.location = step.location;
+        await this.runSearchJobs(session);
+        continue;
+      }
+
+      if (step.type === 'fill_profile_form') {
+        await this.runFillForm(session);
+        continue;
+      }
+
+      const target = controls.find((c) => c.index === step.controlIndex);
+      if (!target) continue;
+
+      if (step.type === 'upload_resume' && resumePath) {
+        const resolved = await this.cursorClickControl(session, target, 'Uploading resume');
+        const safeId = target.id.replace(/["\\]/g, '\\$&');
+        const locator = resolved.locator
+          ? resolved.locator
+          : target.id
+            ? session.page.locator(`[id="${safeId}"]`).first()
+            : session.page.locator('input[type="file"]').first();
+        await locator.setInputFiles(resumePath).catch(() => undefined);
+        this.scheduleFallbackFrame(session, 100);
+      } else if (step.type === 'fill') {
+        const resolved = await this.cursorClickControl(
+          session,
+          target,
+          `Filling ${step.fieldLabel || target.label || 'field'}`,
+        );
+        session.cursor = {
+          ...session.cursor,
+          mode: 'typing',
+          label: `Entering ${step.fieldLabel || 'value'}`,
+          highlightBox: resolved.box,
+        };
+        this.emitCursor(session);
+        await this.typeVerifiedInputValue(session.page, resolved.locator, target, step.value);
+        this.scheduleFallbackFrame(session, 100);
+      } else if (step.type === 'click') {
+        if (/\bsubmit\b/i.test(`${target.text} ${target.label}`) && session.requirements.pauseBeforeSubmit) {
+          const resolved = await this.resolveLiveControlBox(session.page, target);
+          await this.moveCursorSmoothly(
+            session,
+            Math.round(resolved.box.x + resolved.box.width / 2),
+            Math.round(resolved.box.y + resolved.box.height / 2),
+            `Review "${target.text || 'Submit'}"`,
+            'paused',
+            resolved.box,
+          );
+          session.status = 'waiting_review';
+          session.pauseReason = 'review';
+          session.pauseMessage = 'Review filled inputs on the left and submit when ready.';
+          this.pushMessage(session, {
+            role: 'agent',
+            kind: 'gate',
+            providerLabel: badge,
+            text: `Hovered "${target.text || 'Submit'}" for your review before final submit.`,
+          });
+          this.emitState(session);
+          return;
+        }
+        await this.cursorClickControl(session, target, step.reason || `Clicking ${target.text || target.label || 'control'}`);
+        await this.waitForSpaFormReady(session.page, 1800);
+        this.scheduleFallbackFrame(session, 120);
+      }
+    }
+
+    session.status = 'ready';
+    session.cursor = {
+      ...session.cursor,
+      visible: false,
+      clicking: false,
+      mode: 'idle',
+      label: 'Ready',
+      highlightBox: null,
+    };
+    this.emitCursor(session);
+    this.emitState(session);
+    await this.evaluateGateAfterAction(session);
+  }
+
+  private clampViewportBox(raw: { x: number; y: number; width: number; height: number }): AgentCursorBox {
+    const x = Math.max(0, Math.min(VIEWPORT_WIDTH - 4, Math.round(raw.x)));
+    const y = Math.max(0, Math.min(VIEWPORT_HEIGHT - 4, Math.round(raw.y)));
+    return {
+      x,
+      y,
+      width: Math.max(8, Math.min(VIEWPORT_WIDTH - x, Math.round(raw.width))),
+      height: Math.max(8, Math.min(VIEWPORT_HEIGHT - y, Math.round(raw.height))),
+    };
+  }
+
+  /** Resolve a per-scan [data-ap-ref] locator across main or child frames, scroll into view, and return live geometry. */
+  private async resolveLiveControlBox(
+    page: Page,
+    control: AgentDomControl,
+  ): Promise<{ locator: Locator | null; box: AgentCursorBox }> {
+    const fallbackBox = this.clampViewportBox(control.box);
+    if (!control.ref) {
+      return { locator: null, box: fallbackBox };
+    }
+    const safeRef = control.ref.replace(/["\\]/g, '\\$&');
+    const scope =
+      control.frameUrl
+        ? page.frames().find((f) => f.url() === control.frameUrl) ?? page
+        : page;
+    const locator = scope.locator(`[data-ap-ref="${safeRef}"]`).first();
+    const count = await locator.count().catch(() => 0);
+    if (count === 0) {
+      return { locator: null, box: fallbackBox };
+    }
+    if (control.offscreen || control.box.y + control.box.height > VIEWPORT_HEIGHT || control.box.y < 0) {
+      await locator.scrollIntoViewIfNeeded().catch(() => undefined);
+    }
+    const fresh = await locator.boundingBox().catch(() => null);
+    if (fresh && fresh.width >= 6 && fresh.height >= 6) {
+      return { locator, box: this.clampViewportBox(fresh) };
+    }
+    return { locator, box: fallbackBox };
+  }
+
+  private async waitForSpaFormReady(page: Page, timeoutMs = 4500): Promise<void> {
+    if (page.isClosed()) return;
+    await page.waitForLoadState('domcontentloaded', { timeout: Math.min(timeoutMs, 3000) }).catch(() => undefined);
+    await page
+      .locator('main h1, main h2, main input, main textarea, main select, main [role="combobox"], main button, form input, [role="dialog"] input, iframe')
+      .first()
+      .waitFor({ state: 'visible', timeout: timeoutMs })
+      .catch(() => undefined);
+    for (const frame of page.frames()) {
+      if (frame === page.mainFrame()) continue;
+      const furl = frame.url().toLowerCase();
+      if (!furl || furl === 'about:blank') {
+        const el = await frame.frameElement().catch(() => null);
+        if (el) {
+          await page.waitForTimeout(220).catch(() => undefined);
+        }
+      }
+      if (!/(recaptcha|hcaptcha|turnstile|challenges\.cloudflare)/i.test(frame.url().toLowerCase())) {
+        await frame.waitForLoadState('domcontentloaded', { timeout: 2500 }).catch(() => undefined);
+        await frame
+          .locator('input, select, textarea, button')
+          .first()
+          .waitFor({ state: 'visible', timeout: 1500 })
+          .catch(() => undefined);
+      }
+    }
+    await page.waitForTimeout(140).catch(() => undefined);
+  }
+
+  private clearCursor(session: ManagedSession, label = 'Ready'): void {
+    session.cursor = {
+      ...session.cursor,
+      visible: false,
+      clicking: false,
+      mode: 'idle',
+      label,
+      highlightBox: null,
+    };
+    this.emitCursor(session);
+  }
+
+  private resetPlanForJobRun(session: ManagedSession): void {
+    this.updatePlanStep(session, 'fill', 'pending', 'Scanning job page & form');
+    this.updatePlanStep(session, 'review', 'pending', 'Human review / verification');
+  }
+
+  private async moveCursorSmoothly(
+    session: ManagedSession,
+    targetX: number,
+    targetY: number,
+    label: string,
+    mode: AgentCursorState['mode'] = 'moving',
+    highlightBox: AgentCursorBox | null = null,
+  ): Promise<void> {
+    const startX = session.cursor.visible ? session.cursor.x : VIEWPORT_WIDTH * 0.65;
+    const startY = session.cursor.visible ? session.cursor.y : VIEWPORT_HEIGHT * 0.35;
+    const clampedTargetX = Math.max(2, Math.min(VIEWPORT_WIDTH - 2, targetX));
+    const clampedTargetY = Math.max(2, Math.min(VIEWPORT_HEIGHT - 2, targetY));
+    const steps = session.isBackgroundWorker ? 1 : 6;
+    for (let i = 1; i <= steps; i++) {
+      if (session.abortWork) return;
+      const t = i / steps;
+      const eased = 1 - Math.pow(1 - t, 3);
+      session.cursor = {
+        visible: true,
+        x: Math.round(startX + (clampedTargetX - startX) * eased),
+        y: Math.round(startY + (clampedTargetY - startY) * eased),
+        clicking: false,
+        mode,
+        label,
+        highlightBox: i >= steps - 1 ? highlightBox : null,
+      };
+      this.emitCursor(session);
+      if (session.page && !session.page.isClosed()) {
+        await session.page.mouse.move(session.cursor.x, session.cursor.y).catch(() => undefined);
+      }
+      if (!session.isBackgroundWorker) {
+        await new Promise((r) => setTimeout(r, 7));
+      }
+    }
+  }
+
+  private async cursorClickControl(
+    session: ManagedSession,
+    control: AgentDomControl,
+    label: string,
+  ): Promise<{ locator: Locator | null; box: AgentCursorBox }> {
+    if (!session.page || session.page.isClosed()) {
+      return { locator: null, box: this.clampViewportBox(control.box) };
+    }
+    const resolved = await this.resolveLiveControlBox(session.page, control);
+    await this.cursorClickBox(session, resolved.box, label, resolved.locator ?? undefined);
+    return resolved;
+  }
+
+  private async cursorClickBox(
+    session: ManagedSession,
+    box: AgentCursorBox,
+    label: string,
+    locator?: Locator,
+  ): Promise<void> {
+    const cx = Math.round(box.x + box.width / 2);
+    const cy = Math.round(box.y + box.height / 2);
+    await this.moveCursorSmoothly(session, cx, cy, label, 'moving', box);
+    if (!session.page || session.page.isClosed() || session.abortWork) return;
+
+    session.cursor = {
+      visible: true,
+      x: cx,
+      y: cy,
+      clicking: true,
+      mode: 'clicking',
+      label,
+      highlightBox: box,
+    };
+    this.emitCursor(session);
+    await session.page.mouse.click(cx, cy).catch(async () => {
+      if (locator) {
+        await locator.click({ force: true }).catch(() => undefined);
+      }
+    });
+    await session.page.waitForTimeout(session.isBackgroundWorker ? 18 : 55);
+    session.cursor = { ...session.cursor, clicking: false };
+    this.emitCursor(session);
+  }
+
+  private async evaluateGateAfterAction(session: ManagedSession): Promise<boolean> {
+    if (!session.page || session.page.isClosed()) return false;
+    const gate = await detectPortalGate(session.page);
+    if (gate.kind === 'captcha') {
+      session.status = 'waiting_captcha';
+      session.pauseReason = 'captcha';
+      session.pauseMessage = `${gate.reason} Solve it directly inside the left browser pane, then click Continue.`;
+      session.cursor = {
+        ...session.cursor,
+        visible: true,
+        mode: 'paused',
+        label: 'Paused: Solve CAPTCHA on left',
+        highlightBox: null,
+      };
+      this.updatePlanStep(session, 'review', 'paused', gate.captchaType);
+      this.pushMessage(session, {
+        role: 'agent',
+        kind: 'gate',
+        text: `Verification check (${gate.captchaType}) appeared on ${getPlatformAdapter(session.platform).name}. Please complete it manually in the left browser screen, then click "Continue After Verification" or type "done".`,
+        detail: gate.reason,
+      });
+      this.emitCursor(session);
+      this.emitState(session);
+      return true;
+    }
+
+    if (gate.kind === 'login') {
+      session.sawAuthPage = true;
+      session.sessionSaved = false;
+      session.status = 'waiting_login';
+      session.pauseReason = 'login';
+      session.pauseMessage = gate.reason;
+      session.cursor = {
+        ...session.cursor,
+        visible: false,
+        mode: 'paused',
+        label: 'Sign in required',
+      };
+      this.updatePlanStep(session, 'login', 'paused', 'Log in on left screen');
+      this.pushMessage(session, {
+        role: 'agent',
+        kind: 'gate',
+        text: `${getPlatformAdapter(session.platform).name} is asking you to log in. Sign in inside the left browser viewport and click "Save Session" above.`,
+      });
+      this.emitCursor(session);
+      this.emitState(session);
+      return true;
+    }
+
+    session.status = 'ready';
+    session.pauseReason = null;
+    session.pauseMessage = null;
+
+    const currentUrl = session.page.url() || session.currentUrl;
+    const isStrictLoginUrl = isStrictAuthUrl(currentUrl);
+    if (isStrictLoginUrl) {
+      session.sawAuthPage = true;
+    }
+    const loginStep = session.plan.find((s) => s.id === 'login');
+    const signedInDom = await isSignedInPortalDom(session.page);
+    // Confirm signed-in after transitioning off auth, reaching dashboard, or observing logged-in account DOM
+    const canConfirmSignedIn = session.sawAuthPage || isAuthenticatedDashboardUrl(currentUrl) || signedInDom;
+    if (!isStrictLoginUrl && canConfirmSignedIn && loginStep && loginStep.status !== 'done') {
+      this.updatePlanStep(session, 'login', 'done', 'Signed in');
+      if (session.context && !session.sessionSaved) {
+        const sessionPath = this.store.getSessionFilePath(session.user.id, session.platform);
+        await fs.mkdir(sessionPath.replace(/[\\/][^\\/]+$/, ''), { recursive: true }).catch(() => undefined);
+        await session.context.storageState({ path: sessionPath }).catch(() => undefined);
+        await this.store
+          .upsertPlatformConnection(session.user, session.platform, {
+            isSelected: true,
+            sessionSaved: true,
+            lastUsedAt: nowIso(),
+          })
+          .catch(() => undefined);
+        session.sessionSaved = true;
+      }
+    }
+
+    this.emitState(session);
+    return false;
+  }
+
+  private async syncProfileIntoSession(session: ManagedSession): Promise<void> {
+    try {
+      const profile = await this.store.getProfile(session.user);
+      const nextDefault = buildDefaultRequirements(profile);
+      if (
+        session.requirements.targetRole === 'Software Engineer' &&
+        nextDefault.targetRole !== 'Software Engineer'
+      ) {
+        session.requirements.targetRole = nextDefault.targetRole;
+      }
+      if (!session.requirements.minSalary && nextDefault.minSalary) {
+        session.requirements.minSalary = nextDefault.minSalary;
+      }
+      if (nextDefault.location && !session.requirements.location) {
+        session.requirements.location = nextDefault.location;
+      }
+    } catch {
+      // ignore transient profile read errors
+    }
+  }
+
+  private async inspectControls(page: Page): Promise<AgentDomControl[]> {
+    const framesToScan = [
+      page.mainFrame(),
+      ...page.frames().filter((f) => {
+        if (f === page.mainFrame()) return false;
+        const furl = f.url().toLowerCase();
+        if (!furl || furl === 'about:blank') return false;
+        return !/(recaptcha|hcaptcha|turnstile|challenges\.cloudflare)/i.test(furl);
+      }),
+    ];
+
+    const allControls: AgentDomControl[] = [];
+    for (let fi = 0; fi < framesToScan.length; fi++) {
+      const frame = framesToScan[fi]!;
+      const isChildFrame = frame !== page.mainFrame();
+      let offsetX = 0;
+      let offsetY = 0;
+      if (isChildFrame) {
+        const frameEl = await frame.frameElement().catch(() => null);
+        const frameBox = frameEl ? await frameEl.boundingBox().catch(() => null) : null;
+        if (!frameBox || frameBox.width < 80 || frameBox.height < 80) continue;
+        offsetX = Math.round(frameBox.x);
+        offsetY = Math.round(frameBox.y);
+      }
+
+      const remaining = 120 - allControls.length;
+      if (remaining <= 0) break;
+
+      const scanned = await frame
+        .evaluate(
+          ({ framePrefix, baseIdx, maxCount, ox, oy }) => {
+            const results: Array<{
+              index: number;
+              ref: string;
+              tag: string;
+              type: string;
+              role: string;
+              label: string;
+              name: string;
+              id: string;
+              placeholder: string;
+              autocomplete: string;
+              dataTestId: string;
+              required: boolean;
+              checked?: boolean;
+              offscreen: boolean;
+              groupLabel?: string;
+              options?: Array<{ value: string; text: string }>;
+              selectedText?: string;
+              min?: string;
+              max?: string;
+              customCombobox?: boolean;
+              valuePreview: string;
+              text: string;
+              inSearchOrNavChrome: boolean;
+              box: { x: number; y: number; width: number; height: number };
+            }> = [];
+
+            const prioritized = [
+              ...Array.from(document.querySelectorAll('input, textarea, select, [role="combobox"], [aria-haspopup="listbox"], [role="radio"], [role="checkbox"]')),
+              ...Array.from(document.querySelectorAll('button, [role="button"], input[type="submit"], a[id*="apply" i], a[href*="apply" i], a[data-testid*="apply" i]')),
+              ...Array.from(document.querySelectorAll('a[href]')),
+            ];
+            const seen = new Set<Element>();
+            let localIdx = 0;
+
+            for (const el of prioritized) {
+              if (seen.has(el)) continue;
+              seen.add(el);
+              if (results.length >= maxCount) break;
+
+              const tag = el.tagName.toLowerCase();
+              const input = el as HTMLInputElement;
+              const type = (input.type || tag).toLowerCase();
+              if (type === 'hidden' || input.disabled || el.getAttribute('aria-disabled') === 'true') continue;
+
+              let rect = el.getBoundingClientRect();
+              if ((type === 'file' || type === 'radio' || type === 'checkbox') && (rect.width < 12 || rect.height < 12)) {
+                const dropzone = el.closest('label, [role="radio"], [role="checkbox"], [role="button"], button, .upload, [class*="upload" i]') || el.parentElement;
+                if (dropzone) rect = dropzone.getBoundingClientRect();
+              }
+              const minSize = type === 'file' ? 6 : 10;
+              if (rect.width < minSize || rect.height < minSize) continue;
+
+              const isNavAnchor =
+                tag === 'a' &&
+                !/(apply|continue|submit|next|review|proceed)/i.test(`${el.textContent || ''} ${el.getAttribute('data-testid') || ''}`);
+              const maxTop = isNavAnchor ? 1400 : 4200;
+              if (rect.bottom < -150 || rect.top > maxTop || rect.right < 0 || rect.left > 1280) continue;
+
+              const id = el.getAttribute('id') || '';
+              const name = el.getAttribute('name') || '';
+              const placeholder = el.getAttribute('placeholder') || '';
+              const customCombobox = el.getAttribute('aria-haspopup') === 'listbox' && tag !== 'select';
+              const roleAttr = el.getAttribute('role') || (customCombobox ? 'combobox' : '');
+              const autocomplete = el.getAttribute('autocomplete') || '';
+              const dataTestId = el.getAttribute('data-testid') || el.getAttribute('data-test') || '';
+              const minAttr = el.getAttribute('min') || '';
+              const maxAttr = el.getAttribute('max') || '';
+              const inSearchOrNavChrome = Boolean(
+                el.closest(
+                  'header, nav, footer, aside, [role="search"], form[role="search"], #jobsearch, [id*="search-form" i], [class*="SearchForm" i], [class*="WhatWhere" i], [class*="search-bar" i], .icl-SearchBar, [class*="JobAlert" i], [id*="jobAlert" i], [data-testid*="alert" i], [class*="newsletter" i]',
+                ) ||
+                  /^(q|l|k|what|where|text-input-what|text-input-where|qsb-keyword-sugg|qsb-location-sugg)$/i.test(
+                    `${id}`.trim(),
+                  ) ||
+                  /^(q|l)$/i.test(`${name}`.trim()) ||
+                  type === 'search' ||
+                  (roleAttr === 'combobox' && /city, state|job title, keywords/i.test(placeholder)) ||
+                  (type === 'email' &&
+                    Boolean(
+                      el.parentElement?.closest('form, section, div') &&
+                        /(job alert|be the first to see|get new .* jobs|email me new jobs|subscribe|newsletter)/i.test(
+                          (el.closest('form, section')?.textContent || '').slice(0, 300),
+                        ),
+                    )),
+              );
+
+              let label = el.getAttribute('aria-label') || '';
+              if (!label) {
+                const labelledBy = el.getAttribute('aria-labelledby');
+                if (labelledBy) {
+                  label = labelledBy
+                    .split(/\s+/)
+                    .map((refId) => document.getElementById(refId)?.textContent?.trim() || '')
+                    .filter(Boolean)
+                    .join(' ');
+                }
+              }
+              if (!label && input.id) {
+                const forLabel = document.querySelector(`label[for="${CSS.escape(input.id)}"]`);
+                if (forLabel) label = forLabel.textContent?.trim() || '';
+              }
+              if (!label) {
+                const parentField = el.closest('label, fieldset, .form-group, .field, [class*="field" i], [data-testid*="question" i]');
+                if (parentField) {
+                  const innerLabel = parentField.querySelector('label, legend');
+                  label = (innerLabel?.textContent || parentField.textContent || '').trim().slice(0, 110);
+                }
+              }
+              if (!label) {
+                const prevSib = el.previousElementSibling;
+                if (prevSib && !prevSib.querySelector('input, select, textarea')) {
+                  label = (prevSib.textContent || '').trim().slice(0, 110);
+                }
+              }
+
+              let groupLabel = '';
+              if (type === 'radio' || type === 'checkbox' || roleAttr === 'radio' || roleAttr === 'checkbox') {
+                const groupRoot = el.closest('fieldset, [role="radiogroup"], [role="group"], [data-testid*="question" i], .form-group, .field');
+                if (groupRoot) {
+                  const gAria = groupRoot.getAttribute('aria-label') || '';
+                  const gTitle = groupRoot.querySelector('legend, h3, h4, p, [class*="label" i], [class*="question" i]')?.textContent || '';
+                  groupLabel = (gAria || gTitle).replace(/\s+/g, ' ').trim().slice(0, 140);
+                }
+              }
+
+              const cleanLabel = label.replace(/\s+/g, ' ').trim();
+              const required = Boolean(
+                input.required ||
+                  el.getAttribute('aria-required') === 'true' ||
+                  /(?:^|\s)\*(?:\s|$)/.test(cleanLabel) ||
+                  /(?:^|\s)\*(?:\s|$)/.test(groupLabel),
+              );
+              const isChoice = type === 'checkbox' || type === 'radio' || roleAttr === 'radio' || roleAttr === 'checkbox';
+              let options: Array<{ value: string; text: string }> | undefined;
+              let selectedText = '';
+              let valuePreview = '';
+              if (tag === 'select') {
+                const selectEl = el as HTMLSelectElement;
+                options = Array.from(selectEl.options)
+                  .slice(0, 35)
+                  .map((o) => ({
+                    value: (o.value || '').trim().slice(0, 80),
+                    text: (o.text || '').replace(/\s+/g, ' ').trim().slice(0, 80),
+                  }));
+                const selOpt = selectEl.selectedOptions[0];
+                selectedText = (selOpt?.text || '').replace(/\s+/g, ' ').trim();
+                const isPlaceholderSel =
+                  !selOpt ||
+                  selOpt.disabled ||
+                  !selOpt.value.trim() ||
+                  /^(?:select(?:\s+an?)?(?:\s+option)?|choose(?:\s+one|\s+an?)?|please\s+select|none\s+selected|pick\s+one|-+|--.*)$/i.test(selectedText);
+                valuePreview = isPlaceholderSel ? '' : selectedText.slice(0, 60);
+              } else {
+                valuePreview =
+                  type === 'password'
+                    ? ''
+                    : typeof input.value === 'string' && !isChoice
+                      ? input.value.slice(0, 60)
+                      : (el.closest('label')?.textContent || el.textContent || '').replace(/\s+/g, ' ').trim().slice(0, 60);
+              }
+
+              const ref = `${framePrefix}e${localIdx}`;
+              el.setAttribute('data-ap-ref', ref);
+
+              results.push({
+                index: baseIdx + localIdx,
+                ref,
+                tag,
+                type,
+                role: roleAttr,
+                label: cleanLabel,
+                name,
+                id,
+                placeholder,
+                autocomplete,
+                dataTestId,
+                required,
+                checked: isChoice ? Boolean(input.checked || el.getAttribute('aria-checked') === 'true') : undefined,
+                offscreen: rect.top >= window.innerHeight || rect.bottom <= 0,
+                groupLabel: groupLabel || undefined,
+                options,
+                selectedText: selectedText || undefined,
+                min: minAttr || undefined,
+                max: maxAttr || undefined,
+                customCombobox: customCombobox || undefined,
+                valuePreview,
+                text: (el.closest('label')?.textContent || el.textContent || '').replace(/\s+/g, ' ').trim().slice(0, 60),
+                inSearchOrNavChrome,
+                box: {
+                  x: Math.round(rect.left + ox),
+                  y: Math.round(rect.top + oy),
+                  width: Math.round(rect.width),
+                  height: Math.round(rect.height),
+                },
+              });
+              localIdx += 1;
+            }
+            return results;
+          },
+          {
+            framePrefix: isChildFrame ? `f${fi}_` : '',
+            baseIdx: allControls.length,
+            maxCount: remaining,
+            ox: offsetX,
+            oy: offsetY,
+          },
+        )
+        .catch(() => []);
+
+      for (const item of scanned) {
+        allControls.push({
+          ...item,
+          ...(isChildFrame ? { frameUrl: frame.url() } : {}),
+        });
+      }
+    }
+
+    return allControls;
+  }
+
+  private async runInspectPage(session: ManagedSession): Promise<void> {
+    if (!session.page || session.page.isClosed()) return;
+    session.status = 'working';
+    session.cursor = {
+      ...session.cursor,
+      visible: true,
+      mode: 'scanning',
+      label: 'Scanning live DOM controls…',
+    };
+    this.emitCursor(session);
+    this.emitState(session);
+
+    const gated = await this.evaluateGateAfterAction(session);
+    if (gated) return;
+
+    const controls = await this.inspectControls(session.page);
+    session.lastControlsCount = controls.length;
+    const inputs = controls.filter((c) => ['input', 'textarea', 'select'].includes(c.tag));
+    const buttons = controls.filter((c) => c.tag === 'button' || c.type === 'submit' || /apply|search|login|next|save/i.test(c.text));
+
+    session.status = 'ready';
+    session.cursor = {
+      ...session.cursor,
+      visible: false,
+      mode: 'idle',
+      label: 'Scan complete',
+      highlightBox: null,
+    };
+    this.emitCursor(session);
+    this.pushMessage(session, {
+      role: 'agent',
+      kind: 'action',
+      text: `Scanned ${session.currentUrl}: found ${inputs.length} input/form controls and ${buttons.length} primary buttons.`,
+      detail: inputs
+        .slice(0, 6)
+        .map((c) => c.label || c.placeholder || c.name || c.type)
+        .filter(Boolean)
+        .join(', '),
+    });
+    this.emitState(session);
+  }
+
+  private async runSearchJobs(session: ManagedSession): Promise<JobOpening[]> {
+    if (!session.page || session.page.isClosed()) return [];
+    if (await this.evaluateGateAfterAction(session)) return [];
+
+    const adapter = getPlatformAdapter(session.platform);
+    session.status = 'working';
+    this.updatePlanStep(session, 'search', 'in_progress', `Searching ${session.requirements.targetRole}`);
+    this.emitState(session);
+
+    const role = session.requirements.targetRole || 'Software Engineer';
+    const location = session.requirements.location || 'Bengaluru';
+
+    // Avoid typing into account/settings/auth search boxes — jump directly to portal job search URL.
+    const onAccountOrAuthPage = isAuthOrAccountSettingsUrl(session.page.url() || session.currentUrl);
+    const controls = onAccountOrAuthPage ? [] : await this.inspectControls(session.page);
+    const searchInput = controls.find(
+      (c) =>
+        c.tag === 'input' &&
+        ['text', 'search', 'input'].includes(c.type) &&
+        /(keyword|skill|designation|job|search|title|role|query|what)/i.test(
+          `${c.label} ${c.placeholder} ${c.name} ${c.id}`,
+        ),
+    );
+    const locationInput = controls.find(
+      (c) =>
+        c.tag === 'input' &&
+        /(location|city|where|place)/i.test(`${c.label} ${c.placeholder} ${c.name} ${c.id}`),
+    );
+
+    if (searchInput && adapter.supportsSearch && !onAccountOrAuthPage) {
+      const clickedSearch = await this.cursorClickControl(
+        session,
+        searchInput,
+        `Clicking Search (${searchInput.placeholder || 'Keywords'})`,
+      );
+      await session.page.keyboard.press('Control+A').catch(() => undefined);
+      session.cursor = { ...session.cursor, mode: 'typing', label: `Typing "${role}"`, highlightBox: clickedSearch.box };
+      this.emitCursor(session);
+      await session.page.keyboard.insertText(role);
+
+      if (locationInput && !session.abortWork) {
+        const clickedLoc = await this.cursorClickControl(session, locationInput, 'Clicking Location field');
+        await session.page.keyboard.press('Control+A').catch(() => undefined);
+        session.cursor = { ...session.cursor, mode: 'typing', label: `Typing "${location}"`, highlightBox: clickedLoc.box };
+        this.emitCursor(session);
+        await session.page.keyboard.insertText(location);
+      }
+
+      const searchBtn = controls.find(
+        (c) =>
+          (c.tag === 'button' || c.type === 'submit') &&
+          /(search|find\s*jobs|go|explore)/i.test(`${c.text} ${c.label}`),
+      );
+      if (searchBtn && !session.abortWork) {
+        await this.cursorClickControl(session, searchBtn, 'Clicking Search button');
+        await session.page.waitForLoadState('domcontentloaded', { timeout: 12_000 }).catch(() => undefined);
+      } else {
+        await session.page.keyboard.press('Enter').catch(() => undefined);
+      }
+      await session.page.waitForTimeout(900);
+    } else if (adapter.supportsSearch) {
+      const searchUrl = adapter.buildSearchUrl(role, location);
+      this.pushMessage(session, {
+        role: 'agent',
+        kind: 'action',
+        text: `Opening ${adapter.name} search results for "${role}" in "${location}"…`,
+      });
+      await session.page.goto(searchUrl, { waitUntil: 'domcontentloaded', timeout: 25_000 }).catch(() => undefined);
+      session.currentUrl = session.page.url() || searchUrl;
+      session.pageTitle = (await session.page.title().catch(() => '')) || adapter.name;
+      await session.page
+        .waitForSelector(adapter.extraction.cardSelectors.join(', '), { timeout: 3500 })
+        .catch(() => undefined);
+      await session.page.waitForTimeout(500);
+    }
+
+    await this.captureFallbackFrame(session);
+    if (await this.evaluateGateAfterAction(session)) return [];
+
+    // Stage 1 + Stage 2 fallback extraction across portal cards & job links
+    const extracted = await session.page
+      .evaluate((ext) => {
+        const items: Array<{
+          title: string;
+          company: string;
+          location: string;
+          salary: string;
+          jobUrl: string;
+        }> = [];
+        const seen = new Set<string>();
+
+        const cards = Array.from(document.querySelectorAll(ext.cardSelectors.join(', ')));
+        for (const card of cards) {
+          if (items.length >= 15) break;
+          const anchor = card.querySelector(ext.linkSelectors.join(', ')) as HTMLAnchorElement | null;
+          const href = anchor?.href || (card as HTMLAnchorElement).href || '';
+          if (!href || !href.startsWith('http') || seen.has(href)) continue;
+          const titleEl = card.querySelector(ext.titleSelectors.join(', '));
+          const title = (titleEl?.textContent || anchor?.textContent || '').replace(/\s+/g, ' ').trim();
+          if (!title || title.length < 3) continue;
+          seen.add(href);
+          const companyEl = card.querySelector(ext.companySelectors.join(', '));
+          const locEl = card.querySelector(ext.locationSelectors.join(', '));
+          const salEl = ext.salarySelectors.length ? card.querySelector(ext.salarySelectors.join(', ')) : null;
+          items.push({
+            title: title.slice(0, 120),
+            company: (companyEl?.textContent || '').replace(/\s+/g, ' ').trim().slice(0, 80) || 'Hiring Company',
+            location: (locEl?.textContent || '').replace(/\s+/g, ' ').trim().slice(0, 80),
+            salary: (salEl?.textContent || '').replace(/\s+/g, ' ').trim().slice(0, 60),
+            jobUrl: href,
+          });
+        }
+
+        if (items.length < 2 && ext.fallbackHrefPattern) {
+          const fallbackLinks = Array.from(
+            document.querySelectorAll(
+              `a[href*="${ext.fallbackHrefPattern}"], a[href*="/viewjob"], a[href*="job-listings"], a[href*="/jobs/view/"]`,
+            ),
+          ) as HTMLAnchorElement[];
+          for (const a of fallbackLinks) {
+            if (items.length >= 15) break;
+            const href = a.href || '';
+            if (!href || !href.startsWith('http') || seen.has(href)) continue;
+            const text = (a.textContent || a.getAttribute('aria-label') || '').replace(/\s+/g, ' ').trim();
+            if (text.length < 4 || /^(apply|save|report|login|sign in)$/i.test(text)) continue;
+            seen.add(href);
+            items.push({
+              title: text.slice(0, 120),
+              company: 'Hiring Company',
+              location: '',
+              salary: '',
+              jobUrl: href,
+            });
+          }
+        }
+        return items;
+      }, adapter.extraction)
+      .catch(() => []);
+
+    session.cursor = {
+      ...session.cursor,
+      visible: false,
+      mode: 'idle',
+      label: 'Search finished',
+      highlightBox: null,
+    };
+    this.emitCursor(session);
+    session.status = 'ready';
+
+    let savedJobs: JobOpening[] = [];
+    if (extracted.length > 0) {
+      const created = await this.store.createJobs(
+        session.user,
+        extracted.map((item) => ({
+          platform: session.platform,
+          title: item.title,
+          company: item.company,
+          location: item.location,
+          salary: item.salary,
+          jobUrl: item.jobUrl,
+          status: 'queued',
+        })),
+      );
+      savedJobs = created.length > 0 ? created : await this.store.listJobs(session.user, { platform: session.platform, status: 'queued' });
+      const idByUrl = new Map(savedJobs.map((j) => [j.jobUrl, j.id]));
+      session.extractedCount += created.length;
+      this.updatePlanStep(session, 'search', 'done', `Found ${extracted.length} openings`);
+      this.pushMessage(session, {
+        role: 'agent',
+        kind: 'jobs',
+        text: `Found ${extracted.length} ${role} openings on ${adapter.name} (${created.length} added to queue). Opening the top match next!`,
+        jobsPreview: extracted.slice(0, 5).map((item) => ({ ...item, id: idByUrl.get(item.jobUrl) })),
+      });
+    } else {
+      this.updatePlanStep(session, 'search', 'in_progress', 'Search page loaded');
+      this.pushMessage(session, {
+        role: 'agent',
+        kind: 'text',
+        text: `Navigated to ${adapter.name} search results (${session.currentUrl}). If a verification challenge or filter popup appeared on the left, clear it once and click "Search Jobs" again.`,
+      });
+    }
+    this.emitState(session);
+    return savedJobs;
+  }
+
+  private resolveFieldValue(
+    control: AgentDomControl,
+    profile: CandidateProfile,
+    req: AgentRequirements,
+    trainedRules: AgentTrainedAnswer[] = [],
+    platform?: PlatformName,
+  ): { value: string; fieldLabel: string; ruleId?: string } | null {
+    if (control.inSearchOrNavChrome) return null;
+    const ac = (control.autocomplete || '').toLowerCase().trim();
+    const key = `${control.groupLabel || ''} ${control.label} ${control.placeholder} ${control.name} ${control.id} ${control.dataTestId}`.toLowerCase();
+    if (!key.trim() && !ac) return null;
+
+    if (
+      (/(search|keyword|query|filter)/i.test(key) && !/(job title|role)/i.test(key)) ||
+      /(edit\s+location|text-input-where|text-input-what|city,\s*state,\s*zip|job\s*title,\s*keywords)/i.test(key)
+    ) {
+      return null;
+    }
+    if (BLOCKED_SECRET_FIELD_RE.test(key)) {
+      return null;
+    }
+
+    // 1. User-trained portal-scoped / high-confidence Q&A instincts take top priority
+    const matchedRule = findMatchingTrainedRule(key, trainedRules, platform);
+    if (matchedRule) {
+      return {
+        value: matchedRule.answer,
+        fieldLabel: matchedRule.questionPattern,
+        ruleId: matchedRule.id,
+      };
+    }
+
+    const geo = deriveLocationParts(req.location || profile.location, profile.phone, profile);
+
+    const finalizeSelectMatch = (val: string, fieldLabel: string) => {
+      if (control.tag === 'select' && (control.options?.length ?? 0) > 0) {
+        const picked = matchBestSelectOption(control, val, key);
+        if (picked) return { value: picked.label || picked.value, fieldLabel };
+      }
+      return { value: val, fieldLabel };
+    };
+
+    // Date of Birth / Age
+    if (
+      (ac === 'bday' || /(date\s*of\s*birth|\bdob\b|birth\s*date|birthday)/i.test(key)) &&
+      profile.dateOfBirth
+    ) {
+      return { value: formatDobForControl(profile.dateOfBirth, control), fieldLabel: 'Date of Birth' };
+    }
+    if (
+      /(\bage\b|current\s*age|your\s*age)/i.test(key) &&
+      !/(language|package|stage|percentage|average|message|storage|manage|usage|image|page)/i.test(key)
+    ) {
+      const age = calculateAgeFromDob(profile.dateOfBirth);
+      if (age !== null) {
+        return { value: clampNumericToControl(age, control), fieldLabel: 'Age' };
+      }
+    }
+
+    // Gender / EEO / Nationality / Languages
+    if (ac === 'sex' || /(^|\b)(gender|sex)(\b|$)/i.test(key)) {
+      return finalizeSelectMatch(profile.gender || 'Prefer not to say', 'Gender');
+    }
+    if (/(nationalit|citizen)/i.test(key)) {
+      const nat = profile.nationality || (geo.country === 'India' ? 'Indian' : geo.country);
+      return finalizeSelectMatch(nat, 'Nationality');
+    }
+    if (
+      /(languages?\s*known|spoken\s*languages|\blanguages?\b)/i.test(key) &&
+      !/(programming|coding|tech|script)/i.test(key)
+    ) {
+      return { value: profile.languagesKnown || 'English, Hindi', fieldLabel: 'Languages' };
+    }
+    if (/(disability|disabled|handicap)/i.test(key)) {
+      return finalizeSelectMatch(profile.disabilityStatus || 'Prefer not to say', 'Disability Status');
+    }
+    if (/(veteran|military)/i.test(key)) {
+      return finalizeSelectMatch(profile.veteranStatus || 'Prefer not to say', 'Veteran Status');
+    }
+
+    // Postal / ZIP / Pincode derived from saved profile or candidate city
+    if (
+      ac === 'postal-code' ||
+      /(postal[_\s-]*code|zip[_\s-]*code|pin[_\s-]*code|\bpincode\b|\bzip\b)/i.test(key)
+    ) {
+      return { value: geo.postalCode, fieldLabel: 'Postal Code' };
+    }
+
+    // Street / Full address line from saved profile or candidate locality
+    if (
+      ac === 'street-address' ||
+      /(street[_\s-]*address|address[_\s-]*line|street\s*name|\bstreet\b)/i.test(key)
+    ) {
+      return { value: geo.streetAddress, fieldLabel: 'Street Address' };
+    }
+
+    // State / Province / Region
+    if (
+      ac === 'address-level1' ||
+      (/(^|\b)(state|province|region)(\b|$)/i.test(key) && !/city,\s*state|united\s*states/i.test(key))
+    ) {
+      return finalizeSelectMatch(geo.state, 'State');
+    }
+
+    // Country
+    if (ac === 'country' || ac === 'country-name' || /(^|\b)country(\b|$)/i.test(key)) {
+      return finalizeSelectMatch(geo.country, 'Country');
+    }
+
+    if ((ac === 'email' || /(email|e-mail)/i.test(key)) && profile.email) {
+      return { value: profile.email, fieldLabel: 'Email' };
+    }
+    if ((/^tel/.test(ac) || /(phone|mobile|whatsapp|contact\s*no)/i.test(key)) && profile.phone) {
+      return { value: profile.phone, fieldLabel: 'Phone Number' };
+    }
+    if ((ac === 'given-name' || /(first\s*name)/i.test(key)) && profile.fullName) {
+      return { value: profile.fullName.split(/\s+/)[0] || profile.fullName, fieldLabel: 'First Name' };
+    }
+    if ((ac === 'family-name' || /(last\s*name|surname)/i.test(key)) && profile.fullName) {
+      const parts = profile.fullName.trim().split(/\s+/);
+      return { value: parts.slice(1).join(' ') || parts[0] || '', fieldLabel: 'Last Name' };
+    }
+    if (
+      (ac === 'name' || /(full\s*name|candidate\s*name|^name$|\bname\b)/i.test(key)) &&
+      !/(company|file|user\s*name|university|college|school|employer|street|father|mother)/i.test(key) &&
+      profile.fullName
+    ) {
+      return { value: profile.fullName, fieldLabel: 'Full Name' };
+    }
+    if (/(linkedin)/i.test(key)) {
+      return {
+        value: profile.linkedinUrl || `https://www.linkedin.com/in/${(profile.fullName || 'candidate').toLowerCase().replace(/[^a-z0-9]+/g, '-')}`,
+        fieldLabel: 'LinkedIn URL',
+      };
+    }
+    if (/(github|gitlab)/i.test(key)) {
+      return {
+        value: profile.githubUrl || profile.portfolioUrl || `https://github.com/${(profile.fullName || 'dev').toLowerCase().replace(/[^a-z0-9]+/g, '')}`,
+        fieldLabel: 'GitHub / Code URL',
+      };
+    }
+    if (/(portfolio|website|\burl\b)/i.test(key) && !/linkedin|twitter|facebook/i.test(key)) {
+      const fallbackUrl = profile.portfolioUrl || profile.githubUrl || profile.linkedinUrl;
+      if (fallbackUrl) return { value: fallbackUrl, fieldLabel: 'Portfolio URL' };
+    }
+    if (/(current[\s\w]{0,16}(?:ctc|salary|pay|compensation)|present\s*ctc)/i.test(key) && profile.currentCtc) {
+      const ctc = parseCtcNumericVariants(profile.currentCtc);
+      const val =
+        ctc && /month|per\s*month|\/mo/i.test(key)
+          ? String(ctc.monthly)
+          : ctc && (control.type === 'number' || /annual|per\s*annum|yearly|rupee|inr/i.test(key))
+            ? String(/lpa|lac|lakh/i.test(key) ? ctc.lakhs : ctc.annual)
+            : control.type === 'number'
+              ? profile.currentCtc.replace(/[^\d.]/g, '')
+              : profile.currentCtc;
+      return val ? { value: val, fieldLabel: 'Current CTC' } : null;
+    }
+    if (/(expected[\s\w]{0,16}(?:ctc|salary|pay|compensation)|salary\s*expectation|desired[\s\w]{0,16}(?:ctc|salary|pay))/i.test(key)) {
+      const rawSource = req.minSalary || profile.expectedCtc || '6 LPA';
+      const ctc = parseCtcNumericVariants(rawSource);
+      const val =
+        ctc && /month|per\s*month|\/mo/i.test(key)
+          ? String(ctc.monthly)
+          : ctc && (control.type === 'number' || /annual|per\s*annum|yearly|rupee|inr/i.test(key))
+            ? String(/lpa|lac|lakh/i.test(key) ? ctc.lakhs : ctc.annual)
+            : control.type === 'number'
+              ? rawSource.replace(/[^\d.]/g, '') || '600000'
+              : rawSource;
+      return val ? { value: val, fieldLabel: 'Expected CTC' } : null;
+    }
+    if (/(notice)/i.test(key)) {
+      const rawSource = req.noticePeriod || profile.noticePeriod || 'Immediate / 30 days';
+      const daysMatch = rawSource.match(/(\d+)/);
+      const val =
+        control.type === 'number' || /\bin\s*days\b/i.test(key)
+          ? (daysMatch?.[1] || rawSource.replace(/[^\d]/g, '') || '30')
+          : /\bin\s*months\b/i.test(key) && daysMatch
+            ? String(Math.max(1, Math.round(Number(daysMatch[1]) / 30)))
+            : rawSource;
+      return val ? { value: val, fieldLabel: 'Notice Period' } : null;
+    }
+    if (/(how\s*many\s*years|years\s*(?:of)?\s*exp|experience|years|\bexp\b)/i.test(key)) {
+      const yrs = Math.max(0, profile.yearsExperience || 2);
+      return { value: clampNumericToControl(yrs, control), fieldLabel: 'Years of Experience' };
+    }
+    if (
+      (ac === 'address-level2' || /(city|locality|town|district|state\/territory|current\s*location|\blocation\b)/i.test(key)) &&
+      (req.location || profile.location || geo.city)
+    ) {
+      return { value: req.location || profile.location || geo.city, fieldLabel: 'Location' };
+    }
+    if (
+      control.tag === 'input' &&
+      /\baddress\b/i.test(key) &&
+      !/(email|linkedin|portfolio)/i.test(key)
+    ) {
+      return { value: geo.streetAddress, fieldLabel: 'Address' };
+    }
+    if (/(commut|relocat)/i.test(key)) {
+      return finalizeSelectMatch(profile.willingToRelocate ? 'Yes' : 'No', 'Commute / Relocation');
+    }
+    if (/(work\s*auth|authoriz(?:ed|ation)\s*to\s*work|legal\s*(?:right|status)\s*to\s*work|eligible\s*to\s*work)/i.test(key)) {
+      return finalizeSelectMatch(profile.workAuthorization || 'Yes', 'Work Authorization');
+    }
+    if (/(sponsor|visa)/i.test(key)) {
+      return finalizeSelectMatch(profile.requiresSponsorship ? 'Yes' : 'No', 'Visa Sponsorship');
+    }
+    if (/(work\s*mode|work\s*arrangement|remote\s*\/\s*hybrid|hybrid\s*\/\s*onsite)/i.test(key)) {
+      return finalizeSelectMatch(profile.workModePreference || req.workMode || 'Hybrid', 'Work Mode');
+    }
+    if (/(current\s*(?:company|employer|organization)|employer\s*name|organization)/i.test(key)) {
+      return { value: profile.currentCompany || 'Freelance / Self-Employed', fieldLabel: 'Current Employer' };
+    }
+    if (/(field\s*of\s*study|major|branch|stream|speciali[sz]ation|discipline|course\s*name)/i.test(key)) {
+      return finalizeSelectMatch(profile.fieldOfStudy || 'Computer Science', 'Field of Study');
+    }
+    if (/(degree|qualification|education|highest\s*education)/i.test(key)) {
+      return finalizeSelectMatch(profile.highestDegree || "Bachelor's Degree in Computer Science", 'Education');
+    }
+    if (/(university|college|institute|school)/i.test(key)) {
+      return { value: profile.university || 'University of Rajasthan', fieldLabel: 'University / College' };
+    }
+    if (/(graduation|passing\s*year|passout|year\s*of\s*passing)/i.test(key)) {
+      return { value: profile.graduationYear || '2023', fieldLabel: 'Graduation Year' };
+    }
+    if (/(cgpa|\bgpa\b|percentage|aggregate|marks|grade\s*point)/i.test(key)) {
+      const val =
+        control.type === 'number'
+          ? (profile.cgpaOrPercentage.replace(/[^\d.]/g, '') || '8.2')
+          : (profile.cgpaOrPercentage || '8.2 CGPA');
+      return { value: val, fieldLabel: 'CGPA / Percentage' };
+    }
+    if (/(current\s*role|current\s*title|job\s*title|designation|position|skills|headline|\brole\b)/i.test(key)) {
+      const val =
+        profile.headline ||
+        req.targetRole ||
+        profile.preferredRoles[0] ||
+        profile.skills.slice(0, 5).join(', ') ||
+        'Software Developer';
+      return { value: val, fieldLabel: 'Role / Skills' };
+    }
+    if (/(start\s*date|available\s*(?:from|date)|joining\s*date|\bdoj\b)/i.test(key) || control.type === 'date') {
+      return { value: formatFutureDateIso(14), fieldLabel: 'Availability Date' };
+    }
+    if (/(hear\s*about|source|referral|how\s*did\s*you\s*find)/i.test(key)) {
+      return { value: 'Job Board', fieldLabel: 'Source' };
+    }
+    if (
+      /(achiev|award|honor|accomplish|certif|extracurricular|highlights)/i.test(key) &&
+      profile.achievements.length > 0
+    ) {
+      return { value: profile.achievements.join(' • '), fieldLabel: 'Achievements' };
+    }
+    if (/(cover\s*letter|summary|about\s*you|note|why\s+(?:us|this|you|join)|message|bio|describe\s+yourself|additional\s+info)/i.test(key) || control.tag === 'textarea') {
+      const skillsText = profile.skills.length > 0 ? profile.skills.slice(0, 6).join(', ') : 'React, TypeScript, Node.js';
+      const summaryText =
+        profile.summary ||
+        req.customNotes ||
+        `I am excited to apply for the ${req.targetRole || 'Software Developer'} position. I bring ${Math.max(1, profile.yearsExperience || 2)}+ years of hands-on experience in ${skillsText} and can contribute immediately.`;
+      return { value: summaryText, fieldLabel: 'Summary / Cover Note' };
+    }
+
+    // Universal fallback for ANY remaining select / combobox / number / custom question field
+    const cleanFieldName = (control.groupLabel || control.label || control.placeholder || control.name || 'Field')
+      .replace(/\*/g, '')
+      .replace(/\s+/g, ' ')
+      .trim()
+      .slice(0, 48);
+
+    if (control.tag === 'select' && (control.options?.length ?? 0) > 0) {
+      const picked = matchBestSelectOption(control, undefined, key);
+      if (picked) {
+        return { value: picked.label || picked.value, fieldLabel: cleanFieldName };
+      }
+    }
+    if (control.role === 'combobox' || control.customCombobox) {
+      if (NEGATIVE_ELIGIBILITY_RE.test(key)) {
+        return { value: 'No', fieldLabel: cleanFieldName };
+      }
+      if (/(yes|no|eligible|authorized|willing|available|hybrid|remote|onsite)/i.test(key)) {
+        return { value: 'Yes', fieldLabel: cleanFieldName };
+      }
+    }
+    if (NEGATIVE_ELIGIBILITY_RE.test(key)) {
+      return { value: 'No', fieldLabel: cleanFieldName };
+    }
+    if (/(authoriz|eligib|willing|comfort|shift|agree|confirm|18\s*\+|valid|legal|background|night\s*shift|rotational|travel)/i.test(key)) {
+      return { value: 'Yes', fieldLabel: cleanFieldName };
+    }
+    if (control.type === 'number') {
+      const fallbackNum = /(rating|scale|score|proficiency)/i.test(key)
+        ? 4
+        : /(days|notice)/i.test(key)
+          ? 30
+          : Math.max(1, profile.yearsExperience || 2);
+      return { value: clampNumericToControl(fallbackNum, control), fieldLabel: cleanFieldName };
+    }
+    if (control.type === 'url') {
+      const fallbackUrl = profile.portfolioUrl || profile.linkedinUrl || 'https://github.com/dev';
+      return { value: fallbackUrl, fieldLabel: cleanFieldName };
+    }
+    if (control.type === 'tel') {
+      return profile.phone ? { value: profile.phone, fieldLabel: cleanFieldName } : null;
+    }
+    if (control.type === 'email') {
+      return profile.email ? { value: profile.email, fieldLabel: cleanFieldName } : null;
+    }
+    if (control.tag === 'input' && ['text', ''].includes(control.type)) {
+      if (/(yes\s*\/\s*no|yes\s+or\s+no|\bconfirm\b)/i.test(key)) {
+        return { value: 'Yes', fieldLabel: cleanFieldName };
+      }
+      const contextReply =
+        profile.skills.slice(0, 4).join(', ') ||
+        profile.headline ||
+        req.targetRole ||
+        profile.location ||
+        'Yes';
+      return { value: contextReply, fieldLabel: cleanFieldName };
+    }
+
+    return null;
+  }
+
+  private shouldPreservePrefilledValue(currentRaw: string, fieldLabel: string, targetValue: string): boolean {
+    const cur = currentRaw.replace(/\s+/g, ' ').trim().toLowerCase();
+    const target = targetValue.replace(/\s+/g, ' ').trim().toLowerCase();
+    if (!cur || !target) return false;
+    if (cur === target) return true;
+    if (fieldLabel === 'Location' && (cur.includes(target) || target.includes(cur))) return true;
+    if (fieldLabel === 'Full Name' && (cur.includes(target) || target.includes(cur))) return true;
+    if (fieldLabel === 'Phone Number') {
+      const curDigits = cur.replace(/\D/g, '');
+      const targetDigits = target.replace(/\D/g, '');
+      if (curDigits.length >= 10 && targetDigits.length >= 10) {
+        return curDigits.slice(-10) === targetDigits.slice(-10);
+      }
+    }
+    return false;
+  }
+
+  private async typeVerifiedInputValue(
+    page: Page,
+    locator: Locator | null,
+    control: AgentDomControl,
+    value: string,
+  ): Promise<void> {
+    if (control.tag === 'select') {
+      const targetLoc =
+        locator ??
+        page
+          .locator(
+            control.id
+              ? `[id="${control.id.replace(/["\\]/g, '\\$&')}"]`
+              : control.name
+                ? `select[name="${control.name.replace(/["\\]/g, '\\$&')}"]`
+                : 'select',
+          )
+          .first();
+      const matchedOpt = matchBestSelectOption(control, value, `${control.label} ${control.name}`);
+      const resolvedVal = matchedOpt?.value ?? value;
+      const pickedDirect = await targetLoc
+        .selectOption(resolvedVal, { force: true, timeout: 450 })
+        .then(() => true)
+        .catch(() => false);
+      if (!pickedDirect) {
+        const fuzzyValue = await targetLoc
+          .evaluate((el, target) => {
+            const select = el as HTMLSelectElement;
+            const normTarget = target.toLowerCase();
+            const opt = Array.from(select.options).find(
+              (o) =>
+                o.text.trim().toLowerCase().includes(normTarget) ||
+                o.value.trim().toLowerCase() === normTarget,
+            );
+            return opt ? opt.value : null;
+          }, value)
+          .catch(() => null);
+        if (fuzzyValue !== null) {
+          await targetLoc.selectOption(fuzzyValue, { force: true, timeout: 450 }).catch(() => undefined);
+        }
+      }
+      await page.keyboard.press('Escape').catch(() => undefined);
+      return;
+    }
+
+    if (control.customCombobox) {
+      await page.waitForTimeout(200).catch(() => undefined);
+      const exactOpt = page
+        .locator('[role="listbox"] [role="option"], [role="menu"] [role="menuitem"]')
+        .filter({ hasText: value })
+        .first();
+      if ((await exactOpt.count().catch(() => 0)) > 0 && (await exactOpt.isVisible().catch(() => false))) {
+        await exactOpt.click().catch(() => undefined);
+      } else {
+        const firstOpt = page.locator('[role="listbox"] [role="option"]').first();
+        if ((await firstOpt.count().catch(() => 0)) > 0 && (await firstOpt.isVisible().catch(() => false))) {
+          await firstOpt.click().catch(() => undefined);
+        } else {
+          await page.keyboard.press('Escape').catch(() => undefined);
+        }
+      }
+      return;
+    }
+
+    if (locator) {
+      await locator.fill('').catch(() => undefined);
+    } else {
+      await page.keyboard.press('Control+A').catch(() => undefined);
+      await page.keyboard.press('Backspace').catch(() => undefined);
+    }
+
+    if (control.type === 'date') {
+      if (locator) {
+        await locator.fill(value).catch(async () => {
+          await page.keyboard.insertText(value).catch(() => undefined);
+        });
+      } else {
+        await page.keyboard.insertText(value).catch(() => undefined);
+      }
+      return;
+    }
+
+    if (control.role === 'combobox') {
+      if (locator) {
+        await locator.type(value, { delay: 18 }).catch(async () => {
+          await page.keyboard.insertText(value).catch(() => undefined);
+        });
+      } else {
+        await page.keyboard.insertText(value).catch(() => undefined);
+      }
+      await page.waitForTimeout(220).catch(() => undefined);
+      const option = page
+        .locator('[role="listbox"] [role="option"]')
+        .filter({ hasText: value.split(',')[0] || value })
+        .first();
+      if ((await option.count().catch(() => 0)) > 0 && (await option.isVisible().catch(() => false))) {
+        await option.click().catch(() => undefined);
+      } else {
+        await page.keyboard.press('Escape').catch(() => undefined);
+      }
+      return;
+    }
+
+    await page.keyboard.insertText(value).catch(() => undefined);
+    if (locator) {
+      const actual = await locator.inputValue().catch(() => value);
+      if (actual !== value) {
+        await locator.fill(value).catch(async () => {
+          await locator
+            .evaluate((el, v) => {
+              const input = el as HTMLInputElement | HTMLTextAreaElement;
+              const proto = el instanceof HTMLTextAreaElement ? HTMLTextAreaElement.prototype : HTMLInputElement.prototype;
+              const setter = Object.getOwnPropertyDescriptor(proto, 'value')?.set;
+              if (setter) setter.call(input, v);
+              else input.value = v;
+              input.dispatchEvent(new Event('input', { bubbles: true }));
+              input.dispatchEvent(new Event('change', { bubbles: true }));
+            }, value)
+            .catch(() => undefined);
+        });
+      }
+    }
+  }
+
+  private findNextStepControl(controls: AgentDomControl[]): AgentDomControl | undefined {
+    return controls.find((c) => {
+      if (c.inSearchOrNavChrome) return false;
+      if (!(c.tag === 'button' || c.tag === 'a' || c.type === 'submit' || c.type === 'button')) {
+        return false;
+      }
+      const combined = `${c.text} ${c.label}`.replace(/\s+/g, ' ').trim();
+      if (
+        !combined ||
+        /\b(submit|back|cancel|previous|filter|activate|sign\s*in|log\s*in|save\s*and\s*close|save\s*job|skip|change)\b/i.test(
+          combined,
+        )
+      ) {
+        return false;
+      }
+      return /^(continue|next(?:\s+step)?|save\s*(?:&|and)\s*continue|proceed|confirm(?:\s*(?:&|and)\s*continue)?|review(?:\s+your\s+application)?|apply\s*(?:&|and)\s*continue)$/i.test(
+        combined,
+      );
+    });
+  }
+
+  private async learnFromPendingQuestions(session: ManagedSession): Promise<string[]> {
+    const pending = session.pendingQuestions ?? [];
+    if (pending.length === 0 || !session.page || session.page.isClosed()) {
+      session.pendingQuestions = [];
+      return [];
+    }
+
+    const learned: string[] = [];
+    for (const item of pending) {
+      const scope = item.frameUrl
+        ? session.page.frames().find((f) => f.url() === item.frameUrl) ?? session.page
+        : session.page;
+      let answer = '';
+      if (item.type === 'radio' || item.type === 'checkbox') {
+        if (item.name) {
+          const checked = scope.locator(`input[name="${item.name.replace(/["\\]/g, '\\$&')}"]:checked`).first();
+          if ((await checked.count().catch(() => 0)) > 0) {
+            answer = await checked
+              .evaluate((el) => (el.closest('label')?.textContent || (el as HTMLInputElement).value || '').replace(/\s+/g, ' ').trim())
+              .catch(() => '');
+          }
+        }
+        if (!answer) {
+          const checkedByRef = scope.locator(`[data-ap-ref="${item.ref.replace(/["\\]/g, '\\$&')}"]`).first();
+          const isChecked = await checkedByRef.isChecked().catch(() => false);
+          if (isChecked) {
+            answer = await checkedByRef
+              .evaluate((el) => (el.closest('label')?.textContent || (el as HTMLInputElement).value || '').replace(/\s+/g, ' ').trim())
+              .catch(() => '');
+          }
+        }
+      } else {
+        const loc = scope.locator(`[data-ap-ref="${item.ref.replace(/["\\]/g, '\\$&')}"]`).first();
+        if ((await loc.count().catch(() => 0)) > 0) {
+          if (item.tag === 'select') {
+            answer = await loc
+              .evaluate((el) => {
+                const s = el as HTMLSelectElement;
+                return s.selectedOptions[0]?.text?.trim() || s.value || '';
+              })
+              .catch(() => '');
+          } else {
+            answer = (await loc.inputValue().catch(() => '')).trim();
+          }
+        }
+      }
+
+      const normalizedCurrent = answer.replace(/\s+/g, ' ').trim();
+      const normalizedPrior = (item.filledValue ?? '').replace(/\s+/g, ' ').trim();
+      const wasChangedOrNew =
+        normalizedCurrent.length > 0 &&
+        (item.filledValue === undefined || normalizedCurrent !== normalizedPrior);
+
+      if (wasChangedOrNew && item.questionLabel.length >= 2) {
+        await this.store.upsertTrainedAnswer(session.user.id, {
+          questionPattern: item.questionLabel,
+          answer: normalizedCurrent,
+          category: 'learned',
+          matchMode: 'contains',
+          platformScope: session.platform,
+        });
+        learned.push(`${item.questionLabel} -> ${normalizedCurrent}`);
+      }
+    }
+
+    session.pendingQuestions = [];
+    if (learned.length > 0) {
+      this.pushMessage(session, {
+        role: 'agent',
+        kind: 'action',
+        text: `Learned ${learned.length} answer(s) for future applications: ${learned.join(' • ')}`,
+      });
+    }
+    return learned;
+  }
+
+  private resolveRadioGroupDefault(
+    opts: AgentDomControl[],
+    questionKey: string,
+    profile: CandidateProfile,
+    req: AgentRequirements,
+    trainedRules: AgentTrainedAnswer[],
+    platform?: PlatformName,
+  ): { desiredAnswer: string; displayLabel: string; ruleId?: string } | null {
+    const sample = opts[0]!;
+    const trained = findMatchingTrainedRule(questionKey, trainedRules, platform);
+    if (trained) {
+      return {
+        desiredAnswer: trained.answer,
+        displayLabel: trained.questionPattern,
+        ruleId: trained.id,
+      };
+    }
+
+    const qLower = questionKey.toLowerCase();
+    const displayLabel = (sample.groupLabel || sample.name || 'Option').replace(/\*/g, '').replace(/\s+/g, ' ').trim();
+
+    if (/(resume|cv)/i.test(qLower) && profile.resumeFilename) {
+      return { desiredAnswer: profile.resumeFilename, displayLabel: 'Resume Selection' };
+    }
+    if (/(commut|relocat)/i.test(qLower)) {
+      return { desiredAnswer: profile.willingToRelocate ? 'Yes' : 'No', displayLabel: 'Commute / Relocation' };
+    }
+    if (/(sponsor|visa)/i.test(qLower) && /(require|need)/i.test(qLower)) {
+      return { desiredAnswer: profile.requiresSponsorship ? 'Yes' : 'No', displayLabel: 'Visa Sponsorship' };
+    }
+    if (NEGATIVE_ELIGIBILITY_RE.test(qLower)) {
+      return { desiredAnswer: 'No', displayLabel };
+    }
+    if (/(work\s*mode|work\s*arrangement|remote|hybrid|onsite|on-site)/i.test(qLower) && profile.workModePreference) {
+      return { desiredAnswer: profile.workModePreference, displayLabel: 'Work Mode' };
+    }
+    if (/(authoriz|eligib|willing|comfort|shift|agree|confirm|background|18\s*\+|valid|legal)/i.test(qLower)) {
+      return { desiredAnswer: 'Yes', displayLabel };
+    }
+    if (/(^|\b)(gender|sex)(\b|$)/i.test(qLower) && profile.gender) {
+      return { desiredAnswer: profile.gender, displayLabel: 'Gender' };
+    }
+    if (/(disability|disabled)/i.test(qLower) && profile.disabilityStatus) {
+      return { desiredAnswer: profile.disabilityStatus, displayLabel: 'Disability Status' };
+    }
+    if (/(veteran)/i.test(qLower) && profile.veteranStatus) {
+      return { desiredAnswer: profile.veteranStatus, displayLabel: 'Veteran Status' };
+    }
+    if (/(gender|sex|race|ethnicity|veteran|disability|diverse)/i.test(qLower)) {
+      const declineOpt = opts.find((o) => /prefer\s+not|decline|not\s+wish/i.test(`${o.text} ${o.label}`));
+      if (declineOpt) {
+        return { desiredAnswer: declineOpt.text || declineOpt.label, displayLabel };
+      }
+    }
+
+    // For required radio/yes-no groups with no explicit match, prefer non-negative affirmative option or first clear option
+    if (sample.required || opts.some((o) => /^(yes|no)$/i.test(o.text.trim()))) {
+      const yesOpt = opts.find((o) => /^yes$/i.test(o.text.trim()));
+      if (yesOpt) return { desiredAnswer: yesOpt.text.trim(), displayLabel };
+      const firstOpt = opts.find((o) => o.text.trim().length > 0);
+      if (firstOpt) return { desiredAnswer: firstOpt.text.trim(), displayLabel };
+    }
+
+    return null;
+  }
+
+  private resolveCheckboxAction(
+    control: AgentDomControl,
+    trainedRules: AgentTrainedAnswer[],
+    platform?: PlatformName,
+  ): { desiredChecked: boolean; fieldLabel: string; ruleId?: string } | null {
+    if (control.inSearchOrNavChrome) return null;
+    const key = `${control.groupLabel || ''} ${control.label} ${control.text} ${control.name} ${control.id}`.toLowerCase();
+    if (!key.trim() || /(subscribe|newsletter|marketing|promotional|job\s*alert|weekly\s*digest)/i.test(key)) {
+      return null;
+    }
+
+    const trained = findMatchingTrainedRule(key, trainedRules, platform);
+    if (trained) {
+      const yes = !/^(no|false|uncheck|0)$/i.test(trained.answer.trim());
+      return { desiredChecked: yes, fieldLabel: trained.questionPattern, ruleId: trained.id };
+    }
+
+    const fieldLabel = (control.label || control.text || control.groupLabel || 'Confirmation')
+      .replace(/\*/g, '')
+      .replace(/\s+/g, ' ')
+      .trim()
+      .slice(0, 48);
+
+    if (
+      control.required ||
+      /(agree|consent|terms|privacy|policy|acknowledg|certif|confirm|declare|true\s+and\s+accurate|authoriz|18\s*\+|eligib)/i.test(
+        key,
+      )
+    ) {
+      return { desiredChecked: true, fieldLabel };
+    }
+
+    return null;
+  }
+
+  private async runExternalBatchFieldFiller(
+    session: ManagedSession,
+    controls: AgentDomControl[],
+    profile: CandidateProfile,
+    trainedRules: AgentTrainedAnswer[],
+  ): Promise<Map<string, { value: string; fieldLabel?: string }>> {
+    const map = new Map<string, { value: string; fieldLabel?: string }>();
+    try {
+      const cfg = await this.store.getDecryptedAgentConfig(session.user.id);
+      if (cfg.provider === 'builtin' || !cfg.apiKey) return map;
+
+      const appControls = controls
+        .filter((c) => isApplicationFormControl(c) && !(c.valuePreview || '').trim())
+        .slice(0, 28);
+      if (appControls.length === 0) return map;
+
+      const answers = await answerFormFieldsWithExternalAgent({
+        provider: cfg.provider,
+        model: cfg.model,
+        baseUrl: cfg.baseUrl,
+        apiKey: cfg.apiKey,
+        currentUrl: session.currentUrl,
+        pageTitle: session.pageTitle,
+        jobTitle: session.batchQueue?.activeJobTitle || session.requirements.targetRole,
+        requirements: { ...session.requirements },
+        profile,
+        trainedRules: trainedRules.slice(0, 25).map((r) => ({
+          questionPattern: r.questionPattern,
+          answer: r.answer,
+        })),
+        fields: appControls.map((c) => ({
+          ref: c.ref,
+          tag: c.tag,
+          type: c.type,
+          role: c.role || undefined,
+          label: (c.label || c.placeholder || c.name || c.id || '').slice(0, 120),
+          groupLabel: c.groupLabel,
+          placeholder: c.placeholder || undefined,
+          required: c.required,
+          options: c.options?.map((o) => o.text).filter(Boolean).slice(0, 20),
+        })),
+      });
+
+      for (const ans of answers) {
+        map.set(ans.ref, { value: ans.value, fieldLabel: ans.fieldLabel });
+      }
+    } catch {
+      // Fallback cleanly to deterministic resolver
+    }
+    return map;
+  }
+
+  private findUnfilledRequiredControls(
+    controls: AgentDomControl[],
+    handledRefs: Set<string>,
+    handledRadioGroups: Set<string>,
+  ): AgentDomControl[] {
+    const seenGroups = new Set<string>();
+    const missing: AgentDomControl[] = [];
+    for (const c of controls) {
+      if (!c.required || c.inSearchOrNavChrome || handledRefs.has(c.ref)) continue;
+      if (isApplicationFormControl(c)) {
+        if (!(c.valuePreview || '').trim()) missing.push(c);
+        continue;
+      }
+      if (c.type === 'checkbox' || c.role === 'checkbox') {
+        if (!c.checked) missing.push(c);
+        continue;
+      }
+      if (c.type === 'radio' || c.role === 'radio') {
+        const gk = (c.name || c.groupLabel || c.ref).toLowerCase();
+        if (seenGroups.has(gk) || handledRadioGroups.has(gk)) continue;
+        seenGroups.add(gk);
+        const anyChecked = controls.some(
+          (other) =>
+            (other.type === 'radio' || other.role === 'radio') &&
+            (other.name || other.groupLabel || other.ref).toLowerCase() === gk &&
+            other.checked === true,
+        );
+        if (!anyChecked) missing.push(c);
+      }
+    }
+    return missing;
+  }
+
+  private async runFillFormDetailed(session: ManagedSession): Promise<{
+    filledFields: string[];
+    verifiedPrefilled: string[];
+    missingControls: AgentDomControl[];
+    missingRequired: string[];
+    controls: AgentDomControl[];
+  }> {
+    if (!session.page || session.page.isClosed()) {
+      return { filledFields: [], verifiedPrefilled: [], missingControls: [], missingRequired: [], controls: [] };
+    }
+    if (await this.evaluateGateAfterAction(session)) {
+      return { filledFields: [], verifiedPrefilled: [], missingControls: [], missingRequired: [], controls: [] };
+    }
+
+    session.status = 'working';
+    this.updatePlanStep(session, 'fill', 'in_progress', 'Filling all fields with live cursor');
+    this.emitState(session);
+
+    const [profile, resumePath, trainedRules] = await Promise.all([
+      this.store.getProfile(session.user),
+      this.store.getLocalResumeForPlaywright(session.user),
+      this.store.listTrainedAnswers(session.user.id),
+    ]);
+
+    const controls = await this.inspectControls(session.page);
+    session.lastControlsCount = controls.length;
+    const llmAnswers = await this.runExternalBatchFieldFiller(session, controls, profile, trainedRules);
+    const filledFields: string[] = [];
+    const verifiedPrefilled: string[] = [];
+    const handledRefs = new Set<string>();
+    const handledRadioGroups = new Set<string>();
+
+    // 1. Fill radio / choice groups (trained Q&A, resume selection, commute/eligibility, yes/no)
+    const radioGroups = new Map<string, AgentDomControl[]>();
+    for (const c of controls) {
+      if (c.inSearchOrNavChrome) continue;
+      if (c.type === 'radio' || c.role === 'radio') {
+        const gk = (c.name || c.groupLabel || c.label || c.ref).toLowerCase();
+        const arr = radioGroups.get(gk) ?? [];
+        arr.push(c);
+        radioGroups.set(gk, arr);
+      }
+    }
+    for (const [gk, opts] of radioGroups.entries()) {
+      if (session.abortWork) break;
+      const sample = opts[0]!;
+      const questionKey = `${sample.groupLabel || ''} ${sample.name || ''} ${sample.label || ''}`.trim();
+      const decision = this.resolveRadioGroupDefault(opts, questionKey, profile, session.requirements, trainedRules, session.platform);
+      if (!decision?.desiredAnswer) continue;
+
+      const { desiredAnswer, displayLabel, ruleId } = decision;
+      const alreadyChecked = opts.find((o) => o.checked);
+      if (
+        alreadyChecked &&
+        alreadyChecked.text.toLowerCase().includes(desiredAnswer.toLowerCase())
+      ) {
+        handledRadioGroups.add(gk);
+        verifiedPrefilled.push(displayLabel);
+        continue;
+      }
+
+      const targetOpt =
+        opts.find((o) => `${o.text} ${o.label}`.trim().toLowerCase() === desiredAnswer.toLowerCase()) ??
+        opts.find((o) => `${o.text} ${o.label}`.toLowerCase().includes(desiredAnswer.toLowerCase()));
+      if (targetOpt) {
+        const resolvedOpt = await this.cursorClickControl(
+          session,
+          targetOpt,
+          `Selecting ${displayLabel}: ${desiredAnswer}`,
+        );
+        if (resolvedOpt.locator) {
+          const isAlreadyChecked = await resolvedOpt.locator.isChecked().catch(() => false);
+          if (!isAlreadyChecked) {
+            await resolvedOpt.locator.check({ force: true }).catch(async () => {
+              await resolvedOpt.locator!.click({ force: true }).catch(() => undefined);
+            });
+          }
+        }
+        handledRadioGroups.add(gk);
+        filledFields.push(displayLabel);
+        if (ruleId) {
+          void this.store.recordTrainedAnswerHit(session.user.id, ruleId);
+        }
+        await session.page.waitForTimeout(30);
+        this.scheduleFallbackFrame(session, 90);
+      }
+    }
+
+    // 2. Check required / consent / terms checkboxes safely (never newsletter/marketing opt-ins)
+    for (const control of controls) {
+      if (session.abortWork) break;
+      if (control.inSearchOrNavChrome) continue;
+      if (control.type !== 'checkbox' && control.role !== 'checkbox') continue;
+
+      const cbDecision = this.resolveCheckboxAction(control, trainedRules, session.platform);
+      if (!cbDecision) continue;
+      if (Boolean(control.checked) === cbDecision.desiredChecked) {
+        handledRefs.add(control.ref);
+        if (cbDecision.desiredChecked) verifiedPrefilled.push(cbDecision.fieldLabel);
+        continue;
+      }
+
+      const resolvedCb = await this.cursorClickControl(
+        session,
+        control,
+        `${cbDecision.desiredChecked ? 'Checking' : 'Unchecking'} ${cbDecision.fieldLabel}`,
+      );
+      if (resolvedCb.locator) {
+        if (cbDecision.desiredChecked) {
+          await resolvedCb.locator.check({ force: true }).catch(async () => {
+            await resolvedCb.locator!.click({ force: true }).catch(() => undefined);
+          });
+        } else {
+          await resolvedCb.locator.uncheck({ force: true }).catch(async () => {
+            await resolvedCb.locator!.click({ force: true }).catch(() => undefined);
+          });
+        }
+      }
+      handledRefs.add(control.ref);
+      filledFields.push(cbDecision.fieldLabel);
+      if (cbDecision.ruleId) {
+        void this.store.recordTrainedAnswerHit(session.user.id, cbDecision.ruleId);
+      }
+      await session.page.waitForTimeout(30);
+      this.scheduleFallbackFrame(session, 90);
+    }
+
+    // 3. Upload resume files and fill ALL application text / number / date / select / combobox fields
+    for (const control of controls) {
+      if (session.abortWork) break;
+
+      if (control.tag === 'input' && control.type === 'file' && resumePath) {
+        const resolved = await this.cursorClickControl(
+          session,
+          control,
+          `Uploading ${profile.resumeFilename || 'resume.pdf'}`,
+        );
+        try {
+          const safeId = control.id.replace(/["\\]/g, '\\$&');
+          const locator =
+            resolved.locator ??
+            (control.id
+              ? session.page.locator(`[id="${safeId}"]`).first()
+              : session.page.locator('input[type="file"]').first());
+          await locator.setInputFiles(resumePath);
+          handledRefs.add(control.ref);
+          filledFields.push(`Resume (${profile.resumeFilename})`);
+        } catch {
+          // ignore unattachable hidden file control
+        }
+        continue;
+      }
+
+      if (!isApplicationFormControl(control)) continue;
+
+      const deterministicMatch = this.resolveFieldValue(control, profile, session.requirements, trainedRules, session.platform);
+      const llmAns = llmAnswers.get(control.ref);
+      const isTrainedOrStructuredProfile = Boolean(
+        deterministicMatch?.ruleId ||
+          (deterministicMatch &&
+            [
+              'Email',
+              'Phone Number',
+              'Full Name',
+              'First Name',
+              'Last Name',
+              'Date of Birth',
+              'Age',
+              'Gender',
+              'Nationality',
+              'Languages',
+              'Postal Code',
+              'Street Address',
+              'State',
+              'Country',
+              'Current CTC',
+              'Expected CTC',
+              'Notice Period',
+              'Location',
+              'Current Employer',
+              'Education',
+              'Field of Study',
+              'University / College',
+              'Graduation Year',
+              'CGPA / Percentage',
+              'Work Authorization',
+              'Visa Sponsorship',
+              'Commute / Relocation',
+              'Work Mode',
+              'Disability Status',
+              'Veteran Status',
+              'LinkedIn URL',
+              'GitHub / Code URL',
+              'Portfolio URL',
+              'Achievements',
+            ].includes(deterministicMatch.fieldLabel)),
+      );
+      const match =
+        llmAns && llmAns.value && !isTrainedOrStructuredProfile
+          ? {
+              value: llmAns.value,
+              fieldLabel:
+                llmAns.fieldLabel ||
+                deterministicMatch?.fieldLabel ||
+                control.label ||
+                control.name ||
+                'Field',
+              ruleId: deterministicMatch?.ruleId,
+            }
+          : deterministicMatch ??
+            (llmAns?.value
+              ? {
+                  value: llmAns.value,
+                  fieldLabel: llmAns.fieldLabel || control.label || control.name || 'Field',
+                }
+              : null);
+      if (!match || !match.value) continue;
+
+      const scope =
+        control.frameUrl
+          ? session.page.frames().find((f) => f.url() === control.frameUrl) ?? session.page
+          : session.page;
+      const currentLiveVal =
+        control.tag === 'select' || control.customCombobox
+          ? control.valuePreview
+          : control.ref
+            ? await scope
+                .locator(`[data-ap-ref="${control.ref.replace(/["\\]/g, '\\$&')}"]`)
+                .first()
+                .inputValue()
+                .catch(() => control.valuePreview)
+            : control.valuePreview;
+
+      if (this.shouldPreservePrefilledValue(currentLiveVal, match.fieldLabel, match.value)) {
+        handledRefs.add(control.ref);
+        verifiedPrefilled.push(match.fieldLabel);
+        continue;
+      }
+
+      const resolved = await this.cursorClickControl(session, control, `Filling ${match.fieldLabel}`);
+      if (session.abortWork) break;
+
+      session.cursor = {
+        ...session.cursor,
+        mode: 'typing',
+        label: `Entering ${match.fieldLabel}`,
+        highlightBox: resolved.box,
+      };
+      this.emitCursor(session);
+
+      await this.typeVerifiedInputValue(session.page, resolved.locator, control, match.value);
+      handledRefs.add(control.ref);
+      filledFields.push(match.fieldLabel);
+      if (match.ruleId) {
+        void this.store.recordTrainedAnswerHit(session.user.id, match.ruleId);
+      }
+      await session.page.waitForTimeout(30);
+      this.scheduleFallbackFrame(session, 90);
+    }
+
+    const postControls = await this.inspectControls(session.page);
+    const postMissing = this.findUnfilledRequiredControls(postControls, handledRefs, handledRadioGroups);
+    const missingRequired = postMissing
+      .map((c) => (c.groupLabel || c.label || c.placeholder || c.name || 'Required field').replace(/\*/g, '').trim())
+      .filter(Boolean);
+
+    return {
+      filledFields,
+      verifiedPrefilled,
+      missingControls: postMissing,
+      missingRequired,
+      controls: postControls,
+    };
+  }
+
+  private async runFillForm(session: ManagedSession, options?: { advanceSteps?: boolean }): Promise<string[]> {
+    const advanceSteps = options?.advanceSteps ?? true;
+    const allFilled: string[] = [];
+    const allVerified: string[] = [];
+    const maxSteps = advanceSteps ? 8 : 1;
+    let latestControls: AgentDomControl[] = [];
+    let latestMissing: string[] = [];
+    let lastNextFingerprint = '';
+
+    for (let stepIdx = 0; stepIdx < maxSteps; stepIdx++) {
+      if (!session.page || session.page.isClosed() || session.abortWork) break;
+
+      const stepResult = await this.runFillFormDetailed(session);
+      if (session.pauseReason || session.abortWork) return allFilled;
+
+      allFilled.push(...stepResult.filledFields);
+      allVerified.push(...stepResult.verifiedPrefilled);
+      latestControls = stepResult.controls;
+      latestMissing = stepResult.missingRequired;
+
+      if (stepResult.filledFields.length > 0 || stepResult.verifiedPrefilled.length > 0) {
+        this.updatePlanStep(
+          session,
+          'fill',
+          'done',
+          stepResult.filledFields.length > 0
+            ? `Filled ${allFilled.length} field(s)`
+            : `Verified ${allVerified.length} prefilled field(s)`,
+        );
+      }
+
+      if (latestMissing.length > 0) {
+        session.pendingQuestions = stepResult.missingControls.map((c) => ({
+          ref: c.ref,
+          frameUrl: c.frameUrl,
+          questionLabel: (c.groupLabel || c.label || c.placeholder || c.name || 'Question').replace(/\*/g, '').trim(),
+          tag: c.tag,
+          type: c.type,
+          name: c.name,
+        }));
+        session.cursor = {
+          ...session.cursor,
+          visible: true,
+          mode: 'paused',
+          label: `Needs input: ${latestMissing[0]}`,
+          highlightBox: null,
+        };
+        session.status = 'waiting_review';
+        session.pauseReason = 'review';
+        session.pauseMessage = `Required field(s) need your input: ${latestMissing.join(', ')}`;
+        this.updatePlanStep(session, 'review', 'paused', 'Required question needs user answer');
+        this.pushMessage(session, {
+          role: 'agent',
+          kind: 'gate',
+          text: `Paused cleanly — answer (${latestMissing.join(', ')}) on the left, then click Continue so I learn your answers and click Next.`,
+        });
+        this.emitCursor(session);
+        this.emitState(session);
+        return allFilled;
+      }
+
+      session.pendingQuestions = [];
+      const submitBtn = this.findSubmitControl(latestControls);
+      const nextBtn = advanceSteps && !submitBtn ? this.findNextStepControl(latestControls) : undefined;
+      if (!nextBtn) break;
+
+      const prevUrl = session.page.url();
+      const fingerprint = `${prevUrl}::${latestControls
+        .filter((c) => isApplicationFormControl(c))
+        .map((c) => c.id || c.name || c.label)
+        .join('|')}::${nextBtn.text}`;
+      if (fingerprint === lastNextFingerprint) break;
+      lastNextFingerprint = fingerprint;
+
+      await this.cursorClickControl(session, nextBtn, `Clicking "${nextBtn.text || 'Continue'}"`);
+      const prevControlCount = latestControls.length;
+      await Promise.race([
+        session.page.waitForURL((u) => u.toString() !== prevUrl, { timeout: 3000 }),
+        session.page.waitForFunction(
+          ({ prevLen }) => document.querySelectorAll('input, select, textarea, button').length !== prevLen,
+          { prevLen: prevControlCount },
+          { timeout: 1100 },
+        ),
+        session.page.waitForTimeout(900),
+      ]).catch(() => undefined);
+      await this.waitForSpaFormReady(session.page, 2500);
+      await this.captureFallbackFrame(session);
+      if (await this.evaluateGateAfterAction(session)) {
+        return allFilled;
+      }
+    }
+
+    session.cursor = {
+      ...session.cursor,
+      visible: false,
+      clicking: false,
+      mode: 'idle',
+      label: allFilled.length
+        ? `Filled ${allFilled.length} fields`
+        : allVerified.length
+          ? `Verified ${allVerified.length} prefilled field(s)`
+          : 'No matching fields found',
+      highlightBox: null,
+    };
+    this.emitCursor(session);
+    session.status = 'ready';
+
+    const uniqueFilled = Array.from(new Set(allFilled));
+    const uniqueVerified = Array.from(new Set(allVerified));
+    if (uniqueFilled.length > 0 || uniqueVerified.length > 0) {
+      this.updatePlanStep(
+        session,
+        'fill',
+        'done',
+        uniqueFilled.length > 0
+          ? `Filled ${uniqueFilled.length} field(s)`
+          : `Verified ${uniqueVerified.length} prefilled field(s)`,
+      );
+      const summaryParts: string[] = [];
+      if (uniqueFilled.length > 0) {
+        summaryParts.push(`Filled ${uniqueFilled.length} field(s) directly in the browser: ${uniqueFilled.join(', ')}`);
+      }
+      if (uniqueVerified.length > 0) {
+        summaryParts.push(`verified prefilled: ${uniqueVerified.join(', ')}`);
+      }
+      this.pushMessage(session, {
+        role: 'agent',
+        kind: 'action',
+        text: `${summaryParts.join('; ')}.`,
+      });
+    } else {
+      this.pushMessage(session, {
+        role: 'agent',
+        kind: 'text',
+        text: 'No unfilled profile/application inputs were visible on this screen yet. Open an application form or Easy Apply modal on the left, then ask me to "Fill this form" again!',
+      });
+    }
+
+    await this.evaluateGateAfterAction(session);
+    return uniqueFilled;
+  }
+
+  private findSubmitControl(controls: AgentDomControl[]): AgentDomControl | undefined {
+    return controls.find(
+      (c) =>
+        !c.inSearchOrNavChrome &&
+        (c.tag === 'button' || c.tag === 'a' || c.type === 'submit' || c.type === 'button') &&
+        /\b(submit|send\s+application|finish\s+application|complete\s+application)\b/i.test(
+          `${c.text} ${c.label}`,
+        ),
+    );
+  }
+
+  private findApplyActionControl(controls: AgentDomControl[]): AgentDomControl | undefined {
+    return controls.find((c) => {
+      if (c.inSearchOrNavChrome) return false;
+      if (!(c.tag === 'button' || c.tag === 'a' || c.type === 'submit' || c.type === 'button')) {
+        return false;
+      }
+      const combined = `${c.text} ${c.label}`.trim();
+      if (/\b(submit|filter|saved|applied)\b/i.test(combined)) return false;
+      return /(easy\s*apply|quick\s*apply|apply\s*(?:now|with|on|for|directly|here)|^apply$)/i.test(combined);
+    });
+  }
+
+  private async pauseOnSubmitIfReady(
+    session: ManagedSession,
+    controls?: AgentDomControl[],
+  ): Promise<boolean> {
+    if (!session.page || session.page.isClosed() || !session.requirements.pauseBeforeSubmit) {
+      return false;
+    }
+    const list = controls ?? (await this.inspectControls(session.page));
+    const submitBtn = this.findSubmitControl(list);
+    if (!submitBtn) return false;
+
+    if (!session.pendingQuestions || session.pendingQuestions.length === 0) {
+      session.pendingQuestions = list
+        .filter((c) => isApplicationFormControl(c) && (c.label || c.placeholder || c.name))
+        .slice(0, 20)
+        .map((c) => ({
+          ref: c.ref,
+          frameUrl: c.frameUrl,
+          questionLabel: (c.groupLabel || c.label || c.placeholder || c.name || 'Question')
+            .replace(/\*/g, '')
+            .replace(/\s+/g, ' ')
+            .trim(),
+          tag: c.tag,
+          type: c.type,
+          name: c.name,
+          filledValue: (c.selectedText || c.valuePreview || '').trim(),
+        }));
+    }
+
+    const resolved = await this.resolveLiveControlBox(session.page, submitBtn);
+    const adapter = getPlatformAdapter(session.platform);
+    await this.moveCursorSmoothly(
+      session,
+      Math.round(resolved.box.x + resolved.box.width / 2),
+      Math.round(resolved.box.y + resolved.box.height / 2),
+      `Hovering "${submitBtn.text || 'Submit'}" for your review`,
+      'paused',
+      resolved.box,
+    );
+    session.status = 'waiting_review';
+    session.pauseReason = 'review';
+    session.pauseMessage = 'Form is ready. Review answers on the left and click Submit directly, or click Continue.';
+    this.updatePlanStep(session, 'review', 'paused', 'Awaiting final human review');
+    this.pushMessage(session, {
+      role: 'agent',
+      kind: 'gate',
+      text: `Ready to submit on ${adapter.name}! I positioned the cursor on "${submitBtn.text || 'Submit'}". Review your answers on the left and click Submit yourself when ready.`,
+    });
+    this.emitState(session);
+    return true;
+  }
+
+  async applyQueueJobs(
+    user: AuthUser,
+    platform: PlatformName,
+    options: {
+      jobIds: string[];
+      pauseBeforeSubmit?: boolean;
+      delaySeconds?: number;
+    },
+  ): Promise<AgentSessionSnapshot> {
+    const allJobs = await this.store.listJobs(user, { platform });
+    const jobMap = new Map(allJobs.map((j) => [j.id, j]));
+    const orderedJobs = options.jobIds
+      .map((id) => jobMap.get(id))
+      .filter((j): j is JobOpening => Boolean(j));
+
+    if (orderedJobs.length === 0) {
+      throw new Error('Select at least one job opening on this platform first.');
+    }
+
+    const existing = this.sessions.get(this.sessionKey(user.id, platform));
+    const hasOpenSession = Boolean(existing && existing.page && !existing.page.isClosed());
+    await this.ensureSession(
+      user,
+      platform,
+      hasOpenSession ? undefined : orderedJobs[0].jobUrl,
+      { waitForLoad: true },
+    );
+
+    const session = await this.getActivePage(user, platform);
+    session.queueRunEpoch += 1;
+    const epoch = session.queueRunEpoch;
+
+    if (typeof options.pauseBeforeSubmit === 'boolean') {
+      session.requirements.pauseBeforeSubmit = options.pauseBeforeSubmit;
+    }
+
+    await this.cleanupParallelWorkers(session, false);
+    session.parallelWorkers = new Map<string, ParallelWorkerRecord>();
+    session.abortWork = false;
+    session.pauseReason = null;
+    session.pauseMessage = null;
+    session.queueNavigatedJobId = hasOpenSession ? null : orderedJobs[0].id;
+    session.status = 'working';
+    session.batchQueue = {
+      activeJobId: orderedJobs[0].id,
+      activeJobTitle: orderedJobs[0].title,
+      total: orderedJobs.length,
+      completed: 0,
+      pendingJobIds: orderedJobs.map((j) => j.id),
+      pauseBeforeSubmit: session.requirements.pauseBeforeSubmit,
+      delaySeconds: Math.min(Math.max(options.delaySeconds ?? 5, 1), 120),
+      parallelWorkers: orderedJobs.map((j, i) => ({
+        jobId: j.id,
+        jobTitle: j.title,
+        company: j.company,
+        status: i < MAX_PARALLEL_JOBS ? 'applying' : 'queued',
+        detail: i < MAX_PARALLEL_JOBS ? 'Launching in parallel…' : 'Queued for next wave',
+        currentUrl: j.jobUrl,
+      })),
+    };
+
+    const adapter = getPlatformAdapter(platform);
+    this.resetPlanForJobRun(session);
+    this.clearCursor(session, `Starting ${orderedJobs[0].title}`);
+    this.updatePlanStep(session, 'search', 'done', `${orderedJobs.length} queued job(s) ready`);
+    const parallelCount = Math.min(orderedJobs.length, MAX_PARALLEL_JOBS);
+    this.pushMessage(session, {
+      role: 'agent',
+      kind: 'action',
+      text:
+        parallelCount > 1
+          ? `Started ${parallelCount} parallel ${adapter.name} application tabs (${orderedJobs.length} total selected) — opening and filling all ${parallelCount} simultaneously.`
+          : `Started live ${adapter.name} Agent Queue for "${orderedJobs[0].title}".`,
+    });
+    this.emitState(session);
+
+    void this.runBatchQueueLoop(session, epoch);
+    return this.toSnapshot(session, true);
+  }
+
+  private async dismissCookieBannerIfPresent(page: Page): Promise<void> {
+    await page
+      .evaluate(() => {
+        const direct = document.querySelector('#onetrust-accept-btn-handler') as HTMLElement | null;
+        if (direct && direct.getBoundingClientRect().width > 10) {
+          direct.click();
+          return;
+        }
+        const candidates = Array.from(
+          document.querySelectorAll('#onetrust-banner-sdk button, [id*="cookie" i] button, [class*="cookie" i] button'),
+        ) as HTMLElement[];
+        for (const btn of candidates) {
+          const rect = btn.getBoundingClientRect();
+          if (rect.width < 12 || rect.height < 12) continue;
+          if (/\b(accept\s*all|accept\s*cookies|^accept$|allow\s*all)\b/i.test(btn.innerText || '')) {
+            btn.click();
+            return;
+          }
+        }
+      })
+      .catch(() => undefined);
+  }
+
+  private async findPortalApplyBox(
+    session: ManagedSession,
+    controls: AgentDomControl[],
+  ): Promise<{ label: string; ref?: string; frameUrl?: string; box: AgentCursorBox } | null> {
+    if (!session.page || session.page.isClosed()) return null;
+
+    const frames = [
+      session.page.mainFrame(),
+      ...session.page.frames().filter((f) => {
+        if (f === session.page!.mainFrame()) return false;
+        const furl = f.url().toLowerCase();
+        if (!furl || furl === 'about:blank') return false;
+        return !/(recaptcha|hcaptcha|turnstile|challenges\.cloudflare)/i.test(furl);
+      }),
+    ];
+
+    for (let fi = 0; fi < frames.length; fi++) {
+      const frame = frames[fi]!;
+      const isChild = frame !== session.page.mainFrame();
+      const hit = await frame
+        .evaluate(
+          ({ refName }) => {
+            const elements = Array.from(
+              document.querySelectorAll('button, a, [role="button"], input[type="button"], input[type="submit"]'),
+            ) as HTMLElement[];
+            let best: { el: HTMLElement; score: number; label: string } | null = null;
+            for (const el of elements) {
+              if (el.closest('header, nav, footer')) continue;
+              const style = window.getComputedStyle(el);
+              if (style.display === 'none' || style.visibility === 'hidden' || style.opacity === '0') continue;
+              const rect = el.getBoundingClientRect();
+              if (rect.width < 16 || rect.height < 16) continue;
+
+              const text = (el.innerText || el.getAttribute('aria-label') || (el as HTMLInputElement).value || '')
+                .replace(/\s+/g, ' ')
+                .trim()
+                .slice(0, 60);
+              const lower = text.toLowerCase();
+              const id = (el.getAttribute('id') || '').toLowerCase();
+              const testId = (el.getAttribute('data-testid') || '').toLowerCase();
+
+              if (
+                /\b(submit|filter|saved|applied|post\s*job|employers|sign\s*in|log\s*in|create\s*account)\b/i.test(
+                  lower,
+                )
+              ) {
+                continue;
+              }
+              if (id.includes('filter') || id.includes('save')) continue;
+
+              let score = 0;
+              if (
+                testId === 'viewjob-indeed-apply' ||
+                testId === 'indeedapplybutton' ||
+                id === 'indeedapplybutton'
+              ) {
+                score = 120;
+              } else if (testId.includes('applybutton') || testId.includes('indeed-apply') || el.closest('#applyButtonLinkContainer')) {
+                score = 105;
+              } else if (/\bapply\s+with\s+indeed\b|\bapply\s+on\s+company\s+site\b|\beasy\s*apply\b|\bquick\s*apply\b/i.test(lower)) {
+                score = 95;
+              } else if (/\bapply\s*now\b|\bcontinue\s+applying\b|\bapply\s+for\s+this\s+job\b|^apply$/i.test(lower)) {
+                score = 85;
+              } else if ((id.includes('apply') || testId.includes('apply')) && /\bapply\b/i.test(lower)) {
+                score = 70;
+              }
+
+              if (score > 0 && (!best || score > best.score)) {
+                best = { el, score, label: text || 'Apply' };
+              }
+            }
+            if (!best) return null;
+            best.el.setAttribute('data-ap-ref', refName);
+            const r = best.el.getBoundingClientRect();
+            return {
+              label: best.label,
+              ref: refName,
+              box: { x: Math.round(r.left), y: Math.round(r.top), width: Math.round(r.width), height: Math.round(r.height) },
+            };
+          },
+          { refName: `ap_apply_${fi}` },
+        )
+        .catch(() => null);
+
+      if (hit) {
+        const loc = frame.locator(`[data-ap-ref="${hit.ref}"]`).first();
+        await loc.scrollIntoViewIfNeeded().catch(() => undefined);
+        const freshBox = await loc.boundingBox().catch(() => null);
+        return {
+          label: hit.label,
+          ref: hit.ref,
+          ...(isChild ? { frameUrl: frame.url() } : {}),
+          box: freshBox ? this.clampViewportBox(freshBox) : this.clampViewportBox(hit.box),
+        };
+      }
+    }
+
+    const fallbackBtn = this.findApplyActionControl(controls);
+    if (fallbackBtn) {
+      return {
+        label: fallbackBtn.text || fallbackBtn.label || 'Apply',
+        ref: fallbackBtn.ref,
+        frameUrl: fallbackBtn.frameUrl,
+        box: fallbackBtn.box,
+      };
+    }
+    return null;
+  }
+
+  private async analyzeExternalCareerPage(
+    page: Page,
+    targetJobTitle: string,
+    targetRole: string,
+  ): Promise<{
+    matchedCta: { ref: string; label: string; matchedHeading: string; box: AgentCursorBox } | null;
+    visibleOpenings: string[];
+    headings: string[];
+    bodyTextSample: string;
+    hasMoreBelow: boolean;
+  }> {
+    const empty = {
+      matchedCta: null,
+      visibleOpenings: [],
+      headings: [],
+      bodyTextSample: '',
+      hasMoreBelow: false,
+    };
+    if (page.isClosed()) return empty;
+
+    const rawTokens = `${targetJobTitle} ${targetRole}`
+      .toLowerCase()
+      .split(/[^a-z0-9+#]+/)
+      .filter((t) => t.length >= 2 && !/^(the|and|for|with|job|role|opening|at|in|full|time)$/i.test(t));
+    const titleLower = targetJobTitle.trim().toLowerCase();
+
+    const analysis = await page
+      .evaluate(
+        ({ tokens, exactTitle }) => {
+          const headings = Array.from(document.querySelectorAll('h1, h2, h3'))
+            .map((h) => (h.textContent || '').replace(/\s+/g, ' ').trim())
+            .filter((t) => t.length >= 3 && t.length <= 120)
+            .slice(0, 8);
+          const bodyTextSample = (document.body?.innerText || '').replace(/\s+/g, ' ').trim().slice(0, 1600);
+          const hasMoreBelow = window.scrollY + window.innerHeight + 80 < document.documentElement.scrollHeight;
+
+          const visibleOpenings: string[] = [];
+          const seenTitles = new Set<string>();
+          let bestMatch: {
+            el: HTMLElement;
+            score: number;
+            label: string;
+            matchedHeading: string;
+          } | null = null;
+
+          const cardRoots = Array.from(
+            document.querySelectorAll('article, section, tr, li, .card, [class*="job" i], [class*="career" i], [class*="opening" i], [class*="position" i], [class*="vacancy" i], div'),
+          ) as HTMLElement[];
+
+          for (const card of cardRoots) {
+            if (card.closest('header, nav, footer')) continue;
+            const rect = card.getBoundingClientRect();
+            if (rect.width < 120 || rect.height < 40 || rect.top > 3600) continue;
+            const text = (card.innerText || '').replace(/\s+/g, ' ').trim();
+            if (text.length < 10 || text.length > 650) continue;
+
+            const actionEls = Array.from(card.querySelectorAll('a, button, [role="button"]')) as HTMLElement[];
+            if (actionEls.length === 0 || actionEls.length > 6) continue;
+
+            const lower = text.toLowerCase();
+            const headingEl = card.querySelector('h1, h2, h3, h4, h5, strong, a');
+            const headingText = (headingEl?.textContent || text.slice(0, 70)).replace(/\s+/g, ' ').trim();
+
+            const hasJobAction = actionEls.some((a) =>
+              /\b(apply|view\s*more|view\s*details|details|read\s*more|see\s*more|openings?)\b/i.test(
+                (a.innerText || a.getAttribute('aria-label') || '').trim(),
+              ),
+            );
+            if (hasJobAction && headingText.length >= 3 && headingText.length <= 90 && !seenTitles.has(headingText.toLowerCase())) {
+              seenTitles.add(headingText.toLowerCase());
+              if (visibleOpenings.length < 6) visibleOpenings.push(headingText);
+            }
+
+            let score = 0;
+            if (exactTitle && lower.includes(exactTitle)) score += 6;
+            for (const tok of tokens) {
+              if (lower.includes(tok)) score += tok.length >= 5 ? 2 : 1;
+            }
+            if (score <= 0) continue;
+
+            // Prefer action CTA inside this matching job card; otherwise clickable card link matching tokens
+            let chosenAction: HTMLElement | null = null;
+            for (const a of actionEls) {
+              const aText = (a.innerText || a.getAttribute('aria-label') || '').replace(/\s+/g, ' ').trim();
+              const aRect = a.getBoundingClientRect();
+              if (aRect.width < 14 || aRect.height < 14) continue;
+              if (/\b(apply|view\s*more|view\s*details|details|read\s*more|see\s*more|open)\b/i.test(aText)) {
+                chosenAction = a;
+                break;
+              }
+              if (!chosenAction && aText.toLowerCase().includes(tokens[0] || '')) {
+                chosenAction = a;
+              }
+            }
+            if (chosenAction && (!bestMatch || score > bestMatch.score)) {
+              const ctaText = (chosenAction.innerText || chosenAction.getAttribute('aria-label') || headingText)
+                .replace(/\s+/g, ' ')
+                .trim()
+                .slice(0, 60);
+              bestMatch = { el: chosenAction, score, label: ctaText, matchedHeading: headingText.slice(0, 80) };
+            }
+          }
+
+          let matchedCta: { ref: string; label: string; matchedHeading: string; box: { x: number; y: number; width: number; height: number } } | null = null;
+          if (bestMatch) {
+            bestMatch.el.setAttribute('data-ap-ref', 'ap_career_0');
+            const r = bestMatch.el.getBoundingClientRect();
+            matchedCta = {
+              ref: 'ap_career_0',
+              label: bestMatch.label,
+              matchedHeading: bestMatch.matchedHeading,
+              box: { x: Math.round(r.left), y: Math.round(r.top), width: Math.round(r.width), height: Math.round(r.height) },
+            };
+          }
+
+          return { matchedCta, visibleOpenings, headings, bodyTextSample, hasMoreBelow };
+        },
+        { tokens: rawTokens, exactTitle: titleLower },
+      )
+      .catch(() => empty);
+
+    if (analysis.matchedCta) {
+      const loc = page.locator('[data-ap-ref="ap_career_0"]').first();
+      await loc.scrollIntoViewIfNeeded().catch(() => undefined);
+      const freshBox = await loc.boundingBox().catch(() => null);
+      if (freshBox) {
+        analysis.matchedCta.box = this.clampViewportBox(freshBox);
+      }
+    }
+    return analysis;
+  }
+
+  private async clickPortalApplyTarget(
+    session: ManagedSession,
+    applyTarget: { label: string; ref?: string; frameUrl?: string; box: AgentCursorBox },
+  ): Promise<boolean> {
+    if (!session.page || session.page.isClosed()) return false;
+    const prevUrl = session.page.url();
+    const popupPromise = session.page.waitForEvent('popup', { timeout: 2500 }).catch(() => null);
+
+    if (applyTarget.ref) {
+      const fakeControl: AgentDomControl = {
+        index: 0,
+        ref: applyTarget.ref,
+        tag: 'button',
+        type: 'button',
+        role: 'button',
+        label: applyTarget.label,
+        name: '',
+        id: '',
+        placeholder: '',
+        autocomplete: '',
+        dataTestId: '',
+        required: false,
+        frameUrl: applyTarget.frameUrl,
+        valuePreview: '',
+        text: applyTarget.label,
+        box: applyTarget.box,
+      };
+      await this.cursorClickControl(session, fakeControl, `Clicking "${applyTarget.label}"`);
+    } else {
+      await this.cursorClickBox(session, applyTarget.box, `Clicking "${applyTarget.label}"`);
+    }
+
+    const popupPage = await popupPromise;
+    if (popupPage) {
+      if (session.isBackgroundWorker && session.parentSession) {
+        session.parentSession.workerOwnedPages?.add(popupPage);
+        const oldBgPage = session.page;
+        session.page = popupPage;
+        session.currentUrl = popupPage.url() || prevUrl;
+        if (oldBgPage && !oldBgPage.isClosed()) {
+          await oldBgPage.close().catch(() => undefined);
+        }
+      } else {
+        if (session.page !== popupPage) {
+          await this.attachPageListeners(session, popupPage).catch(() => undefined);
+        }
+        await popupPage.bringToFront().catch(() => undefined);
+      }
+      await popupPage.waitForLoadState('domcontentloaded', { timeout: 10_000 }).catch(() => undefined);
+      await this.waitForSpaFormReady(popupPage, 4000);
+    } else if (session.page && !session.page.isClosed()) {
+      await Promise.race([
+        session.page.waitForURL((u) => u.toString() !== prevUrl, { timeout: 3500 }),
+        session.page.waitForLoadState('domcontentloaded', { timeout: 3500 }),
+        session.page.waitForTimeout(450),
+      ]).catch(() => undefined);
+      await this.waitForSpaFormReady(session.page, 2500);
+    }
+    this.clearCursor(session, 'Analyzing next screen…');
+    await this.captureFallbackFrame(session);
+    if (session.abortWork) return false;
+    return !(await this.evaluateGateAfterAction(session));
+  }
+
+  private async applyOpenJobPage(
+    session: ManagedSession,
+    options: { pauseBeforeSubmit: boolean; jobTitle?: string; company?: string; fromBatchQueue: boolean },
+  ): Promise<'gated' | 'review' | 'applied' | 'aborted' | 'done'> {
+    if (!session.page || session.page.isClosed()) return 'aborted';
+    this.clearCursor(session, 'Scanning page…');
+    if (await this.evaluateGateAfterAction(session)) return 'gated';
+
+    const agentCfg = await this.store.getDecryptedAgentConfig(session.user.id);
+    const clickedSignatures = new Set<string>();
+    const allFilledFields: string[] = [];
+    let clickedApply = false;
+    let scrollAttempts = 0;
+    let latestVisibleOpenings: string[] = [];
+
+    for (let hop = 0; hop < 6; hop++) {
+      if (!session.page || session.page.isClosed() || session.abortWork) return 'aborted';
+      if (await this.evaluateGateAfterAction(session)) return 'gated';
+
+      await this.dismissCookieBannerIfPresent(session.page);
+      const currentUrl = session.page.url() || session.currentUrl;
+      if (isAuthOrAccountSettingsUrl(currentUrl)) break;
+
+      const controls = await this.inspectControls(session.page);
+      const existingSubmit = this.findSubmitControl(controls);
+      const formOpen =
+        hasRealApplicationForm(controls) || Boolean(this.findNextStepControl(controls));
+
+      // Let BYOK external AI agent assist cleanly on career portal pages (not needed inside form fill loop where runFillFormDetailed invokes it directly per step)
+      if (agentCfg.provider !== 'builtin' && agentCfg.apiKey && !formOpen && hop > 0) {
+        await this.tryExecuteWithExternalAgent(
+          session,
+          agentCfg,
+          `Locate matching role/apply button for "${options.jobTitle || session.requirements.targetRole || 'this job'}"${options.company ? ` at ${options.company}` : ''}. Do NOT click unrelated roles.`,
+        );
+        if (session.abortWork) return 'aborted';
+        if (session.pauseReason === 'captcha' || session.pauseReason === 'login') return 'gated';
+        if (session.pauseReason === 'review') return 'review';
+      }
+
+      if (formOpen && !(await this.findPortalApplyBox(session, controls) && !existingSubmit && hop === 0)) {
+        const filled = await this.runFillForm(session);
+        allFilledFields.push(...filled);
+        if (session.abortWork) return 'aborted';
+        if (session.pauseReason === 'captcha' || session.pauseReason === 'login') return 'gated';
+        if (session.pauseReason === 'review') return 'review';
+
+        if (options.pauseBeforeSubmit && (await this.pauseOnSubmitIfReady(session))) {
+          return 'review';
+        }
+        break;
+      }
+
+      const applyTarget = await this.findPortalApplyBox(session, controls);
+      const sig = applyTarget ? `${currentUrl}::${applyTarget.label}` : '';
+      if (applyTarget && !clickedSignatures.has(sig)) {
+        clickedSignatures.add(sig);
+        const ok = await this.clickPortalApplyTarget(session, applyTarget);
+        if (session.abortWork) return 'aborted';
+        if (!ok) return 'gated';
+        clickedApply = true;
+        continue;
+      }
+
+      // On external company career portals (e.g. careers.php), search for matching role card / View More / Apply CTA
+      const overview = await this.analyzeExternalCareerPage(
+        session.page,
+        options.jobTitle || session.requirements.targetRole,
+        session.requirements.targetRole,
+      );
+      if (overview.visibleOpenings.length > 0) {
+        latestVisibleOpenings = overview.visibleOpenings;
+      }
+
+      if (overview.matchedCta) {
+        const careerSig = `${currentUrl}::career::${overview.matchedCta.matchedHeading}::${overview.matchedCta.label}`;
+        if (!clickedSignatures.has(careerSig)) {
+          clickedSignatures.add(careerSig);
+          this.pushMessage(session, {
+            role: 'agent',
+            kind: 'action',
+            text: `Found matching opening "${overview.matchedCta.matchedHeading}" — clicking "${overview.matchedCta.label}"…`,
+          });
+          const prevUrl = session.page.url();
+          await this.cursorClickControl(
+            session,
+            {
+              index: 0,
+              ref: overview.matchedCta.ref,
+              tag: 'a',
+              type: 'button',
+              role: 'button',
+              label: overview.matchedCta.label,
+              name: '',
+              id: '',
+              placeholder: '',
+              autocomplete: '',
+              dataTestId: '',
+              required: false,
+              valuePreview: '',
+              text: overview.matchedCta.label,
+              box: overview.matchedCta.box,
+            },
+            `Opening "${overview.matchedCta.matchedHeading}"`,
+          );
+          await Promise.race([
+            session.page.waitForURL((u) => u.toString() !== prevUrl, { timeout: 3500 }),
+            this.waitForSpaFormReady(session.page, 2500),
+          ]).catch(() => undefined);
+          this.clearCursor(session, 'Inspecting opened role…');
+          await this.captureFallbackFrame(session);
+          clickedApply = true;
+          continue;
+        }
+      }
+
+      if (overview.hasMoreBelow && scrollAttempts < 2) {
+        scrollAttempts += 1;
+        await session.page.mouse.wheel(0, 620).catch(() => undefined);
+        await session.page.waitForTimeout(260);
+        await this.captureFallbackFrame(session);
+        continue;
+      }
+
+      break;
+    }
+
+    if (!session.page || session.page.isClosed()) return 'aborted';
+    this.clearCursor(session, 'Waiting for your review');
+
+    if (options.pauseBeforeSubmit) {
+      if (await this.pauseOnSubmitIfReady(session)) {
+        return 'review';
+      }
+
+      const bodyConfirmed = await session.page
+        .evaluate(() =>
+          /\b(application\s+submitted|thank\s+you\s+for\s+applying|already\s+applied|successfully\s+applied)\b/i.test(
+            document.body?.innerText || '',
+          ),
+        )
+        .catch(() => false);
+      if (bodyConfirmed) {
+        return 'applied';
+      }
+
+      if (options.fromBatchQueue) {
+        let host = '';
+        try {
+          host = new URL(session.page.url() || session.currentUrl).hostname.replace(/^www\./, '');
+        } catch {
+          host = '';
+        }
+        const openingNote =
+          latestVisibleOpenings.length > 0
+            ? ` (visible roles on ${host || 'page'}: ${latestVisibleOpenings.slice(0, 4).join(', ')})`
+            : '';
+        session.status = 'waiting_review';
+        session.pauseReason = 'review';
+        session.pauseMessage = `Review "${options.jobTitle || 'this opening'}" on the left${openingNote}, finish any external form or submit, then click Continue.`;
+        this.updatePlanStep(session, 'review', 'paused', 'Awaiting human confirmation');
+        this.pushMessage(session, {
+          role: 'agent',
+          kind: 'gate',
+          text:
+            allFilledFields.length > 0
+              ? `Filled ${allFilledFields.length} field(s) for "${options.jobTitle || 'this job'}". Review on the left, submit if needed, then click Continue for the next job.`
+              : latestVisibleOpenings.length > 0
+                ? `Redirected to ${host || 'company careers'} — saw ${latestVisibleOpenings.slice(0, 4).join(', ')} without a matching "${options.jobTitle || 'target'}" form. Open or confirm the role on the left, then click Continue.`
+                : `Opened "${options.jobTitle || 'this job'}" on the left. Complete/confirm the portal apply step there, then click Continue.`,
+        });
+        this.emitState(session);
+        return 'review';
+      }
+      return 'done';
+    }
+
+    const postControls = await this.inspectControls(session.page);
+    const submitBtn = this.findSubmitControl(postControls);
+    if (submitBtn) {
+      await this.cursorClickControl(session, submitBtn, `Submitting "${options.jobTitle || 'application'}"`);
+      await session.page.waitForLoadState('domcontentloaded', { timeout: 10_000 }).catch(() => undefined);
+      await session.page.waitForTimeout(800);
+      await this.captureFallbackFrame(session);
+      if (await this.evaluateGateAfterAction(session)) return 'gated';
+    }
+    this.clearCursor(session, 'Complete');
+    return clickedApply || submitBtn || allFilledFields.length > 0 ? 'applied' : 'done';
+  }
+
+  private createWorkerSession(
+    root: ManagedSession,
+    job: JobOpening,
+    page: Page,
+  ): ManagedSession {
+    const adapter = getPlatformAdapter(root.platform);
+    return {
+      key: `${root.key}::w::${job.id}`,
+      user: root.user,
+      platform: root.platform,
+      activeProvider: root.activeProvider,
+      activeModel: root.activeModel,
+      context: root.context,
+      page,
+      cdp: null,
+      emitter: new EventEmitter(),
+      subscriberCount: 0,
+      status: 'working',
+      currentUrl: job.jobUrl,
+      pageTitle: job.title,
+      historyBackStack: [],
+      historyForwardStack: [],
+      sessionSaved: root.sessionSaved,
+      sawAuthPage: false,
+      pauseReason: null,
+      pauseMessage: null,
+      cursor: {
+        visible: false,
+        x: VIEWPORT_WIDTH / 2,
+        y: VIEWPORT_HEIGHT / 2,
+        clicking: false,
+        mode: 'idle',
+        label: `Opening ${job.title}`,
+        highlightBox: null,
+      },
+      requirements: { ...root.requirements },
+      plan: buildInitialPlan(adapter.name).map((s) =>
+        s.id === 'login' || s.id === 'search' ? { ...s, status: 'done' } : s,
+      ),
+      messages: [],
+      lastControlsCount: 0,
+      extractedCount: 0,
+      batchQueue: { ...root.batchQueue! },
+      queueRunEpoch: root.queueRunEpoch,
+      queueNavigatedJobId: job.id,
+      latestFrame: null,
+      lastFrameAt: 0,
+      fallbackTimer: null,
+      fallbackInFlight: false,
+      inputQueue: Promise.resolve(),
+      abortWork: false,
+      idleTimer: null,
+      pendingQuestions: [],
+      isBackgroundWorker: true,
+      parentSession: root,
+      workerJobId: job.id,
+    };
+  }
+
+  private publishParallelWorkerList(session: ManagedSession): void {
+    if (!session.batchQueue || !session.parallelWorkers || session.parallelWorkers.size === 0) return;
+    session.batchQueue.parallelWorkers = Array.from(session.parallelWorkers.values()).map((r) => ({
+      jobId: r.job.id,
+      jobTitle: r.job.title,
+      company: r.job.company,
+      status: r.status,
+      detail: r.detail,
+      currentUrl: r.workerSession.page?.url() || r.workerSession.currentUrl,
+    }));
+  }
+
+  private snapshotActiveJobIntoWorker(session: ManagedSession): void {
+    const activeId = session.batchQueue?.activeJobId;
+    if (!activeId || !session.parallelWorkers) return;
+    const rec = session.parallelWorkers.get(activeId);
+    if (!rec) return;
+    rec.workerSession.page = session.page;
+    rec.workerSession.currentUrl = session.page?.url() || session.currentUrl;
+    rec.workerSession.pageTitle = session.pageTitle;
+    rec.workerSession.status = session.status;
+    rec.workerSession.pauseReason = session.pauseReason;
+    rec.workerSession.pauseMessage = session.pauseMessage;
+    rec.workerSession.cursor = { ...session.cursor };
+    rec.workerSession.plan = session.plan.map((p) => ({ ...p }));
+    rec.workerSession.pendingQuestions = session.pendingQuestions ? [...session.pendingQuestions] : [];
+  }
+
+  private async attachWorkerPageOnly(session: ManagedSession, targetPage: Page | null): Promise<void> {
+    if (!targetPage || targetPage.isClosed() || session.page === targetPage) return;
+    await this.attachPageListeners(session, targetPage).catch(() => undefined);
+    await this.captureFallbackFrame(session);
+  }
+
+  private async switchViewportToWorker(
+    session: ManagedSession,
+    rec: ParallelWorkerRecord,
+  ): Promise<void> {
+    const targetPage = rec.workerSession.page;
+    await this.attachWorkerPageOnly(session, targetPage);
+
+    session.batchQueue!.activeJobId = rec.job.id;
+    session.batchQueue!.activeJobTitle = rec.job.title;
+    session.currentUrl = rec.workerSession.page?.url() || rec.workerSession.currentUrl;
+    session.pageTitle = rec.workerSession.pageTitle || rec.job.title;
+    session.cursor = { ...rec.workerSession.cursor };
+    session.plan = rec.workerSession.plan.map((p) => ({ ...p }));
+    session.pauseReason = rec.workerSession.pauseReason;
+    session.pauseMessage = rec.workerSession.pauseMessage;
+    session.pendingQuestions = rec.workerSession.pendingQuestions
+      ? [...rec.workerSession.pendingQuestions]
+      : [];
+    session.status =
+      rec.workerSession.pauseReason === 'captcha'
+        ? 'waiting_captcha'
+        : rec.workerSession.pauseReason === 'login'
+          ? 'waiting_login'
+          : rec.workerSession.pauseReason === 'review'
+            ? 'waiting_review'
+            : 'ready';
+
+    if (!rec.messagesMerged && rec.workerSession.messages.length > 0) {
+      rec.messagesMerged = true;
+      for (const m of rec.workerSession.messages.slice(-8)) {
+        session.messages.push(m);
+      }
+      if (session.messages.length > 100) {
+        session.messages = session.messages.slice(-80);
+      }
+    }
+
+    this.publishParallelWorkerList(session);
+    this.emitCursor(session);
+    this.emitState(session);
+  }
+
+  private async cleanupParallelWorkers(session: ManagedSession, keepActivePage: boolean): Promise<void> {
+    const pagesToClose = Array.from(session.workerOwnedPages ?? []);
+    session.workerOwnedPages?.clear();
+    if (session.parallelWorkers) {
+      session.parallelWorkers.clear();
+    }
+    for (const p of pagesToClose) {
+      if (keepActivePage && session.page === p) continue;
+      if (!p.isClosed() && session.page !== p) {
+        await p.close().catch(() => undefined);
+      }
+    }
+  }
+
+  private async executeBackgroundWorker(
+    rootSession: ManagedSession,
+    rec: ParallelWorkerRecord,
+    epoch: number,
+  ): Promise<void> {
+    const ws = rec.workerSession;
+    const job = rec.job;
+    const isStale = () =>
+      rootSession.abortWork ||
+      ws.abortWork ||
+      rootSession.queueRunEpoch !== epoch ||
+      !ws.page ||
+      ws.page.isClosed() ||
+      !rootSession.batchQueue;
+
+    try {
+      rec.status = 'applying';
+      rec.detail = 'Opening & filling in parallel…';
+      await this.store.updateJob(rootSession.user, job.id, {
+        status: 'applying',
+        notes: 'Running in parallel inside Live Browser + Agent Studio…',
+      });
+      this.syncWorkerStatusIntoRoot(ws);
+
+      if (isStale()) return;
+      await ws.page!.goto(job.jobUrl, { waitUntil: 'domcontentloaded', timeout: 30_000 });
+      await ws.page!.waitForTimeout(350);
+      if (isStale()) return;
+
+      const outcome = await this.applyOpenJobPage(ws, {
+        pauseBeforeSubmit: Boolean(rootSession.batchQueue?.pauseBeforeSubmit),
+        jobTitle: job.title,
+        company: job.company,
+        fromBatchQueue: true,
+      });
+      if (isStale()) return;
+
+      rec.outcome = outcome;
+      rec.settled = true;
+
+      if (outcome === 'gated') {
+        rec.status = ws.pauseReason === 'captcha' ? 'waiting_captcha' : 'waiting_login';
+        rec.detail = ws.pauseReason === 'captcha' ? 'CAPTCHA needed' : 'Login needed';
+        await this.store.updateJob(rootSession.user, job.id, {
+          status: rec.status,
+          notes: ws.pauseMessage ?? 'Waiting for human verification in Live Agent Studio.',
+        });
+        this.syncWorkerStatusIntoRoot(ws);
+        return;
+      }
+
+      if (outcome === 'review') {
+        rec.status = 'waiting_review';
+        rec.detail = 'Filled & ready for review';
+        await this.store.updateJob(rootSession.user, job.id, {
+          status: 'waiting_review',
+          notes: ws.pauseMessage ?? 'Ready in Agent Studio — review & submit on left.',
+        });
+        this.syncWorkerStatusIntoRoot(ws);
+        return;
+      }
+
+      rec.status = 'applied';
+      rec.detail = 'Applied cleanly in parallel';
+      await this.store.updateJob(rootSession.user, job.id, {
+        status: 'applied',
+        notes: 'Applied in parallel via Live Browser + Agent Studio.',
+      });
+      if (rootSession.batchQueue && rootSession.queueRunEpoch === epoch) {
+        rootSession.batchQueue.pendingJobIds = rootSession.batchQueue.pendingJobIds.filter((id) => id !== job.id);
+        rootSession.batchQueue.completed += 1;
+      }
+      if (ws.page && !ws.page.isClosed() && rootSession.page !== ws.page) {
+        rootSession.workerOwnedPages?.delete(ws.page);
+        await ws.page.close().catch(() => undefined);
+      }
+      this.syncWorkerStatusIntoRoot(ws);
+    } catch (err) {
+      const msg = err instanceof Error ? err.message.slice(0, 200) : 'Unable to process opening';
+      rec.outcome = 'failed';
+      rec.status = 'failed';
+      rec.detail = msg;
+      rec.settled = true;
+      await this.store
+        .updateJob(rootSession.user, job.id, { status: 'failed', notes: msg })
+        .catch(() => undefined);
+      if (rootSession.batchQueue && rootSession.queueRunEpoch === epoch) {
+        rootSession.batchQueue.pendingJobIds = rootSession.batchQueue.pendingJobIds.filter((id) => id !== job.id);
+        rootSession.batchQueue.completed += 1;
+      }
+      if (ws.page && !ws.page.isClosed() && rootSession.page !== ws.page) {
+        rootSession.workerOwnedPages?.delete(ws.page);
+        await ws.page.close().catch(() => undefined);
+      }
+      this.syncWorkerStatusIntoRoot(ws);
+    }
+  }
+
+  private async advanceOrResumeBatchQueue(session: ManagedSession, epoch: number): Promise<void> {
+    const isStale = () =>
+      session.abortWork ||
+      session.queueRunEpoch !== epoch ||
+      !session.page ||
+      session.page.isClosed() ||
+      !session.batchQueue;
+
+    if (isStale() || !session.batchQueue) return;
+
+    while (!isStale() && session.batchQueue && session.batchQueue.pendingJobIds.length > 0) {
+      const nextId = session.batchQueue.pendingJobIds[0]!;
+      const existingRec = session.parallelWorkers?.get(nextId);
+      if (!existingRec) {
+        await this.runBatchQueueLoop(session, epoch);
+        return;
+      }
+
+      if (!existingRec.settled && existingRec.promise) {
+        await this.attachWorkerPageOnly(session, existingRec.workerSession.page);
+        session.batchQueue.activeJobId = existingRec.job.id;
+        session.batchQueue.activeJobTitle = existingRec.job.title;
+        this.emitState(session);
+        await existingRec.promise;
+        if (isStale()) return;
+      }
+
+      if (existingRec.outcome === 'review' || existingRec.outcome === 'gated') {
+        await this.switchViewportToWorker(session, existingRec);
+        return;
+      }
+
+      // Already completed/failed in background while focusing earlier jobs
+      session.batchQueue.pendingJobIds = session.batchQueue.pendingJobIds.filter((id) => id !== nextId);
+      this.publishParallelWorkerList(session);
+    }
+
+    if (!isStale() && session.batchQueue && session.batchQueue.pendingJobIds.length === 0) {
+      const doneCount = session.batchQueue.completed;
+      await this.saveSession(session.user, session.platform).catch(() => undefined);
+      await this.cleanupParallelWorkers(session, false);
+      session.batchQueue = null;
+      session.status = 'ready';
+      session.cursor = {
+        ...session.cursor,
+        visible: false,
+        mode: 'idle',
+        label: `Finished ${doneCount} queued job(s)`,
+        highlightBox: null,
+      };
+      this.updatePlanStep(session, 'review', 'done', `Completed ${doneCount} queued application(s)`);
+      this.pushMessage(session, {
+        role: 'agent',
+        kind: 'action',
+        text: `Finished applying to all ${doneCount} queued job opening(s) in parallel.`,
+      });
+      this.emitCursor(session);
+      this.emitState(session);
+    }
+  }
+
+  private async runBatchQueueLoop(session: ManagedSession, epoch: number): Promise<void> {
+    const isStale = () =>
+      session.abortWork ||
+      session.queueRunEpoch !== epoch ||
+      !session.page ||
+      session.page.isClosed() ||
+      !session.batchQueue;
+
+    try {
+      while (!isStale() && session.batchQueue && session.batchQueue.pendingJobIds.length > 0) {
+        const waveIds = session.batchQueue.pendingJobIds.slice(0, MAX_PARALLEL_JOBS);
+        const jobs = await this.store.listJobs(session.user, { platform: session.platform });
+        const jobMap = new Map(jobs.map((j) => [j.id, j]));
+        const waveJobs = waveIds
+          .map((id) => jobMap.get(id))
+          .filter((j): j is JobOpening => Boolean(j));
+
+        if (waveJobs.length === 0) {
+          session.batchQueue.pendingJobIds.splice(0, waveIds.length);
+          continue;
+        }
+
+        await this.syncProfileIntoSession(session);
+        if (!session.parallelWorkers) {
+          session.parallelWorkers = new Map<string, ParallelWorkerRecord>();
+        }
+
+        const primaryJob = waveJobs[0]!;
+        const primaryWorkerSession = this.createWorkerSession(session, primaryJob, session.page!);
+        primaryWorkerSession.isBackgroundWorker = false;
+        const primaryRec: ParallelWorkerRecord = {
+          job: primaryJob,
+          workerSession: primaryWorkerSession,
+          outcome: null,
+          status: 'applying',
+          detail: 'Running live on primary tab…',
+          settled: false,
+          messagesMerged: true,
+        };
+        session.parallelWorkers.set(primaryJob.id, primaryRec);
+
+        // Open background tabs concurrently BEFORE running the primary job so all up-to-10 tabs apply truly in parallel!
+        const bgJobs = waveJobs.slice(1);
+        const bgRecords: ParallelWorkerRecord[] = [];
+        if (bgJobs.length > 0 && session.context) {
+          session.pendingBackgroundPages = (session.pendingBackgroundPages ?? 0) + bgJobs.length;
+          try {
+            const bgPages = await Promise.all(bgJobs.map(() => session.context!.newPage()));
+            for (let i = 0; i < bgJobs.length; i++) {
+              const bgJob = bgJobs[i]!;
+              const bgPage = bgPages[i]!;
+              session.workerOwnedPages?.add(bgPage);
+              const ws = this.createWorkerSession(session, bgJob, bgPage);
+              const rec: ParallelWorkerRecord = {
+                job: bgJob,
+                workerSession: ws,
+                outcome: null,
+                status: 'applying',
+                detail: 'Launching in parallel…',
+                settled: false,
+                messagesMerged: false,
+              };
+              session.parallelWorkers.set(bgJob.id, rec);
+              bgRecords.push(rec);
+            }
+          } finally {
+            session.pendingBackgroundPages = 0;
+          }
+
+          for (const rec of bgRecords) {
+            rec.promise = this.executeBackgroundWorker(session, rec, epoch);
+          }
+        }
+
+        session.batchQueue.activeJobId = primaryJob.id;
+        session.batchQueue.activeJobTitle = primaryJob.title;
+        session.status = 'working';
+        this.resetPlanForJobRun(session);
+        this.clearCursor(session, `Opening ${primaryJob.title}`);
+        await this.store.updateJob(session.user, primaryJob.id, {
+          status: 'applying',
+          notes:
+            waveJobs.length > 1
+              ? `Running in parallel (${waveJobs.length} tabs active)…`
+              : 'Running inside Live Browser + Agent Studio…',
+        });
+        this.publishParallelWorkerList(session);
+        this.pushMessage(session, {
+          role: 'agent',
+          kind: 'action',
+          text:
+            waveJobs.length > 1
+              ? `Applying to ${waveJobs.length} jobs in parallel (watching "${primaryJob.title}" live on the left)…`
+              : `Opening "${primaryJob.title}"${primaryJob.company ? ` at ${primaryJob.company}` : ''} (${session.batchQueue.completed + 1}/${session.batchQueue.total})…`,
+        });
+        this.emitState(session);
+
+        try {
+          const currentPageUrl = session.page?.url() || session.currentUrl;
+          if (session.queueNavigatedJobId !== primaryJob.id && currentPageUrl !== primaryJob.jobUrl) {
+            await session.page!.goto(primaryJob.jobUrl, { waitUntil: 'domcontentloaded', timeout: 30_000 });
+            await session.page!.waitForTimeout(450);
+            await this.captureFallbackFrame(session);
+          }
+          session.queueNavigatedJobId = primaryJob.id;
+          if (isStale()) break;
+
+          const outcome = await this.applyOpenJobPage(session, {
+            pauseBeforeSubmit: session.batchQueue.pauseBeforeSubmit,
+            jobTitle: primaryJob.title,
+            company: primaryJob.company,
+            fromBatchQueue: true,
+          });
+          if (isStale()) break;
+
+          primaryRec.outcome = outcome;
+          primaryRec.settled = true;
+
+          if (outcome === 'gated') {
+            const gateStatus = session.pauseReason === 'captcha' ? 'waiting_captcha' : 'waiting_login';
+            primaryRec.status = gateStatus;
+            primaryRec.detail = gateStatus === 'waiting_captcha' ? 'CAPTCHA needed' : 'Login needed';
+            await this.store.updateJob(session.user, primaryJob.id, {
+              status: gateStatus,
+              notes: session.pauseMessage ?? 'Waiting for human verification in Live Agent Studio.',
+            });
+            this.snapshotActiveJobIntoWorker(session);
+            this.publishParallelWorkerList(session);
+            this.emitState(session);
+            return;
+          }
+
+          if (outcome === 'review') {
+            primaryRec.status = 'waiting_review';
+            primaryRec.detail = 'Filled & ready for review';
+            await this.store.updateJob(session.user, primaryJob.id, {
+              status: 'waiting_review',
+              notes: session.pauseMessage ?? 'Ready in Agent Studio — review & submit on left.',
+            });
+            this.snapshotActiveJobIntoWorker(session);
+            this.publishParallelWorkerList(session);
+            this.emitState(session);
+            return;
+          }
+
+          primaryRec.status = 'applied';
+          primaryRec.detail = 'Applied cleanly';
+          await this.store.updateJob(session.user, primaryJob.id, {
+            status: 'applied',
+            notes: 'Applied via Live Browser + Agent Studio.',
+          });
+          session.batchQueue.pendingJobIds = session.batchQueue.pendingJobIds.filter((id) => id !== primaryJob.id);
+          session.batchQueue.completed += 1;
+          session.queueNavigatedJobId = null;
+          this.publishParallelWorkerList(session);
+          this.pushMessage(session, {
+            role: 'agent',
+            kind: 'action',
+            text: `Completed "${primaryJob.title}" (${session.batchQueue.completed}/${session.batchQueue.total}).`,
+          });
+          this.emitState(session);
+        } catch (err) {
+          const msg = err instanceof Error ? err.message.slice(0, 200) : 'Unable to process opening';
+          primaryRec.outcome = 'failed';
+          primaryRec.status = 'failed';
+          primaryRec.detail = msg;
+          primaryRec.settled = true;
+          await this.store.updateJob(session.user, primaryJob.id, {
+            status: 'failed',
+            notes: msg,
+          });
+          session.batchQueue.pendingJobIds = session.batchQueue.pendingJobIds.filter((id) => id !== primaryJob.id);
+          session.batchQueue.completed += 1;
+          session.queueNavigatedJobId = null;
+          this.publishParallelWorkerList(session);
+          this.pushMessage(session, {
+            role: 'system',
+            kind: 'text',
+            text: `Skipped "${primaryJob.title}" due to navigation error: ${msg}`,
+          });
+          this.emitState(session);
+        }
+
+        // Wait for remaining parallel background tabs in this wave when primary finished automatically
+        if (!isStale() && bgRecords.length > 0) {
+          await Promise.allSettled(bgRecords.map((r) => r.promise ?? Promise.resolve()));
+          if (isStale()) break;
+          const pausedBg = bgRecords.find((r) => r.outcome === 'review' || r.outcome === 'gated');
+          if (pausedBg) {
+            await this.switchViewportToWorker(session, pausedBg);
+            return;
+          }
+        }
+      }
+
+      if (!isStale() && session.batchQueue && session.batchQueue.pendingJobIds.length === 0) {
+        const doneCount = session.batchQueue.completed;
+        await this.saveSession(session.user, session.platform).catch(() => undefined);
+        await this.cleanupParallelWorkers(session, false);
+        session.batchQueue = null;
+        session.status = 'ready';
+        session.cursor = {
+          ...session.cursor,
+          visible: false,
+          mode: 'idle',
+          label: `Finished ${doneCount} queued job(s)`,
+          highlightBox: null,
+        };
+        this.updatePlanStep(session, 'review', 'done', `Completed ${doneCount} queued application(s)`);
+        this.pushMessage(session, {
+          role: 'agent',
+          kind: 'action',
+          text: `Finished applying to all ${doneCount} queued job opening(s) in parallel.`,
+        });
+        this.emitCursor(session);
+        this.emitState(session);
+      }
+    } catch {
+      session.status = 'ready';
+      this.emitState(session);
+    }
+  }
+
+  private async runApplyCurrentOrQueued(session: ManagedSession): Promise<void> {
+    if (!session.page || session.page.isClosed()) return;
+    if (await this.evaluateGateAfterAction(session)) return;
+
+    const adapter = getPlatformAdapter(session.platform);
+
+    // 1. Dismiss cookie consent overlays and check for an Apply button BEFORE trying to fill forms
+    const onSettingsPage = isAuthOrAccountSettingsUrl(session.page.url() || session.currentUrl);
+    if (!onSettingsPage) {
+      await this.dismissCookieBannerIfPresent(session.page);
+    }
+    const freshControls = onSettingsPage ? [] : await this.inspectControls(session.page);
+    const hasForm = hasRealApplicationForm(freshControls);
+    const existingSubmit = this.findSubmitControl(freshControls);
+    const applyTarget = onSettingsPage ? null : await this.findPortalApplyBox(session, freshControls);
+
+    // On a job listing page or external careers site, run our multi-hop autonomous engine cleanly!
+    if (applyTarget && !(hasForm && existingSubmit)) {
+      await this.applyOpenJobPage(session, {
+        pauseBeforeSubmit: session.requirements.pauseBeforeSubmit,
+        jobTitle: session.batchQueue?.activeJobTitle || session.requirements.targetRole,
+        fromBatchQueue: false,
+      });
+      return;
+    }
+
+    // 2. If already inside a real application form, fill application fields & chain Next/Review
+    if (hasForm || this.findNextStepControl(freshControls)) {
+      await this.runFillForm(session);
+      if (session.pauseReason || session.abortWork) return;
+    }
+
+    const postControls = onSettingsPage ? [] : await this.inspectControls(session.page);
+    const submitBtn = this.findSubmitControl(postControls);
+    if (submitBtn && (await this.pauseOnSubmitIfReady(session, [submitBtn]))) {
+      return;
+    }
+
+    const applyBtn = submitBtn;
+
+    if (!applyBtn && !hasForm) {
+      // Fallback: check queued jobs for this platform; if empty on a dashboard/settings page, discover jobs automatically!
+      let queued = await this.store.listJobs(session.user, { platform: session.platform, status: 'queued' });
+      if (queued.length === 0 && adapter.supportsSearch) {
+        await this.runSearchJobs(session);
+        if (session.pauseReason || session.abortWork) return;
+        queued = await this.store.listJobs(session.user, { platform: session.platform, status: 'queued' });
+      }
+
+      const nextJob: JobOpening | undefined = queued[0];
+      if (nextJob) {
+        this.pushMessage(session, {
+          role: 'agent',
+          kind: 'action',
+          text: `Opening queued job "${nextJob.title}" at ${nextJob.company} on the left…`,
+        });
+        await session.page.goto(nextJob.jobUrl, { waitUntil: 'domcontentloaded', timeout: 30_000 }).catch(() => undefined);
+        await session.page.waitForTimeout(800);
+        await this.captureFallbackFrame(session);
+        if (await this.evaluateGateAfterAction(session)) return;
+
+        await this.applyOpenJobPage(session, {
+          pauseBeforeSubmit: session.requirements.pauseBeforeSubmit,
+          jobTitle: nextJob.title,
+          company: nextJob.company,
+          fromBatchQueue: false,
+        });
+        return;
+      }
+
+      this.pushMessage(session, {
+        role: 'agent',
+        kind: 'text',
+        text: `No Apply button or queued openings were extracted yet on ${session.currentUrl}. Click a job card on the left, then click "Fill Form & Resume" or "Apply / Next Step".`,
+      });
+      return;
+    }
+
+    const targetBtn = applyBtn ?? submitBtn!;
+    await this.cursorClickControl(session, targetBtn, `Clicking "${targetBtn.text || 'Apply'}"`);
+    await session.page.waitForTimeout(1000);
+    await this.captureFallbackFrame(session);
+
+    if (await this.evaluateGateAfterAction(session)) return;
+
+    // Newly opened modal/form after clicking Apply -> fill it right away!
+    await this.runFillForm(session);
+    if (session.pauseReason || session.abortWork) return;
+    await this.pauseOnSubmitIfReady(session);
+  }
+
+  async closeSession(userId: string, platform: PlatformName): Promise<void> {
+    const key = this.sessionKey(userId, platform);
+    const session = this.sessions.get(key);
+    if (!session) return;
+    this.clearIdleTimer(session);
+    session.abortWork = true;
+    session.queueRunEpoch += 1;
+    if (session.parallelWorkers) {
+      for (const rec of session.parallelWorkers.values()) {
+        rec.workerSession.abortWork = true;
+      }
+    }
+    if (session.fallbackTimer) {
+      clearTimeout(session.fallbackTimer);
+      session.fallbackTimer = null;
+    }
+    this.sessions.delete(key);
+
+    if (session.cdp) {
+      await session.cdp.send('Page.stopScreencast').catch(() => undefined);
+    }
+    if (session.context) {
+      if (session.sessionSaved) {
+        const sessionPath = this.store.getSessionFilePath(userId, platform);
+        await fs.mkdir(sessionPath.replace(/[\\/][^\\/]+$/, ''), { recursive: true }).catch(() => undefined);
+        await session.context.storageState({ path: sessionPath }).catch(() => undefined);
+      }
+      await session.context.close().catch(() => undefined);
+    }
+  }
+
+  async closeAll(): Promise<void> {
+    const keys = Array.from(this.sessions.keys());
+    for (const k of keys) {
+      const s = this.sessions.get(k);
+      if (s) {
+        await this.closeSession(s.user.id, s.platform);
+      }
+    }
+  }
+}

@@ -1,0 +1,75 @@
+import dotenv from 'dotenv';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+
+const __filename = fileURLToPath(import.meta.url);
+const __dirname = path.dirname(__filename);
+
+// Load root D:\JobPortal\.env when running from apps/api or root
+export const REPO_ROOT = path.resolve(__dirname, '..', '..', '..', '..');
+dotenv.config({ path: path.join(REPO_ROOT, '.env') });
+
+const railwayPublicDomain = (process.env.RAILWAY_PUBLIC_DOMAIN ?? '').trim();
+const resolvedWebUrl =
+  (process.env.WEB_URL ?? '').trim() ||
+  (railwayPublicDomain ? `https://${railwayPublicDomain}` : 'http://localhost:5173');
+const resolvedLocalDataDir =
+  (process.env.LOCAL_DATA_DIR ?? process.env.RAILWAY_VOLUME_MOUNT_PATH ?? '').trim() ||
+  path.resolve(__dirname, '..', '..', '.local-data');
+
+export const ALLOWED_WEB_ORIGINS = new Set<string>(
+  [
+    ...resolvedWebUrl
+      .split(',')
+      .map((entry) => entry.trim().replace(/\/+$/, ''))
+      .filter(Boolean),
+    ...(railwayPublicDomain ? [`https://${railwayPublicDomain}`] : []),
+  ],
+);
+
+export const env = {
+  PORT: Number(process.env.PORT ?? 4000),
+  WEB_URL: resolvedWebUrl,
+  RAILWAY_PUBLIC_DOMAIN: railwayPublicDomain,
+  SUPABASE_URL: (process.env.SUPABASE_URL ?? '').trim(),
+  SUPABASE_ANON_KEY: (process.env.SUPABASE_ANON_KEY ?? '').trim(),
+  SUPABASE_SERVICE_ROLE_KEY: (process.env.SUPABASE_SERVICE_ROLE_KEY ?? '').trim(),
+  SUPABASE_RESUME_BUCKET: (process.env.SUPABASE_RESUME_BUCKET ?? 'resumes').trim(),
+  DATABASE_URL: (process.env.DATABASE_URL ?? '').trim(),
+  LOCAL_AUTH_SECRET: process.env.LOCAL_AUTH_SECRET ?? 'jobportal-local-dev-secret-2026',
+  PLAYWRIGHT_HEADLESS: process.env.PLAYWRIGHT_HEADLESS === 'true',
+  BROWSER_CHANNEL: (process.env.BROWSER_CHANNEL ?? 'chrome').trim(),
+  HUMAN_WAIT_SECONDS: Number(process.env.HUMAN_WAIT_SECONDS ?? 300),
+  DEFAULT_APPLY_DELAY_SECONDS: Number(process.env.DEFAULT_APPLY_DELAY_SECONDS ?? 10),
+  LOCAL_DATA_DIR: resolvedLocalDataDir,
+};
+
+export function isSupabaseConfigured(): boolean {
+  return Boolean(env.SUPABASE_URL && env.SUPABASE_ANON_KEY);
+}
+
+export function isPostgresConfigured(): boolean {
+  return Boolean(env.DATABASE_URL);
+}
+
+/** Whether the current host has a desktop display available for non-headless browser windows. */
+export function hasDesktopDisplay(): boolean {
+  return process.platform !== 'linux' || Boolean(process.env.DISPLAY || process.env.WAYLAND_DISPLAY);
+}
+
+/** Returns Chromium launch flags safe for both desktop and Linux Docker/Railway containers. */
+export function getChromiumLaunchArgs(extra: string[] = []): string[] {
+  const containerFlags =
+    process.platform === 'linux'
+      ? ['--no-sandbox', '--disable-setuid-sandbox', '--disable-dev-shm-usage']
+      : [];
+  return Array.from(new Set([...extra, ...containerFlags]));
+}
+
+/** Ordered list of Playwright Chromium channels (`undefined` means bundled Chromium). */
+export function resolveChromiumChannels(): Array<string | undefined> {
+  const raw = env.BROWSER_CHANNEL
+    ? [env.BROWSER_CHANNEL, 'chrome', 'msedge', '']
+    : ['', 'chrome', 'msedge'];
+  return Array.from(new Set(raw)).map((channel) => (channel ? channel : undefined));
+}

@@ -1,0 +1,27 @@
+{
+  "name": "job-portal",
+  "version": "1.0.0",
+  "private": true,
+  "description": "Job application workspace with Supabase Auth, Profile & Resume manager, Indeed/Naukri platform selector, and human-in-the-loop Playwright runner.",
+  "workspaces": [
+    "apps/*"
+  ],
+  "scripts": {
+    "dev": "concurrently -n API,WEB -c cyan,green \"npm --workspace=@jobportal/api run dev\" \"npm --workspace=@jobportal/web run dev\"",
+    "dev:api": "npm --workspace=@jobportal/api run dev",
+    "dev:web": "npm --workspace=@jobportal/web run dev",
+    "build": "npm --workspace=@jobportal/api run build && npm --workspace=@jobportal/web run build",
+    "start": "npm --workspace=@jobportal/api run start",
+    "typecheck": "npm --workspace=@jobportal/api run typecheck && npm --workspace=@jobportal/web run typecheck",
+    "test": "npm --workspace=@jobportal/api run test && npm --workspace=@jobportal/web run test"
+  },
+  "devDependencies": {
+    "concurrently": "^9.1.2"
+  },
+  "overrides": {
+    "rollup": "npm:@rollup/wasm-node@^4.71.0"
+  },
+  "engines": {
+    "node": ">=20.19.0"
+  }
+}

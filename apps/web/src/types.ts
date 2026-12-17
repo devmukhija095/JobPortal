@@ -1,0 +1,335 @@
+export type PlatformName =
+  | 'linkedin'
+  | 'workatastartup'
+  | 'instahyre'
+  | 'wellfound'
+  | 'cutshort'
+  | 'weekday'
+  | 'naukri'
+  | 'indeed'
+  | 'iimjobs'
+  | 'internshala'
+  | 'foundit'
+  | 'hirist'
+  | 'glassdoor'
+  | 'company_ats';
+
+export type PlatformCategory = 'recruiter_outreach' | 'job_board' | 'company_ats';
+
+export type JobStatus =
+  | 'saved'
+  | 'queued'
+  | 'applying'
+  | 'waiting_captcha'
+  | 'waiting_login'
+  | 'waiting_review'
+  | 'applied'
+  | 'skipped'
+  | 'failed';
+
+export type RunStatus =
+  | 'idle'
+  | 'running'
+  | 'waiting_captcha'
+  | 'waiting_login'
+  | 'waiting_review'
+  | 'completed'
+  | 'stopped'
+  | 'error';
+
+export interface AuthSession {
+  id: string;
+  email: string;
+  accessToken: string;
+}
+
+export interface CandidateProfile {
+  userId: string;
+  fullName: string;
+  email: string;
+  phone: string;
+  location: string;
+  dateOfBirth: string;
+  gender: string;
+  nationality: string;
+  languagesKnown: string;
+  streetAddress: string;
+  state: string;
+  country: string;
+  postalCode: string;
+  headline: string;
+  currentCompany: string;
+  yearsExperience: number;
+  skills: string[];
+  currentCtc: string;
+  expectedCtc: string;
+  noticePeriod: string;
+  highestDegree: string;
+  fieldOfStudy: string;
+  university: string;
+  graduationYear: string;
+  cgpaOrPercentage: string;
+  workAuthorization: string;
+  requiresSponsorship: boolean;
+  willingToRelocate: boolean;
+  workModePreference: string;
+  disabilityStatus: string;
+  veteranStatus: string;
+  linkedinUrl: string;
+  githubUrl: string;
+  portfolioUrl: string;
+  summary: string;
+  achievements: string[];
+  preferredRoles: string[];
+  preferredLocations: string[];
+  resumePath: string;
+  resumeFilename: string;
+  resumeMime: string;
+  resumeSize: number;
+  updatedAt: string;
+}
+
+export interface PlatformMeta {
+  name: string;
+  domain: string;
+  category: PlatformCategory;
+  categoryLabel: string;
+  tagline: string;
+  outreachNote: string;
+  baseUrl: string;
+  loginUrl: string;
+  sampleJobUrl: string;
+  supportsSearch: boolean;
+  supportsLogin: boolean;
+}
+
+export interface PlatformSummary {
+  userId: string;
+  platform: PlatformName;
+  isSelected: boolean;
+  sessionSaved: boolean;
+  lastUsedAt: string | null;
+  meta: PlatformMeta;
+  counts: {
+    total: number;
+    queued: number;
+    applied: number;
+    waitingHuman: number;
+  };
+}
+
+export interface JobOpening {
+  id: string;
+  userId: string;
+  platform: PlatformName;
+  title: string;
+  company: string;
+  location: string;
+  salary: string;
+  recruiterContact: string;
+  jobUrl: string;
+  externalId: string;
+  description: string;
+  status: JobStatus;
+  notes: string;
+  appliedAt: string | null;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface ApplyRun {
+  id: string;
+  userId: string;
+  platform: PlatformName;
+  status: RunStatus;
+  totalJobs: number;
+  completedJobs: number;
+  appliedCount: number;
+  captchaPausedCount: number;
+  currentJobId: string | null;
+  startedAt: string;
+  finishedAt: string | null;
+}
+
+export interface ApplyEvent {
+  id: string;
+  runId: string;
+  jobId: string | null;
+  userId: string;
+  level: 'info' | 'warn' | 'error' | 'success';
+  eventType: string;
+  message: string;
+  createdAt: string;
+}
+
+export interface RunnerStateSnapshot {
+  run: ApplyRun | null;
+  currentJob: JobOpening | null;
+  pauseReason: 'captcha' | 'login' | 'review' | null;
+  pauseMessage: string | null;
+  events: ApplyEvent[];
+}
+
+export type AgentSessionStatus =
+  | 'idle'
+  | 'connecting'
+  | 'ready'
+  | 'working'
+  | 'waiting_captcha'
+  | 'waiting_login'
+  | 'waiting_review'
+  | 'error';
+
+export interface AgentCursorBox {
+  x: number;
+  y: number;
+  width: number;
+  height: number;
+}
+
+export interface AgentCursorState {
+  visible: boolean;
+  x: number;
+  y: number;
+  clicking: boolean;
+  mode: 'idle' | 'moving' | 'clicking' | 'typing' | 'scanning' | 'paused';
+  label: string;
+  highlightBox: AgentCursorBox | null;
+}
+
+export interface AgentRequirements {
+  targetRole: string;
+  location: string;
+  minSalary: string;
+  noticePeriod: string;
+  workMode: string;
+  autoFillProfile: boolean;
+  pauseOnCaptcha: boolean;
+  pauseBeforeSubmit: boolean;
+  maxJobsPerBatch: number;
+  customNotes: string;
+}
+
+export interface AgentPlanStep {
+  id: string;
+  title: string;
+  status: 'pending' | 'in_progress' | 'done' | 'paused' | 'failed';
+  detail?: string;
+}
+
+export interface AgentJobPreview {
+  id?: string;
+  title: string;
+  company: string;
+  location: string;
+  salary?: string;
+  jobUrl: string;
+}
+
+export interface AgentChatMessage {
+  id: string;
+  role: 'user' | 'agent' | 'system';
+  kind: 'text' | 'action' | 'gate' | 'jobs' | 'plan';
+  text: string;
+  detail?: string;
+  providerLabel?: string;
+  timestamp: string;
+  jobsPreview?: AgentJobPreview[];
+}
+
+export type AgentProviderId =
+  | 'builtin'
+  | 'claude'
+  | 'antigravity'
+  | 'openai'
+  | 'cursor'
+  | 'custom';
+
+export interface AgentProviderMeta {
+  id: AgentProviderId;
+  name: string;
+  defaultModel: string;
+  defaultBaseUrl: string;
+  requiresKey: boolean;
+  keyHint: string;
+  description: string;
+}
+
+export interface AgentConfigView {
+  provider: AgentProviderId;
+  model: string;
+  baseUrl: string;
+  hasApiKey: boolean;
+  apiKeyPreview: string;
+  updatedAt: string;
+}
+
+export interface AgentBatchWorkerStatus {
+  jobId: string;
+  jobTitle: string;
+  company: string;
+  status:
+    | 'queued'
+    | 'applying'
+    | 'waiting_review'
+    | 'waiting_captcha'
+    | 'waiting_login'
+    | 'applied'
+    | 'failed'
+    | 'skipped';
+  detail?: string;
+  currentUrl?: string;
+}
+
+export interface AgentBatchQueueState {
+  activeJobId: string | null;
+  activeJobTitle: string | null;
+  total: number;
+  completed: number;
+  pendingJobIds: string[];
+  pauseBeforeSubmit: boolean;
+  delaySeconds: number;
+  parallelWorkers?: AgentBatchWorkerStatus[];
+}
+
+export interface AgentSessionSnapshot {
+  platform: PlatformName;
+  platformName: string;
+  domain: string;
+  activeProvider?: AgentProviderId;
+  activeModel?: string;
+  status: AgentSessionStatus;
+  currentUrl: string;
+  pageTitle: string;
+  canGoBack: boolean;
+  canGoForward: boolean;
+  sessionSaved: boolean;
+  pauseReason: 'captcha' | 'login' | 'review' | null;
+  pauseMessage: string | null;
+  cursor: AgentCursorState;
+  requirements: AgentRequirements;
+  plan: AgentPlanStep[];
+  messages: AgentChatMessage[];
+  lastControlsCount: number;
+  extractedCount: number;
+  batchQueue?: AgentBatchQueueState | null;
+  latestFrame: string | null;
+}
+
+export interface AgentTrainedAnswer {
+  id: string;
+  userId: string;
+  questionPattern: string;
+  answer: string;
+  category: string;
+  matchMode: 'contains' | 'exact';
+  hitCount: number;
+  updatedAt: string;
+}
+
+export type AgentStreamEvent =
+  | { type: 'snapshot'; snapshot: AgentSessionSnapshot }
+  | { type: 'state'; snapshot: Omit<AgentSessionSnapshot, 'latestFrame'> }
+  | { type: 'frame'; data: string; width: number; height: number; url: string; title: string }
+  | { type: 'cursor'; cursor: AgentCursorState }
+  | { type: 'error'; error: string };

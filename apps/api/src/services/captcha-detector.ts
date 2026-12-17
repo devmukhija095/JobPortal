@@ -1,0 +1,249 @@
+import type { Page } from 'playwright';
+
+export const CAPTCHA_IFRAME_SELECTORS = [
+  'iframe[src*="google.com/recaptcha/api2/anchor"]:not([src*="size=invisible"])',
+  'iframe[src*="google.com/recaptcha/api2/bframe"]',
+  'iframe[src*="google.com/recaptcha/enterprise/anchor"]:not([src*="size=invisible"])',
+  'iframe[src*="google.com/recaptcha/enterprise/bframe"]',
+  'iframe[src*="recaptcha.net/recaptcha/api2/anchor"]:not([src*="size=invisible"])',
+  'iframe[src*="recaptcha.net/recaptcha/api2/bframe"]',
+  'iframe[src*="hcaptcha.com"]',
+  'iframe[src*="challenges.cloudflare.com"]',
+];
+
+export const CAPTCHA_TOKEN_SELECTORS = [
+  'textarea[name="g-recaptcha-response"]',
+  'textarea[name="h-captcha-response"]',
+  'textarea[name="cf-turnstile-response"]',
+];
+
+export type PortalGate =
+  | { kind: 'none' }
+  | { kind: 'captcha'; captchaType: 'visible' | 'challenge_page' | 'invisible'; reason: string }
+  | { kind: 'login'; reason: string };
+
+export interface PageSignals {
+  url: string;
+  title: string;
+  bodyTextSample: string;
+  hasVisibleCaptchaIframe: boolean;
+  hasAnyCaptchaIframe: boolean;
+  hasCaptchaTokenField: boolean;
+  hasLoginForm: boolean;
+  hasActiveFormOrPortalContent?: boolean;
+}
+
+const CHALLENGE_TEXT_PATTERNS = [
+  /verify you are human/i,
+  /just a moment\.\.\./i,
+  /checking your browser/i,
+  /attention required!\s*\|\s*cloudflare/i,
+  /complete the security check/i,
+  /unusual traffic from your computer/i,
+  /i'm not a robot/i,
+];
+
+const LOGIN_URL_PATTERNS = [
+  /naukri\.com\/nlogin/i,
+  /secure\.indeed\.com\/auth/i,
+  /linkedin\.com\/(login|authwall|checkpoint|uas\/login)/i,
+  /workatastartup\.com\/login/i,
+  /app\.weekday\.works\/login/i,
+  /internshala\.com\/login/i,
+  /iimjobs\.com\/.*login/i,
+  /instahyre\.com\/login/i,
+  /wellfound\.com\/login/i,
+  /cutshort\.io\/login/i,
+  /foundit\.in\/seeker\/login/i,
+  /glassdoor\.[^/]+\/profile\/login/i,
+  /\/account\/login/i,
+  /\/signin/i,
+];
+
+/** Pure classifier for testability: determines if a page is gated by CAPTCHA or login. */
+export function classifyPortalSignals(signals: PageSignals): PortalGate {
+  if (signals.hasVisibleCaptchaIframe) {
+    return {
+      kind: 'captcha',
+      captchaType: 'visible',
+      reason: 'Visible CAPTCHA widget detected on page. Complete it manually in the browser.',
+    };
+  }
+
+  const combinedText = `${signals.title}\n${signals.bodyTextSample}`;
+  if (CHALLENGE_TEXT_PATTERNS.some((rx) => rx.test(combinedText))) {
+    return {
+      kind: 'captcha',
+      captchaType: 'challenge_page',
+      reason: 'Anti-bot security challenge detected. Complete verification manually in the browser.',
+    };
+  }
+
+  if ((signals.hasAnyCaptchaIframe || signals.hasCaptchaTokenField) && !signals.hasActiveFormOrPortalContent) {
+    return {
+      kind: 'captcha',
+      captchaType: 'invisible',
+      reason: 'CAPTCHA verification field detected on page. Please verify in the browser window.',
+    };
+  }
+
+  if (LOGIN_URL_PATTERNS.some((rx) => rx.test(signals.url)) || signals.hasLoginForm) {
+    return {
+      kind: 'login',
+      reason: 'Portal sign-in or OTP verification required. Sign in manually in the browser.',
+    };
+  }
+
+  return { kind: 'none' };
+}
+
+/** Read-only page inspection to detect CAPTCHA or portal login walls. Never interacts with CAPTCHAs. */
+export async function detectPortalGate(page: Page): Promise<PortalGate> {
+  let hasVisibleCaptchaIframe = false;
+  for (const sel of CAPTCHA_IFRAME_SELECTORS) {
+    const loc = page.locator(sel);
+    const count = await loc.count().catch(() => 0);
+    if (count > 0) {
+      const visible = await loc.first().isVisible().catch(() => false);
+      if (visible) {
+        if (/anchor/i.test(sel)) {
+          const isRealCheckbox = await loc.first()
+            .evaluate((el) => {
+              if (el.closest('.grecaptcha-badge')) return false;
+              const r = el.getBoundingClientRect();
+              return r.width >= 200 && r.height >= 50;
+            })
+            .catch(() => true);
+          if (!isRealCheckbox) continue;
+        }
+        hasVisibleCaptchaIframe = true;
+        break;
+      }
+    }
+  }
+
+  const hasAnyCaptchaIframe =
+    (await page
+      .locator('iframe[src*="recaptcha"], iframe[src*="hcaptcha"], iframe[src*="turnstile"], iframe[src*="challenges.cloudflare"]')
+      .count()
+      .catch(() => 0)) > 0;
+
+  let hasCaptchaTokenField = false;
+  for (const sel of CAPTCHA_TOKEN_SELECTORS) {
+    const count = await page.locator(sel).count().catch(() => 0);
+    if (count > 0) {
+      hasCaptchaTokenField = true;
+      break;
+    }
+  }
+
+  const pageState = await page
+    .evaluate(() => {
+      const pw = document.querySelector('input[type="password"]') as HTMLElement | null;
+      const otp = document.querySelector('input[name*="otp" i], input[placeholder*="otp" i]') as HTMLElement | null;
+      const visiblePwOrOtp = Boolean(
+        (pw && pw.getBoundingClientRect().width > 0 && window.getComputedStyle(pw).visibility !== 'hidden') ||
+          (otp && otp.getBoundingClientRect().width > 0 && window.getComputedStyle(otp).visibility !== 'hidden'),
+      );
+
+      const hasAuthenticatedNav = Boolean(
+        document.querySelector(
+          '#AccountMenu, [data-gnav-element-name="AccountMenu"], [aria-label="Account"], a[href*="logout" i], [class*="nI-gNb-drawer"], [data-testid="nav-settings"]',
+        ),
+      );
+
+      const hasFileUpload = Boolean(document.querySelector('input[type="file"]'));
+      const hasFullName = Boolean(
+        document.querySelector('input[name*="full_name" i], input[name*="fullname" i], input[name="name" i]'),
+      );
+      const hasSmartApplyOrAppStep = Boolean(
+        document.querySelector('#ia-container, [data-testid*="location-fields" i], [id*="location-fields" i], main [role="progressbar"]'),
+      );
+
+      const activeAppInputs = Array.from(
+        document.querySelectorAll('main input, main select, main textarea, form input, form select, form textarea'),
+      ).filter((el) => {
+        if (el.closest('header, nav, footer, [role="search"], #jobsearch, [class*="JobAlert" i]')) return false;
+        const type = (el.getAttribute('type') || el.tagName).toLowerCase();
+        if (type === 'hidden') return false;
+        const r = el.getBoundingClientRect();
+        return r.width > 10 && r.height > 10;
+      });
+
+      const bodyText = (document.body?.innerText ?? '').trim();
+      const hasActiveFormOrPortalContent =
+        activeAppInputs.length > 0 || (hasAuthenticatedNav && bodyText.length > 180) || bodyText.length > 350;
+
+      if (visiblePwOrOtp) {
+        return { hasLoginForm: true, hasActiveFormOrPortalContent };
+      }
+      if (hasFileUpload || hasFullName || hasSmartApplyOrAppStep || hasAuthenticatedNav) {
+        return { hasLoginForm: false, hasActiveFormOrPortalContent };
+      }
+
+      const textSample = bodyText.slice(0, 1800);
+      const hasAuthHeading =
+        /(ready to take the next step\?|create an account or sign in|sign in to apply|log in to apply|sign in to continue|sign in or create an account|log in to your account|continue with google[\s\S]{0,160}email address)/i.test(
+          textSample,
+        );
+      if (!hasAuthHeading) {
+        return { hasLoginForm: false, hasActiveFormOrPortalContent };
+      }
+
+      const emailOrPhoneInput = Array.from(
+        document.querySelectorAll('input[type="email"], input[name*="email" i], input[name*="phone" i], input[name*="user" i]'),
+      ).find((el) => {
+        if (el.closest('footer, [class*="JobAlert" i]')) return false;
+        const h = el as HTMLElement;
+        return h.getBoundingClientRect().width > 0 && window.getComputedStyle(h).visibility !== 'hidden';
+      });
+      if (emailOrPhoneInput) {
+        return { hasLoginForm: true, hasActiveFormOrPortalContent };
+      }
+
+      const oauthBtn = Array.from(document.querySelectorAll('button, a')).find((el) =>
+        /(continue with google|continue with apple|sign in with google)/i.test(el.textContent || ''),
+      ) as HTMLElement | undefined;
+      const hasLoginForm = Boolean(
+        oauthBtn && oauthBtn.getBoundingClientRect().width > 0 && window.getComputedStyle(oauthBtn).visibility !== 'hidden',
+      );
+      return { hasLoginForm, hasActiveFormOrPortalContent };
+    })
+    .catch(() => ({ hasLoginForm: false, hasActiveFormOrPortalContent: false }));
+
+  const title = await page.title().catch(() => '');
+  const bodyTextSample = await page
+    .evaluate(() => (document.body?.innerText ?? '').slice(0, 2000))
+    .catch(() => '');
+
+  return classifyPortalSignals({
+    url: page.url(),
+    title,
+    bodyTextSample,
+    hasVisibleCaptchaIframe,
+    hasAnyCaptchaIframe,
+    hasCaptchaTokenField,
+    hasLoginForm: pageState.hasLoginForm,
+    hasActiveFormOrPortalContent: pageState.hasActiveFormOrPortalContent,
+  });
+}
+
+/** Passively checks whether a user-solved CAPTCHA token has appeared or the page navigated. */
+export async function checkManualCaptchaCleared(page: Page, startUrl: string): Promise<boolean> {
+  if (page.url() !== startUrl) {
+    return true;
+  }
+  for (const sel of CAPTCHA_TOKEN_SELECTORS) {
+    const loc = page.locator(sel);
+    const count = await loc.count().catch(() => 0);
+    if (count > 0) {
+      const val = await loc.first()
+        .evaluate((el) => (el as HTMLTextAreaElement).value ?? '')
+        .catch(() => '');
+      if (val.length > 20) {
+        return true;
+      }
+    }
+  }
+  return false;
+}

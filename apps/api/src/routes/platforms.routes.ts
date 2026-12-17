@@ -1,0 +1,159 @@
+import type { FastifyInstance } from 'fastify';
+import { z } from 'zod';
+import { createAuthGuard } from '../middleware/auth.middleware.js';
+import type { DataStoreService } from '../services/data-store.service.js';
+import { getPlatformAdapter } from '../services/platform-registry.js';
+import type { PlaywrightRunnerService } from '../services/playwright-runner.service.js';
+import { PLATFORM_IDS, PlatformSchema } from '../types.js';
+
+const SearchJobsSchema = z.object({
+  query: z.string().trim().min(1).max(120),
+  location: z.string().trim().max(120).optional(),
+  maxResults: z.coerce.number().int().min(1).max(30).optional(),
+  autoQueue: z.boolean().optional(),
+});
+
+function serializePlatformSummary(
+  connections: Awaited<ReturnType<DataStoreService['getPlatforms']>>,
+  jobs: Awaited<ReturnType<DataStoreService['listJobs']>>,
+) {
+  return connections.map((conn) => {
+    const adapter = getPlatformAdapter(conn.platform);
+    const platformJobs = jobs.filter((j) => j.platform === conn.platform);
+    return {
+      ...conn,
+      meta: {
+        name: adapter.name,
+        domain: adapter.domain,
+        category: adapter.category,
+        categoryLabel: adapter.categoryLabel,
+        tagline: adapter.tagline,
+        outreachNote: adapter.outreachNote,
+        baseUrl: adapter.baseUrl,
+        loginUrl: adapter.loginUrl,
+        sampleJobUrl: adapter.sampleJobUrl,
+        supportsSearch: adapter.supportsSearch,
+        supportsLogin: adapter.supportsLogin,
+      },
+      counts: {
+        total: platformJobs.length,
+        queued: platformJobs.filter((j) => j.status === 'queued').length,
+        applied: platformJobs.filter((j) => j.status === 'applied').length,
+        waitingHuman: platformJobs.filter((j) =>
+          ['waiting_captcha', 'waiting_login', 'waiting_review'].includes(j.status),
+        ).length,
+      },
+    };
+  });
+}
+
+export function registerPlatformRoutes(
+  app: FastifyInstance,
+  store: DataStoreService,
+  runner: PlaywrightRunnerService,
+): void {
+  const requireAuth = createAuthGuard(store);
+
+  app.get('/api/platforms', { preHandler: [requireAuth] }, async (req) => {
+    const [connections, jobs] = await Promise.all([
+      store.getPlatforms(req.authUser!),
+      store.listJobs(req.authUser!),
+    ]);
+    return { platforms: serializePlatformSummary(connections, jobs) };
+  });
+
+  app.post('/api/platforms/:platform/select', { preHandler: [requireAuth] }, async (req, reply) => {
+    const parsedPlatform = PlatformSchema.safeParse((req.params as { platform?: string }).platform);
+    if (!parsedPlatform.success) {
+      return reply.code(400).send({
+        error: `Unsupported platform. Supported: ${PLATFORM_IDS.join(', ')}.`,
+      });
+    }
+    const [connections, jobs] = await Promise.all([
+      store.upsertPlatformConnection(req.authUser!, parsedPlatform.data, { isSelected: true }),
+      store.listJobs(req.authUser!),
+    ]);
+    return { selected: parsedPlatform.data, platforms: serializePlatformSummary(connections, jobs) };
+  });
+
+  app.post('/api/platforms/:platform/open-login', { preHandler: [requireAuth] }, async (req, reply) => {
+    const parsedPlatform = PlatformSchema.safeParse((req.params as { platform?: string }).platform);
+    if (!parsedPlatform.success) {
+      return reply.code(400).send({
+        error: `Unsupported platform. Supported: ${PLATFORM_IDS.join(', ')}.`,
+      });
+    }
+    const adapter = getPlatformAdapter(parsedPlatform.data);
+    if (!adapter.supportsLogin) {
+      return reply.code(400).send({
+        error: `${adapter.name} pages usually do not require a single shared login. Add direct career URLs in the workspace.`,
+      });
+    }
+    try {
+      const result = await runner.openPortalLogin(req.authUser!, parsedPlatform.data);
+      return {
+        opened: true,
+        platform: parsedPlatform.data,
+        url: result.url,
+        message: 'Sign in inside the visible browser window, then click "Save Portal Session".',
+      };
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : 'Unable to open browser login window';
+      return reply.code(500).send({ error: msg });
+    }
+  });
+
+  app.post('/api/platforms/:platform/save-session', { preHandler: [requireAuth] }, async (req, reply) => {
+    const parsedPlatform = PlatformSchema.safeParse((req.params as { platform?: string }).platform);
+    if (!parsedPlatform.success) {
+      return reply.code(400).send({
+        error: `Unsupported platform. Supported: ${PLATFORM_IDS.join(', ')}.`,
+      });
+    }
+    const saved = await runner.savePortalLoginSession(req.authUser!, parsedPlatform.data);
+    if (!saved) {
+      return reply.code(404).send({
+        error: 'No open login browser window found for this platform. Click "Open Portal Login" first.',
+      });
+    }
+    const [connections, jobs] = await Promise.all([
+      store.getPlatforms(req.authUser!),
+      store.listJobs(req.authUser!),
+    ]);
+    return { saved: true, platforms: serializePlatformSummary(connections, jobs) };
+  });
+
+  app.post('/api/platforms/:platform/search-jobs', { preHandler: [requireAuth] }, async (req, reply) => {
+    const parsedPlatform = PlatformSchema.safeParse((req.params as { platform?: string }).platform);
+    if (!parsedPlatform.success) {
+      return reply.code(400).send({
+        error: `Unsupported platform. Supported: ${PLATFORM_IDS.join(', ')}.`,
+      });
+    }
+    const parsedBody = SearchJobsSchema.safeParse(req.body);
+    if (!parsedBody.success) {
+      return reply.code(400).send({ error: 'Provide a job search query (e.g. "React Developer").' });
+    }
+
+    try {
+      const result = await runner.searchPortalJobs(req.authUser!, parsedPlatform.data, parsedBody.data);
+      let imported: unknown[] = [];
+      if (!result.blocked && result.jobs.length > 0 && parsedBody.data.autoQueue !== false) {
+        imported = await store.createJobs(
+          req.authUser!,
+          result.jobs.map((j) => ({ ...j, status: 'queued' as const })),
+        );
+      }
+      return {
+        blocked: result.blocked,
+        message: result.message,
+        foundCount: result.jobs.length,
+        importedCount: imported.length,
+        jobs: result.jobs,
+      };
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : 'Job search failed';
+      return reply.code(500).send({ error: msg });
+    }
+  });
+}

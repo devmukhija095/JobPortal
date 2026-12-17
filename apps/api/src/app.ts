@@ -1,0 +1,98 @@
+import cors from '@fastify/cors';
+import multipart from '@fastify/multipart';
+import fastifyStatic from '@fastify/static';
+import websocket from '@fastify/websocket';
+import Fastify, { type FastifyInstance } from 'fastify';
+import { existsSync } from 'node:fs';
+import path from 'node:path';
+import { ALLOWED_WEB_ORIGINS, REPO_ROOT } from './config/env.js';
+import { registerAuthRoutes } from './routes/auth.routes.js';
+import { registerHealthRoutes } from './routes/health.routes.js';
+import { registerJobRoutes } from './routes/jobs.routes.js';
+import { registerPlatformRoutes } from './routes/platforms.routes.js';
+import { registerProfileRoutes } from './routes/profile.routes.js';
+import { registerRunnerRoutes } from './routes/runner.routes.js';
+import { registerAgentRoutes } from './routes/agent.routes.js';
+import { BrowserAgentService } from './services/browser-agent.service.js';
+import { DataStoreService } from './services/data-store.service.js';
+import { PlaywrightRunnerService } from './services/playwright-runner.service.js';
+
+export interface BuildAppOptions {
+  logger?: boolean;
+  dataDir?: string;
+  webDistDir?: string;
+}
+
+export async function buildApp(options: BuildAppOptions = {}): Promise<{
+  app: FastifyInstance;
+  store: DataStoreService;
+  runner: PlaywrightRunnerService;
+}> {
+  const app = Fastify({ logger: options.logger ?? true });
+  const store = new DataStoreService({ dataDir: options.dataDir });
+  const runner = new PlaywrightRunnerService(store);
+  const agent = new BrowserAgentService(store);
+
+  await app.register(websocket);
+
+  await app.register(cors, {
+    origin: (origin, cb) => {
+      const normalized = origin?.replace(/\/+$/, '');
+      if (
+        !normalized ||
+        ALLOWED_WEB_ORIGINS.has(normalized) ||
+        /^https?:\/\/(localhost|127\.0\.0\.1)(:\d+)?$/i.test(normalized)
+      ) {
+        cb(null, true);
+        return;
+      }
+      cb(new Error('Origin not allowed by CORS'), false);
+    },
+    credentials: true,
+  });
+
+  await app.register(multipart, {
+    limits: {
+      fileSize: 5 * 1024 * 1024,
+      files: 1,
+    },
+  });
+
+  registerHealthRoutes(app, store);
+  registerAuthRoutes(app, store);
+  registerProfileRoutes(app, store);
+  registerPlatformRoutes(app, store, runner);
+  registerJobRoutes(app, store);
+  registerRunnerRoutes(app, store, runner);
+  registerAgentRoutes(app, store, agent);
+
+  const webDistDir = options.webDistDir ?? path.join(REPO_ROOT, 'apps', 'web', 'dist');
+  if (existsSync(path.join(webDistDir, 'index.html'))) {
+    await app.register(fastifyStatic, {
+      root: webDistDir,
+      prefix: '/',
+      wildcard: false,
+    });
+
+    app.setNotFoundHandler((req, reply) => {
+      const reqPath = (req.url || '/').split('?')[0];
+      if (reqPath === '/api' || reqPath.startsWith('/api/') || reqPath.startsWith('/assets/')) {
+        return reply.code(404).send({ error: 'Not found' });
+      }
+      if (req.method === 'GET' || req.method === 'HEAD') {
+        return reply.sendFile('index.html');
+      }
+      return reply.code(404).send({ error: 'Not found' });
+    });
+  }
+
+  app.addHook('onClose', async () => {
+    await agent.closeAll();
+  });
+
+  app.addHook('onClose', async () => {
+    await runner.closeAll();
+  });
+
+  return { app, store, runner };
+}

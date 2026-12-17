@@ -1,0 +1,243 @@
+@import "tailwindcss";
+
+:root {
+  color-scheme: light;
+  --gp-primary: #204887;
+  --gp-primary-hover: #173566;
+  --gp-primary-soft: #eaf1ff;
+  --gp-primary-tint: #f5f8ff;
+  --gp-canvas: #f5f7fb;
+  --gp-surface: #ffffff;
+  --gp-ink: #0f172a;
+  --gp-body: #475569;
+}
+
+html {
+  -webkit-font-smoothing: antialiased;
+  -moz-osx-font-smoothing: grayscale;
+}
+
+body {
+  margin: 0;
+  background-color: var(--gp-canvas);
+  background-image:
+    radial-gradient(ellipse 90% 42% at 50% -12%, rgba(32, 72, 135, 0.065), transparent 70%),
+    radial-gradient(circle at 85% 18%, rgba(133, 178, 249, 0.06), transparent 45%);
+  background-attachment: fixed;
+  color: var(--gp-ink);
+  font-family: Inter, ui-sans-serif, system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+}
+
+h1, h2, h3 {
+  text-wrap: balance;
+}
+
+p {
+  text-wrap: pretty;
+}
+
+/* Borderless tonal elevation surfaces (concentric with p-6 inner rounded-2xl regions) */
+.ap-card {
+  background-color: #ffffff;
+  border-radius: 1.5rem;
+  box-shadow:
+    0 1px 2px rgba(15, 23, 42, 0.03),
+    0 10px 30px -12px rgba(15, 23, 42, 0.07);
+}
+
+.ap-card-interactive {
+  background-color: #ffffff;
+  border-radius: 1.5rem;
+  box-shadow:
+    0 1px 2px rgba(15, 23, 42, 0.03),
+    0 8px 24px -12px rgba(15, 23, 42, 0.06);
+  transition-property: transform, box-shadow;
+  transition-duration: 240ms;
+  transition-timing-function: cubic-bezier(0.16, 1, 0.3, 1);
+}
+.ap-card-interactive:hover {
+  transform: translateY(-2px);
+  box-shadow:
+    0 2px 6px rgba(15, 23, 42, 0.04),
+    0 18px 38px -12px rgba(32, 72, 135, 0.14);
+}
+.ap-card-interactive:active {
+  transform: translateY(0) scale(0.992);
+}
+
+/* Apple / Linear style borderless tonal field */
+.ap-field {
+  width: 100%;
+  border-radius: 0.75rem;
+  border: 1px solid transparent;
+  background-color: #f1f5f9;
+  padding: 0.625rem 0.875rem;
+  font-size: 0.875rem;
+  line-height: 1.25rem;
+  color: #0f172a;
+  outline: none;
+  transition-property: background-color, border-color, box-shadow;
+  transition-duration: 160ms;
+  transition-timing-function: ease-out;
+}
+.ap-field::placeholder {
+  color: #94a3b8;
+}
+.ap-field:hover {
+  background-color: #e9eef6;
+}
+.ap-field:focus {
+  background-color: #ffffff;
+  border-color: rgba(32, 72, 135, 0.38);
+  box-shadow: 0 0 0 4px rgba(32, 72, 135, 0.08);
+}
+
+/* Tactile micro-press utility */
+.ap-press {
+  transition-property: transform, background-color, color, box-shadow;
+  transition-duration: 150ms;
+  transition-timing-function: cubic-bezier(0.16, 1, 0.3, 1);
+}
+.ap-press:active:not(:disabled) {
+  transform: scale(0.97);
+}
+
+/* Ultra-clean thin scrollbars */
+.ap-scroll {
+  scrollbar-width: thin;
+  scrollbar-color: rgba(148, 163, 184, 0.35) transparent;
+}
+.ap-scroll::-webkit-scrollbar {
+  width: 5px;
+  height: 5px;
+}
+.ap-scroll::-webkit-scrollbar-track {
+  background: transparent;
+}
+.ap-scroll::-webkit-scrollbar-thumb {
+  background: rgba(148, 163, 184, 0.35);
+  border-radius: 9999px;
+}
+.ap-scroll::-webkit-scrollbar-thumb:hover {
+  background: rgba(100, 116, 139, 0.55);
+}
+
+@keyframes gpShimmer {
+  0% {
+    background-position: -220% 0;
+  }
+  100% {
+    background-position: 220% 0;
+  }
+}
+
+.gp-skeleton {
+  background: linear-gradient(90deg, #e9eef6 22%, #f8fafd 48%, #e9eef6 74%);
+  background-size: 220% 100%;
+  animation: gpShimmer 1.45s ease-in-out infinite;
+  border-radius: 14px;
+}
+
+@keyframes gpFadeUp {
+  from {
+    opacity: 0;
+    transform: translateY(8px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+.gp-animate-fade-up {
+  animation: gpFadeUp 0.36s cubic-bezier(0.16, 1, 0.3, 1) both;
+}
+
+@keyframes rbPopIn {
+  0% {
+    opacity: 0;
+    transform: translateY(14px) scale(0.86);
+  }
+  100% {
+    opacity: 1;
+    transform: translateY(0) scale(1);
+  }
+}
+
+@keyframes rbSlideCardLeft {
+  0% {
+    opacity: 0;
+    transform: translate3d(-28px, 12px, 0) scale(0.95);
+  }
+  100% {
+    opacity: 1;
+    transform: translate3d(0, 0, 0) scale(1);
+  }
+}
+
+@keyframes rbSlideCardRight {
+  0% {
+    opacity: 0;
+    transform: translate3d(28px, 12px, 0) scale(0.95);
+  }
+  100% {
+    opacity: 1;
+    transform: translate3d(0, 0, 0) scale(1);
+  }
+}
+
+@keyframes rbStrokeDraw {
+  0% {
+    stroke-dashoffset: 180;
+    opacity: 0.2;
+  }
+  100% {
+    stroke-dashoffset: 0;
+    opacity: 1;
+  }
+}
+
+@keyframes rbProgressSweep {
+  0% {
+    transform: scaleX(0);
+  }
+  100% {
+    transform: scaleX(1);
+  }
+}
+
+@keyframes rbRingRipple {
+  0% {
+    transform: scale(0.8);
+    opacity: 0.55;
+  }
+  100% {
+    transform: scale(1.45);
+    opacity: 0;
+  }
+}
+
+.rb-pop-in {
+  animation: rbPopIn 0.58s cubic-bezier(0.22, 1.18, 0.36, 1) both;
+}
+
+.rb-card-left {
+  animation: rbSlideCardLeft 0.65s cubic-bezier(0.22, 1, 0.36, 1) 0.18s both;
+}
+
+.rb-card-right-1 {
+  animation: rbSlideCardRight 0.65s cubic-bezier(0.22, 1, 0.36, 1) 0.32s both;
+}
+
+.rb-card-right-2 {
+  animation: rbSlideCardRight 0.65s cubic-bezier(0.22, 1, 0.36, 1) 0.46s both;
+}
+
+.rb-stroke-draw {
+  stroke-dasharray: 180;
+  animation: rbStrokeDraw 0.9s cubic-bezier(0.4, 0, 0.2, 1) 0.15s both;
+}
+
+.rb-ring-ripple {
+  animation: rbRingRipple 1.6s cubic-bezier(0.22, 1, 0.36, 1) 0.35s infinite;
+}

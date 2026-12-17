@@ -1,0 +1,11 @@
+node_modules
+apps/*/node_modules
+apps/*/dist
+apps/api/.local-data
+.git
+.env
+.agents
+*.log
+*.tsbuildinfo
+.DS_Store
+Thumbs.db
