@@ -23,7 +23,7 @@ import {
   type LlmActionStep,
 } from './agent-llm.service.js';
 import { checkManualCaptchaCleared, detectPortalGate } from './captcha-detector.js';
-import type { DataStoreService } from './data-store.service.js';
+import type { DataStoreService, PortalStorageState } from './data-store.service.js';
 import { getPlatformAdapter } from './platform-registry.js';
 
 export type AgentSessionStatus =
@@ -1203,10 +1203,11 @@ export class BrowserAgentService {
       return this.toSnapshot(existing, true);
     }
 
-    const [profile, platforms, agentCfg] = await Promise.all([
+    const [profile, platforms, agentCfg, savedDbState] = await Promise.all([
       this.store.getProfile(user),
       this.store.getPlatforms(user),
       this.store.getAgentConfigView(user.id),
+      this.store.loadPortalSessionState(user, platform),
     ]);
     const adapter = getPlatformAdapter(platform);
     const conn = platforms.find((p) => p.platform === platform);
@@ -1215,9 +1216,12 @@ export class BrowserAgentService {
     const storageMtime = await getFileMtimeMs(sessionPath);
     const profileCookiesPath = await resolveProfileCookiesFile(profileDir);
     const profileCookiesMtime = profileCookiesPath ? await getFileMtimeMs(profileCookiesPath) : null;
-    const hasSavedStorage = storageMtime !== null;
+    const hasDbCookies = Boolean(savedDbState && savedDbState.cookies.length > 0);
+    const hasSavedStorage = hasDbCookies || storageMtime !== null;
     const hasProfileCookies = profileCookiesPath !== null;
-    const hasExistingSession = Boolean((conn?.sessionSaved || hasSavedStorage) && (hasSavedStorage || hasProfileCookies));
+    const hasExistingSession = Boolean(
+      (conn?.sessionSaved || hasSavedStorage) && (hasSavedStorage || hasProfileCookies),
+    );
 
     const session: ManagedSession = {
       key,
@@ -1274,15 +1278,40 @@ export class BrowserAgentService {
         .addInitScript('window.__name = window.__name || function(target) { return target; };')
         .catch(() => undefined);
 
-      // Import JSON cookies only when the Chrome profile has no Cookies file yet or the JSON file is strictly newer
-      const shouldImportJsonCookies =
-        hasSavedStorage && (!hasProfileCookies || (storageMtime ?? 0) > (profileCookiesMtime ?? 0) + 1000);
-      if (shouldImportJsonCookies) {
+      // Hydrate session cookies/origins from database (or local file) when profile lacks cookies or DB is newer
+      const shouldImportCookies =
+        hasSavedStorage &&
+        (this.store.mode !== 'local' || !hasProfileCookies || (storageMtime ?? 0) > (profileCookiesMtime ?? 0) + 1000);
+      if (shouldImportCookies) {
         try {
-          const raw = await fs.readFile(sessionPath, 'utf-8');
-          const parsed = JSON.parse(raw) as { cookies?: Array<Record<string, unknown>> };
-          if (Array.isArray(parsed.cookies) && parsed.cookies.length > 0) {
-            await context.addCookies(parsed.cookies as never).catch(() => undefined);
+          const stateToRestore =
+            savedDbState ??
+            (JSON.parse(await fs.readFile(sessionPath, 'utf-8')) as PortalStorageState);
+          if (Array.isArray(stateToRestore.cookies) && stateToRestore.cookies.length > 0) {
+            await context.addCookies(stateToRestore.cookies as never).catch(() => undefined);
+          }
+          if (Array.isArray(stateToRestore.origins) && stateToRestore.origins.length > 0) {
+            const originMap = Object.fromEntries(
+              stateToRestore.origins.map((entry) => [entry.origin, entry.localStorage ?? []]),
+            );
+            await context
+              .addInitScript((map) => {
+                try {
+                  const entries = (map as Record<string, Array<{ name: string; value: string }>>)[
+                    window.location.origin
+                  ];
+                  if (Array.isArray(entries)) {
+                    for (const item of entries) {
+                      if (item?.name && window.localStorage.getItem(item.name) === null) {
+                        window.localStorage.setItem(item.name, item.value);
+                      }
+                    }
+                  }
+                } catch {
+                  // ignore cross-origin storage errors
+                }
+              }, originMap)
+              .catch(() => undefined);
           }
         } catch {
           // ignore malformed legacy state
@@ -1576,18 +1605,28 @@ export class BrowserAgentService {
     return this.toSnapshot(session, true);
   }
 
+  private async persistContextStorageState(
+    user: AuthUser,
+    platform: PlatformName,
+    context: BrowserContext,
+    markSelected = false,
+  ): Promise<void> {
+    const state = (await context.storageState()) as PortalStorageState;
+    await this.store.savePortalSessionState(user, platform, state);
+    if (markSelected) {
+      await this.store.upsertPlatformConnection(user, platform, {
+        isSelected: true,
+        sessionSaved: true,
+        lastUsedAt: nowIso(),
+      });
+    }
+  }
+
   async saveSession(user: AuthUser, platform: PlatformName): Promise<AgentSessionSnapshot> {
     const session = await this.getActivePage(user, platform);
     if (!session.context) return this.toSnapshot(session, true);
 
-    const sessionPath = this.store.getSessionFilePath(user.id, platform);
-    await fs.mkdir(sessionPath.replace(/[\\/][^\\/]+$/, ''), { recursive: true });
-    await session.context.storageState({ path: sessionPath });
-    await this.store.upsertPlatformConnection(user, platform, {
-      isSelected: true,
-      sessionSaved: true,
-      lastUsedAt: nowIso(),
-    });
+    await this.persistContextStorageState(user, platform, session.context, true);
 
     session.sessionSaved = true;
     this.updatePlanStep(session, 'login', 'done', 'Cookies & session saved');
@@ -1599,7 +1638,7 @@ export class BrowserAgentService {
     this.pushMessage(session, {
       role: 'agent',
       kind: 'action',
-      text: `Saved your ${getPlatformAdapter(platform).name} login cookies locally. Tell me "Search jobs" or "Fill this form" whenever you're ready!`,
+      text: `Saved your ${getPlatformAdapter(platform).name} login cookies${this.store.mode === 'local' ? ' locally' : ' to database'}. Tell me "Search jobs" or "Fill this form" whenever you're ready!`,
     });
     this.emitState(session);
     return this.toSnapshot(session, true);
@@ -1615,11 +1654,10 @@ export class BrowserAgentService {
       );
     }
     const session = await this.getActivePage(user, platform);
-    const sessionPath = this.store.getSessionFilePath(user.id, platform);
     if (session.context) {
-      await fs.mkdir(sessionPath.replace(/[\\/][^\\/]+$/, ''), { recursive: true });
-      await session.context.storageState({ path: sessionPath }).catch(() => undefined);
+      await this.persistContextStorageState(user, platform, session.context, false).catch(() => undefined);
     }
+    const savedState = await this.store.loadPortalSessionState(user, platform);
     const targetUrl = session.currentUrl || getPlatformAdapter(platform).loginUrl;
     const browser = await chromium.launch({
       headless: false,
@@ -1627,17 +1665,11 @@ export class BrowserAgentService {
     });
     const ctx = await browser.newContext({
       viewport: { width: 1280, height: 820 },
-      storageState: (await exists(sessionPath)) ? sessionPath : undefined,
+      ...(savedState ? { storageState: savedState as never } : {}),
     });
     const persistExternalState = async () => {
       try {
-        await fs.mkdir(sessionPath.replace(/[\\/][^\\/]+$/, ''), { recursive: true });
-        await ctx.storageState({ path: sessionPath });
-        await this.store.upsertPlatformConnection(user, platform, {
-          isSelected: true,
-          sessionSaved: true,
-          lastUsedAt: nowIso(),
-        });
+        await this.persistContextStorageState(user, platform, ctx, true);
       } catch {
         // ignore if external browser already closed
       }
@@ -2521,16 +2553,9 @@ export class BrowserAgentService {
     if (!isStrictLoginUrl && canConfirmSignedIn && loginStep && loginStep.status !== 'done') {
       this.updatePlanStep(session, 'login', 'done', 'Signed in');
       if (session.context && !session.sessionSaved) {
-        const sessionPath = this.store.getSessionFilePath(session.user.id, session.platform);
-        await fs.mkdir(sessionPath.replace(/[\\/][^\\/]+$/, ''), { recursive: true }).catch(() => undefined);
-        await session.context.storageState({ path: sessionPath }).catch(() => undefined);
-        await this.store
-          .upsertPlatformConnection(session.user, session.platform, {
-            isSelected: true,
-            sessionSaved: true,
-            lastUsedAt: nowIso(),
-          })
-          .catch(() => undefined);
+        await this.persistContextStorageState(session.user, session.platform, session.context, true).catch(
+          () => undefined,
+        );
         session.sessionSaved = true;
       }
     }
@@ -5521,9 +5546,9 @@ export class BrowserAgentService {
     }
     if (session.context) {
       if (session.sessionSaved) {
-        const sessionPath = this.store.getSessionFilePath(userId, platform);
-        await fs.mkdir(sessionPath.replace(/[\\/][^\\/]+$/, ''), { recursive: true }).catch(() => undefined);
-        await session.context.storageState({ path: sessionPath }).catch(() => undefined);
+        await this.persistContextStorageState(session.user, platform, session.context, false).catch(
+          () => undefined,
+        );
       }
       await session.context.close().catch(() => undefined);
     }

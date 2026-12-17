@@ -64,7 +64,9 @@ async function request<T>(path: string, init: RequestInit = {}): Promise<T> {
 
 export const api = {
   health: () =>
-    request<{ status: string; storageMode: 'supabase' | 'local'; timestamp: string }>('/api/health'),
+    request<{ status: string; storageMode: 'postgres' | 'supabase' | 'local'; timestamp: string }>(
+      '/api/health',
+    ),
 
   signup: (email: string, password: string) =>
     request<{ user: AuthSession | null; needsEmailConfirmation: boolean }>('/api/auth/signup', {
@@ -79,7 +81,9 @@ export const api = {
     }),
 
   me: () =>
-    request<{ user: { id: string; email: string }; storageMode: 'supabase' | 'local' }>('/api/auth/me'),
+    request<{ user: { id: string; email: string }; storageMode: 'postgres' | 'supabase' | 'local' }>(
+      '/api/auth/me',
+    ),
 
   getProfile: () => request<{ profile: CandidateProfile }>('/api/profile'),
 

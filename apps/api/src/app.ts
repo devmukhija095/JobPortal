@@ -15,6 +15,7 @@ import { registerRunnerRoutes } from './routes/runner.routes.js';
 import { registerAgentRoutes } from './routes/agent.routes.js';
 import { BrowserAgentService } from './services/browser-agent.service.js';
 import { DataStoreService } from './services/data-store.service.js';
+import type { PgPoolLike } from './services/postgres-store.service.js';
 import { PlaywrightRunnerService } from './services/playwright-runner.service.js';
 
 function normalizeHost(raw: unknown): string {
@@ -45,6 +46,8 @@ function isAllowedCorsOrigin(originHeader: string, requestHost: string): boolean
 export interface BuildAppOptions {
   logger?: boolean;
   dataDir?: string;
+  databaseUrl?: string;
+  pgPool?: PgPoolLike;
   webDistDir?: string;
 }
 
@@ -54,7 +57,12 @@ export async function buildApp(options: BuildAppOptions = {}): Promise<{
   runner: PlaywrightRunnerService;
 }> {
   const app = Fastify({ logger: options.logger ?? true });
-  const store = new DataStoreService({ dataDir: options.dataDir });
+  const store = new DataStoreService({
+    dataDir: options.dataDir,
+    databaseUrl: options.databaseUrl,
+    pgPool: options.pgPool,
+  });
+  await store.init();
   const runner = new PlaywrightRunnerService(store);
   const agent = new BrowserAgentService(store);
 
@@ -114,6 +122,10 @@ export async function buildApp(options: BuildAppOptions = {}): Promise<{
 
   app.addHook('onClose', async () => {
     await runner.closeAll();
+  });
+
+  app.addHook('onClose', async () => {
+    await store.close();
   });
 
   return { app, store, runner };

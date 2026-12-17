@@ -1,0 +1,1022 @@
+import crypto from 'node:crypto';
+import pg, { type PoolConfig, type QueryResultRow } from 'pg';
+import {
+  PLATFORM_IDS,
+  type AgentConfigView,
+  type AgentProviderId,
+  type AgentTrainedAnswer,
+  type ApplyEvent,
+  type ApplyRun,
+  type AuthUser,
+  type CandidateProfile,
+  type JobOpening,
+  type JobStatus,
+  type PlatformConnection,
+  type PlatformName,
+} from '../types.js';
+import {
+  decryptSecret,
+  defaultProfile,
+  encryptSecret,
+  hashPassword,
+  mapEventRow,
+  mapJobRow,
+  mapProfileRow,
+  mapRunRow,
+  mapTrainedAnswerRow,
+  maskSecret,
+  normalizeAgentProvider,
+  normalizePlatform,
+  signAuthToken,
+  toIsoString,
+  verifyAuthToken,
+  verifyPassword,
+  type PortalStorageState,
+} from './data-store.helpers.js';
+
+const { Pool } = pg;
+
+export interface PgPoolLike {
+  query<R extends QueryResultRow = Record<string, unknown>>(
+    text: string,
+    values?: unknown[],
+  ): Promise<{ rows: R[]; rowCount: number | null }>;
+  end(): Promise<void>;
+}
+
+const SCHEMA_STATEMENTS = [
+  `CREATE TABLE IF NOT EXISTS public.app_users (
+    id uuid PRIMARY KEY,
+    email text NOT NULL UNIQUE,
+    password_hash text NOT NULL,
+    created_at timestamptz NOT NULL DEFAULT now()
+  )`,
+  `CREATE TABLE IF NOT EXISTS public.profiles (
+    user_id uuid PRIMARY KEY REFERENCES public.app_users(id) ON DELETE CASCADE,
+    full_name text NOT NULL DEFAULT '',
+    email text NOT NULL DEFAULT '',
+    phone text NOT NULL DEFAULT '',
+    location text NOT NULL DEFAULT '',
+    date_of_birth text NOT NULL DEFAULT '',
+    gender text NOT NULL DEFAULT '',
+    nationality text NOT NULL DEFAULT '',
+    languages_known text NOT NULL DEFAULT '',
+    street_address text NOT NULL DEFAULT '',
+    state text NOT NULL DEFAULT '',
+    country text NOT NULL DEFAULT '',
+    postal_code text NOT NULL DEFAULT '',
+    headline text NOT NULL DEFAULT '',
+    current_company text NOT NULL DEFAULT '',
+    years_experience double precision NOT NULL DEFAULT 0,
+    skills text[] NOT NULL DEFAULT '{}',
+    current_ctc text NOT NULL DEFAULT '',
+    expected_ctc text NOT NULL DEFAULT '',
+    notice_period text NOT NULL DEFAULT '',
+    highest_degree text NOT NULL DEFAULT '',
+    field_of_study text NOT NULL DEFAULT '',
+    university text NOT NULL DEFAULT '',
+    graduation_year text NOT NULL DEFAULT '',
+    cgpa_or_percentage text NOT NULL DEFAULT '',
+    work_authorization text NOT NULL DEFAULT '',
+    requires_sponsorship boolean NOT NULL DEFAULT false,
+    willing_to_relocate boolean NOT NULL DEFAULT true,
+    work_mode_preference text NOT NULL DEFAULT '',
+    disability_status text NOT NULL DEFAULT '',
+    veteran_status text NOT NULL DEFAULT '',
+    linkedin_url text NOT NULL DEFAULT '',
+    github_url text NOT NULL DEFAULT '',
+    portfolio_url text NOT NULL DEFAULT '',
+    summary text NOT NULL DEFAULT '',
+    achievements text[] NOT NULL DEFAULT '{}',
+    preferred_roles text[] NOT NULL DEFAULT '{}',
+    preferred_locations text[] NOT NULL DEFAULT '{}',
+    resume_path text NOT NULL DEFAULT '',
+    resume_filename text NOT NULL DEFAULT '',
+    resume_mime text NOT NULL DEFAULT '',
+    resume_size integer NOT NULL DEFAULT 0,
+    created_at timestamptz NOT NULL DEFAULT now(),
+    updated_at timestamptz NOT NULL DEFAULT now()
+  )`,
+  `CREATE TABLE IF NOT EXISTS public.resume_files (
+    user_id uuid PRIMARY KEY REFERENCES public.app_users(id) ON DELETE CASCADE,
+    filename text NOT NULL,
+    mime_type text NOT NULL,
+    size_bytes integer NOT NULL,
+    file_data bytea NOT NULL,
+    updated_at timestamptz NOT NULL DEFAULT now()
+  )`,
+  `CREATE TABLE IF NOT EXISTS public.platform_connections (
+    user_id uuid NOT NULL REFERENCES public.app_users(id) ON DELETE CASCADE,
+    platform text NOT NULL,
+    is_selected boolean NOT NULL DEFAULT false,
+    session_saved boolean NOT NULL DEFAULT false,
+    last_used_at timestamptz,
+    updated_at timestamptz NOT NULL DEFAULT now(),
+    PRIMARY KEY (user_id, platform)
+  )`,
+  `CREATE TABLE IF NOT EXISTS public.portal_sessions (
+    user_id uuid NOT NULL REFERENCES public.app_users(id) ON DELETE CASCADE,
+    platform text NOT NULL,
+    storage_state jsonb NOT NULL,
+    updated_at timestamptz NOT NULL DEFAULT now(),
+    PRIMARY KEY (user_id, platform)
+  )`,
+  `CREATE TABLE IF NOT EXISTS public.job_openings (
+    id uuid PRIMARY KEY,
+    user_id uuid NOT NULL REFERENCES public.app_users(id) ON DELETE CASCADE,
+    platform text NOT NULL,
+    title text NOT NULL,
+    company text NOT NULL DEFAULT '',
+    location text NOT NULL DEFAULT '',
+    salary text NOT NULL DEFAULT '',
+    recruiter_contact text NOT NULL DEFAULT '',
+    job_url text NOT NULL,
+    external_id text NOT NULL DEFAULT '',
+    description text NOT NULL DEFAULT '',
+    status text NOT NULL DEFAULT 'queued',
+    notes text NOT NULL DEFAULT '',
+    applied_at timestamptz,
+    created_at timestamptz NOT NULL DEFAULT now(),
+    updated_at timestamptz NOT NULL DEFAULT now(),
+    UNIQUE (user_id, platform, job_url)
+  )`,
+  `CREATE INDEX IF NOT EXISTS idx_job_openings_user_platform
+    ON public.job_openings (user_id, platform, status)`,
+  `CREATE TABLE IF NOT EXISTS public.apply_runs (
+    id uuid PRIMARY KEY,
+    user_id uuid NOT NULL REFERENCES public.app_users(id) ON DELETE CASCADE,
+    platform text NOT NULL,
+    status text NOT NULL DEFAULT 'idle',
+    total_jobs integer NOT NULL DEFAULT 0,
+    completed_jobs integer NOT NULL DEFAULT 0,
+    applied_count integer NOT NULL DEFAULT 0,
+    captcha_paused_count integer NOT NULL DEFAULT 0,
+    current_job_id uuid,
+    started_at timestamptz NOT NULL DEFAULT now(),
+    finished_at timestamptz
+  )`,
+  `CREATE TABLE IF NOT EXISTS public.apply_events (
+    id uuid PRIMARY KEY,
+    run_id uuid NOT NULL REFERENCES public.apply_runs(id) ON DELETE CASCADE,
+    job_id uuid,
+    user_id uuid NOT NULL REFERENCES public.app_users(id) ON DELETE CASCADE,
+    level text NOT NULL DEFAULT 'info',
+    event_type text NOT NULL,
+    message text NOT NULL,
+    created_at timestamptz NOT NULL DEFAULT now()
+  )`,
+  `CREATE TABLE IF NOT EXISTS public.agent_configs (
+    user_id uuid PRIMARY KEY REFERENCES public.app_users(id) ON DELETE CASCADE,
+    provider text NOT NULL DEFAULT 'builtin',
+    model text NOT NULL DEFAULT '',
+    base_url text NOT NULL DEFAULT '',
+    encrypted_api_key text NOT NULL DEFAULT '',
+    updated_at timestamptz NOT NULL DEFAULT now()
+  )`,
+  `CREATE TABLE IF NOT EXISTS public.trained_answers (
+    id uuid PRIMARY KEY,
+    user_id uuid NOT NULL REFERENCES public.app_users(id) ON DELETE CASCADE,
+    question_pattern text NOT NULL,
+    answer text NOT NULL,
+    category text NOT NULL DEFAULT 'custom',
+    match_mode text NOT NULL DEFAULT 'contains',
+    platform_scope text NOT NULL DEFAULT 'global',
+    confidence double precision NOT NULL DEFAULT 0.7,
+    hit_count integer NOT NULL DEFAULT 0,
+    updated_at timestamptz NOT NULL DEFAULT now(),
+    UNIQUE (user_id, question_pattern, platform_scope)
+  )`,
+];
+
+function resolvePoolConfig(databaseUrl: string): PoolConfig {
+  const parsed = new URL(databaseUrl);
+  const host = parsed.hostname.toLowerCase();
+  const sslMode = parsed.searchParams.get('sslmode')?.toLowerCase() ?? '';
+  const isInternal =
+    host === 'localhost' ||
+    host === '127.0.0.1' ||
+    host === '::1' ||
+    host.endsWith('.railway.internal') ||
+    host.endsWith('.internal');
+  const useSsl =
+    sslMode === 'require' ||
+    sslMode === 'verify-ca' ||
+    sslMode === 'verify-full' ||
+    (!isInternal && sslMode !== 'disable');
+
+  return {
+    connectionString: databaseUrl,
+    max: 10,
+    idleTimeoutMillis: 30_000,
+    connectionTimeoutMillis: 15_000,
+    ...(useSsl ? { ssl: { rejectUnauthorized: false } } : {}),
+  };
+}
+
+/** Direct PostgreSQL persistence backend storing accounts, profiles, resumes, sessions, jobs, runs, and instincts. */
+export class PostgresStoreService {
+  private readonly pool: PgPoolLike;
+  private readyPromise: Promise<void> | null = null;
+
+  constructor(options: { databaseUrl: string; pool?: PgPoolLike }) {
+    this.pool = options.pool ?? new Pool(resolvePoolConfig(options.databaseUrl));
+  }
+
+  async ensureReady(): Promise<void> {
+    if (!this.readyPromise) {
+      this.readyPromise = (async () => {
+        for (const stmt of SCHEMA_STATEMENTS) {
+          await this.pool.query(stmt);
+        }
+      })().catch((err) => {
+        this.readyPromise = null;
+        throw err;
+      });
+    }
+    await this.readyPromise;
+  }
+
+  async close(): Promise<void> {
+    await this.pool.end().catch(() => undefined);
+  }
+
+  async signUp(
+    email: string,
+    password: string,
+  ): Promise<{ user: AuthUser; needsEmailConfirmation: boolean }> {
+    await this.ensureReady();
+    const cleanEmail = email.trim().toLowerCase();
+    const existing = await this.pool.query<{ id: string }>(
+      'SELECT id FROM public.app_users WHERE email = $1 LIMIT 1',
+      [cleanEmail],
+    );
+    if (existing.rows.length > 0) {
+      throw new Error('An account with this email already exists');
+    }
+
+    const userId = crypto.randomUUID();
+    const now = new Date().toISOString();
+    await this.pool.query(
+      'INSERT INTO public.app_users (id, email, password_hash, created_at) VALUES ($1, $2, $3, $4)',
+      [userId, cleanEmail, hashPassword(password), now],
+    );
+    await this.pool.query(
+      'INSERT INTO public.profiles (user_id, email, created_at, updated_at) VALUES ($1, $2, $3, $3) ON CONFLICT (user_id) DO NOTHING',
+      [userId, cleanEmail, now],
+    );
+
+    return {
+      user: {
+        id: userId,
+        email: cleanEmail,
+        accessToken: signAuthToken(userId, cleanEmail),
+      },
+      needsEmailConfirmation: false,
+    };
+  }
+
+  async login(email: string, password: string): Promise<AuthUser> {
+    await this.ensureReady();
+    const cleanEmail = email.trim().toLowerCase();
+    const res = await this.pool.query<{ id: string; email: string; password_hash: string }>(
+      'SELECT id, email, password_hash FROM public.app_users WHERE email = $1 LIMIT 1',
+      [cleanEmail],
+    );
+    const found = res.rows[0];
+    if (!found || !verifyPassword(password, found.password_hash)) {
+      throw new Error('Invalid email or password');
+    }
+    return {
+      id: found.id,
+      email: found.email,
+      accessToken: signAuthToken(found.id, found.email),
+    };
+  }
+
+  async verifyToken(token: string): Promise<AuthUser | null> {
+    if (!token) return null;
+    const verified = verifyAuthToken(token);
+    if (!verified) return null;
+    await this.ensureReady();
+    const res = await this.pool.query<{ id: string; email: string }>(
+      'SELECT id, email FROM public.app_users WHERE id = $1 LIMIT 1',
+      [verified.id],
+    );
+    const row = res.rows[0];
+    if (!row) return null;
+    return { id: row.id, email: row.email, accessToken: token };
+  }
+
+  async getProfile(user: AuthUser): Promise<CandidateProfile> {
+    await this.ensureReady();
+    const res = await this.pool.query(
+      'SELECT * FROM public.profiles WHERE user_id = $1 LIMIT 1',
+      [user.id],
+    );
+    if (res.rows[0]) {
+      return mapProfileRow(res.rows[0]);
+    }
+    const fresh = defaultProfile(user.id, user.email);
+    await this.pool.query(
+      'INSERT INTO public.profiles (user_id, email, updated_at) VALUES ($1, $2, $3) ON CONFLICT (user_id) DO NOTHING',
+      [fresh.userId, fresh.email, fresh.updatedAt],
+    );
+    return fresh;
+  }
+
+  async upsertProfile(
+    user: AuthUser,
+    patch: Partial<Omit<CandidateProfile, 'userId' | 'updatedAt'>>,
+  ): Promise<CandidateProfile> {
+    await this.ensureReady();
+    const current = await this.getProfile(user);
+    const merged: CandidateProfile = {
+      ...current,
+      ...patch,
+      userId: user.id,
+      updatedAt: new Date().toISOString(),
+    };
+
+    const res = await this.pool.query(
+      `INSERT INTO public.profiles (
+        user_id, full_name, email, phone, location, date_of_birth, gender, nationality,
+        languages_known, street_address, state, country, postal_code, headline, current_company,
+        years_experience, skills, current_ctc, expected_ctc, notice_period, highest_degree,
+        field_of_study, university, graduation_year, cgpa_or_percentage, work_authorization,
+        requires_sponsorship, willing_to_relocate, work_mode_preference, disability_status,
+        veteran_status, linkedin_url, github_url, portfolio_url, summary, achievements,
+        preferred_roles, preferred_locations, resume_path, resume_filename, resume_mime,
+        resume_size, updated_at
+      ) VALUES (
+        $1, $2, $3, $4, $5, $6, $7, $8,
+        $9, $10, $11, $12, $13, $14, $15,
+        $16, $17, $18, $19, $20, $21,
+        $22, $23, $24, $25, $26,
+        $27, $28, $29, $30,
+        $31, $32, $33, $34, $35, $36,
+        $37, $38, $39, $40, $41,
+        $42, $43
+      )
+      ON CONFLICT (user_id) DO UPDATE SET
+        full_name = EXCLUDED.full_name,
+        email = EXCLUDED.email,
+        phone = EXCLUDED.phone,
+        location = EXCLUDED.location,
+        date_of_birth = EXCLUDED.date_of_birth,
+        gender = EXCLUDED.gender,
+        nationality = EXCLUDED.nationality,
+        languages_known = EXCLUDED.languages_known,
+        street_address = EXCLUDED.street_address,
+        state = EXCLUDED.state,
+        country = EXCLUDED.country,
+        postal_code = EXCLUDED.postal_code,
+        headline = EXCLUDED.headline,
+        current_company = EXCLUDED.current_company,
+        years_experience = EXCLUDED.years_experience,
+        skills = EXCLUDED.skills,
+        current_ctc = EXCLUDED.current_ctc,
+        expected_ctc = EXCLUDED.expected_ctc,
+        notice_period = EXCLUDED.notice_period,
+        highest_degree = EXCLUDED.highest_degree,
+        field_of_study = EXCLUDED.field_of_study,
+        university = EXCLUDED.university,
+        graduation_year = EXCLUDED.graduation_year,
+        cgpa_or_percentage = EXCLUDED.cgpa_or_percentage,
+        work_authorization = EXCLUDED.work_authorization,
+        requires_sponsorship = EXCLUDED.requires_sponsorship,
+        willing_to_relocate = EXCLUDED.willing_to_relocate,
+        work_mode_preference = EXCLUDED.work_mode_preference,
+        disability_status = EXCLUDED.disability_status,
+        veteran_status = EXCLUDED.veteran_status,
+        linkedin_url = EXCLUDED.linkedin_url,
+        github_url = EXCLUDED.github_url,
+        portfolio_url = EXCLUDED.portfolio_url,
+        summary = EXCLUDED.summary,
+        achievements = EXCLUDED.achievements,
+        preferred_roles = EXCLUDED.preferred_roles,
+        preferred_locations = EXCLUDED.preferred_locations,
+        resume_path = EXCLUDED.resume_path,
+        resume_filename = EXCLUDED.resume_filename,
+        resume_mime = EXCLUDED.resume_mime,
+        resume_size = EXCLUDED.resume_size,
+        updated_at = EXCLUDED.updated_at
+      RETURNING *`,
+      [
+        user.id,
+        merged.fullName,
+        merged.email,
+        merged.phone,
+        merged.location,
+        merged.dateOfBirth,
+        merged.gender,
+        merged.nationality,
+        merged.languagesKnown,
+        merged.streetAddress,
+        merged.state,
+        merged.country,
+        merged.postalCode,
+        merged.headline,
+        merged.currentCompany,
+        merged.yearsExperience,
+        merged.skills,
+        merged.currentCtc,
+        merged.expectedCtc,
+        merged.noticePeriod,
+        merged.highestDegree,
+        merged.fieldOfStudy,
+        merged.university,
+        merged.graduationYear,
+        merged.cgpaOrPercentage,
+        merged.workAuthorization,
+        merged.requiresSponsorship,
+        merged.willingToRelocate,
+        merged.workModePreference,
+        merged.disabilityStatus,
+        merged.veteranStatus,
+        merged.linkedinUrl,
+        merged.githubUrl,
+        merged.portfolioUrl,
+        merged.summary,
+        merged.achievements,
+        merged.preferredRoles,
+        merged.preferredLocations,
+        merged.resumePath,
+        merged.resumeFilename,
+        merged.resumeMime,
+        merged.resumeSize,
+        merged.updatedAt,
+      ],
+    );
+    return res.rows[0] ? mapProfileRow(res.rows[0]) : merged;
+  }
+
+  async saveResumeFile(
+    user: AuthUser,
+    file: { safeName: string; mimeType: string; buffer: Buffer },
+  ): Promise<CandidateProfile> {
+    await this.ensureReady();
+    const now = new Date().toISOString();
+    await this.pool.query(
+      `INSERT INTO public.resume_files (user_id, filename, mime_type, size_bytes, file_data, updated_at)
+       VALUES ($1, $2, $3, $4, $5, $6)
+       ON CONFLICT (user_id) DO UPDATE SET
+         filename = EXCLUDED.filename,
+         mime_type = EXCLUDED.mime_type,
+         size_bytes = EXCLUDED.size_bytes,
+         file_data = EXCLUDED.file_data,
+         updated_at = EXCLUDED.updated_at`,
+      [user.id, file.safeName, file.mimeType, file.buffer.length, file.buffer, now],
+    );
+
+    return this.upsertProfile(user, {
+      resumePath: `db://resume_files/${user.id}/${file.safeName}`,
+      resumeFilename: file.safeName,
+      resumeMime: file.mimeType,
+      resumeSize: file.buffer.length,
+    });
+  }
+
+  async readResumeFile(
+    userId: string,
+  ): Promise<{ buffer: Buffer; filename: string; mimeType: string } | null> {
+    await this.ensureReady();
+    const res = await this.pool.query<{
+      filename: string;
+      mime_type: string;
+      file_data: Buffer;
+    }>(
+      'SELECT filename, mime_type, file_data FROM public.resume_files WHERE user_id = $1 LIMIT 1',
+      [userId],
+    );
+    const row = res.rows[0];
+    if (!row || !row.file_data) return null;
+    const buffer = Buffer.isBuffer(row.file_data) ? row.file_data : Buffer.from(row.file_data);
+    return {
+      buffer,
+      filename: row.filename || 'resume.pdf',
+      mimeType: row.mime_type || 'application/octet-stream',
+    };
+  }
+
+  async getPlatforms(user: AuthUser): Promise<PlatformConnection[]> {
+    await this.ensureReady();
+    const [connRes, sessRes] = await Promise.all([
+      this.pool.query(
+        'SELECT user_id, platform, is_selected, session_saved, last_used_at FROM public.platform_connections WHERE user_id = $1',
+        [user.id],
+      ),
+      this.pool.query<{ platform: string }>(
+        'SELECT platform FROM public.portal_sessions WHERE user_id = $1',
+        [user.id],
+      ),
+    ]);
+
+    const savedSet = new Set(sessRes.rows.map((r) => normalizePlatform(r.platform)));
+    const rows: PlatformConnection[] = connRes.rows.map((r) => ({
+      userId: String(r.user_id),
+      platform: normalizePlatform(r.platform),
+      isSelected: Boolean(r.is_selected),
+      sessionSaved: Boolean(r.session_saved),
+      lastUsedAt: r.last_used_at ? toIsoString(r.last_used_at) : null,
+    }));
+
+    return PLATFORM_IDS.map((platform) => {
+      const existing = rows.find((r) => r.platform === platform);
+      return {
+        userId: user.id,
+        platform,
+        isSelected: existing?.isSelected ?? false,
+        sessionSaved: Boolean(existing?.sessionSaved || savedSet.has(platform)),
+        lastUsedAt: existing?.lastUsedAt ?? null,
+      };
+    });
+  }
+
+  async upsertPlatformConnection(
+    user: AuthUser,
+    platform: PlatformName,
+    patch: { isSelected?: boolean; sessionSaved?: boolean; lastUsedAt?: string | null },
+  ): Promise<PlatformConnection[]> {
+    await this.ensureReady();
+    const now = new Date().toISOString();
+
+    if (patch.isSelected) {
+      await this.pool.query(
+        'UPDATE public.platform_connections SET is_selected = (platform = $2), updated_at = $3 WHERE user_id = $1',
+        [user.id, platform, now],
+      );
+    }
+
+    await this.pool.query(
+      `INSERT INTO public.platform_connections (user_id, platform, is_selected, session_saved, last_used_at, updated_at)
+       VALUES ($1, $2, $3, $4, $5, $6)
+       ON CONFLICT (user_id, platform) DO UPDATE SET
+         is_selected = CASE WHEN $7::boolean THEN $3 ELSE public.platform_connections.is_selected END,
+         session_saved = COALESCE($8::boolean, public.platform_connections.session_saved),
+         last_used_at = COALESCE($9::timestamptz, public.platform_connections.last_used_at),
+         updated_at = $6`,
+      [
+        user.id,
+        platform,
+        Boolean(patch.isSelected),
+        patch.sessionSaved ?? false,
+        patch.lastUsedAt ?? null,
+        now,
+        patch.isSelected !== undefined,
+        patch.sessionSaved ?? null,
+        patch.lastUsedAt ?? null,
+      ],
+    );
+
+    return this.getPlatforms(user);
+  }
+
+  async savePortalSession(
+    user: AuthUser,
+    platform: PlatformName,
+    state: PortalStorageState,
+  ): Promise<void> {
+    await this.ensureReady();
+    const now = new Date().toISOString();
+    await this.pool.query(
+      `INSERT INTO public.portal_sessions (user_id, platform, storage_state, updated_at)
+       VALUES ($1, $2, $3::jsonb, $4)
+       ON CONFLICT (user_id, platform) DO UPDATE SET
+         storage_state = EXCLUDED.storage_state,
+         updated_at = EXCLUDED.updated_at`,
+      [user.id, platform, JSON.stringify(state), now],
+    );
+  }
+
+  async loadPortalSession(userId: string, platform: PlatformName): Promise<PortalStorageState | null> {
+    await this.ensureReady();
+    const res = await this.pool.query<{ storage_state: PortalStorageState }>(
+      'SELECT storage_state FROM public.portal_sessions WHERE user_id = $1 AND platform = $2 LIMIT 1',
+      [userId, platform],
+    );
+    const raw = res.rows[0]?.storage_state;
+    if (!raw || typeof raw !== 'object') return null;
+    return {
+      cookies: Array.isArray(raw.cookies) ? raw.cookies : [],
+      origins: Array.isArray(raw.origins) ? raw.origins : undefined,
+    };
+  }
+
+  async listJobs(
+    user: AuthUser,
+    filters: { platform?: PlatformName; status?: JobStatus } = {},
+  ): Promise<JobOpening[]> {
+    await this.ensureReady();
+    const params: unknown[] = [user.id];
+    const where: string[] = ['user_id = $1'];
+    if (filters.platform) {
+      params.push(filters.platform);
+      where.push(`platform = $${params.length}`);
+    }
+    if (filters.status) {
+      params.push(filters.status);
+      where.push(`status = $${params.length}`);
+    }
+    const res = await this.pool.query(
+      `SELECT * FROM public.job_openings WHERE ${where.join(' AND ')} ORDER BY created_at DESC`,
+      params,
+    );
+    return res.rows.map((r) => mapJobRow(r));
+  }
+
+  async getJob(user: AuthUser, jobId: string): Promise<JobOpening | null> {
+    await this.ensureReady();
+    const res = await this.pool.query(
+      'SELECT * FROM public.job_openings WHERE id = $1 AND user_id = $2 LIMIT 1',
+      [jobId, user.id],
+    );
+    return res.rows[0] ? mapJobRow(res.rows[0]) : null;
+  }
+
+  async createJobs(
+    user: AuthUser,
+    items: Array<{
+      platform: PlatformName;
+      title: string;
+      company?: string;
+      location?: string;
+      salary?: string;
+      recruiterContact?: string;
+      jobUrl: string;
+      externalId?: string;
+      description?: string;
+      status?: JobStatus;
+      notes?: string;
+    }>,
+  ): Promise<JobOpening[]> {
+    await this.ensureReady();
+    const existing = await this.listJobs(user);
+    const seen = new Set(existing.map((j) => `${j.platform}:${j.jobUrl}`));
+    const now = new Date().toISOString();
+
+    const created: JobOpening[] = [];
+    for (const item of items) {
+      const key = `${item.platform}:${item.jobUrl}`;
+      if (seen.has(key)) continue;
+      seen.add(key);
+
+      const id = crypto.randomUUID();
+      const res = await this.pool.query(
+        `INSERT INTO public.job_openings (
+          id, user_id, platform, title, company, location, salary, recruiter_contact,
+          job_url, external_id, description, status, notes, created_at, updated_at
+        ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $14)
+        ON CONFLICT (user_id, platform, job_url) DO NOTHING
+        RETURNING *`,
+        [
+          id,
+          user.id,
+          item.platform,
+          item.title,
+          item.company ?? '',
+          item.location ?? '',
+          item.salary ?? '',
+          item.recruiterContact ?? '',
+          item.jobUrl,
+          item.externalId ?? '',
+          item.description ?? '',
+          item.status ?? 'queued',
+          item.notes ?? '',
+          now,
+        ],
+      );
+      if (res.rows[0]) {
+        created.push(mapJobRow(res.rows[0]));
+      }
+    }
+    return created;
+  }
+
+  async updateJob(
+    user: AuthUser,
+    jobId: string,
+    patch: Partial<
+      Pick<
+        JobOpening,
+        'status' | 'notes' | 'title' | 'company' | 'location' | 'recruiterContact' | 'appliedAt'
+      >
+    >,
+  ): Promise<JobOpening | null> {
+    await this.ensureReady();
+    const now = new Date().toISOString();
+    const appliedAt =
+      patch.status === 'applied' ? (patch.appliedAt ?? now) : patch.appliedAt;
+
+    const sets: string[] = ['updated_at = $3'];
+    const params: unknown[] = [jobId, user.id, now];
+
+    const addField = (col: string, val: unknown) => {
+      if (val !== undefined) {
+        params.push(val);
+        sets.push(`${col} = $${params.length}`);
+      }
+    };
+    addField('status', patch.status);
+    addField('notes', patch.notes);
+    addField('title', patch.title);
+    addField('company', patch.company);
+    addField('location', patch.location);
+    addField('recruiter_contact', patch.recruiterContact);
+    addField('applied_at', appliedAt);
+
+    const res = await this.pool.query(
+      `UPDATE public.job_openings SET ${sets.join(', ')} WHERE id = $1 AND user_id = $2 RETURNING *`,
+      params,
+    );
+    return res.rows[0] ? mapJobRow(res.rows[0]) : null;
+  }
+
+  async deleteJob(user: AuthUser, jobId: string): Promise<boolean> {
+    await this.ensureReady();
+    const res = await this.pool.query(
+      'DELETE FROM public.job_openings WHERE id = $1 AND user_id = $2',
+      [jobId, user.id],
+    );
+    return (res.rowCount ?? 0) > 0;
+  }
+
+  async createRun(user: AuthUser, platform: PlatformName, totalJobs: number): Promise<ApplyRun> {
+    await this.ensureReady();
+    const now = new Date().toISOString();
+    const res = await this.pool.query(
+      `INSERT INTO public.apply_runs (id, user_id, platform, status, total_jobs, started_at)
+       VALUES ($1, $2, $3, 'running', $4, $5)
+       RETURNING *`,
+      [crypto.randomUUID(), user.id, platform, totalJobs, now],
+    );
+    return mapRunRow(res.rows[0]);
+  }
+
+  async updateRun(user: AuthUser, runId: string, patch: Partial<ApplyRun>): Promise<ApplyRun | null> {
+    await this.ensureReady();
+    const sets: string[] = [];
+    const params: unknown[] = [runId, user.id];
+
+    const addField = (col: string, val: unknown) => {
+      if (val !== undefined) {
+        params.push(val);
+        sets.push(`${col} = $${params.length}`);
+      }
+    };
+    addField('status', patch.status);
+    addField('completed_jobs', patch.completedJobs);
+    addField('applied_count', patch.appliedCount);
+    addField('captcha_paused_count', patch.captchaPausedCount);
+    addField('current_job_id', patch.currentJobId);
+    addField('finished_at', patch.finishedAt);
+
+    if (sets.length === 0) {
+      const existing = await this.pool.query(
+        'SELECT * FROM public.apply_runs WHERE id = $1 AND user_id = $2 LIMIT 1',
+        [runId, user.id],
+      );
+      return existing.rows[0] ? mapRunRow(existing.rows[0]) : null;
+    }
+
+    const res = await this.pool.query(
+      `UPDATE public.apply_runs SET ${sets.join(', ')} WHERE id = $1 AND user_id = $2 RETURNING *`,
+      params,
+    );
+    return res.rows[0] ? mapRunRow(res.rows[0]) : null;
+  }
+
+  async addRunEvent(
+    user: AuthUser,
+    input: {
+      runId: string;
+      jobId?: string | null;
+      level: ApplyEvent['level'];
+      eventType: string;
+      message: string;
+    },
+  ): Promise<ApplyEvent> {
+    await this.ensureReady();
+    const now = new Date().toISOString();
+    const res = await this.pool.query(
+      `INSERT INTO public.apply_events (id, run_id, job_id, user_id, level, event_type, message, created_at)
+       VALUES ($1, $2, $3, $4, $5, $6, $7, $8)
+       RETURNING *`,
+      [
+        crypto.randomUUID(),
+        input.runId,
+        input.jobId ?? null,
+        user.id,
+        input.level,
+        input.eventType,
+        input.message,
+        now,
+      ],
+    );
+    return mapEventRow(res.rows[0]);
+  }
+
+  async listRecentRuns(user: AuthUser, limit = 10): Promise<ApplyRun[]> {
+    await this.ensureReady();
+    const res = await this.pool.query(
+      'SELECT * FROM public.apply_runs WHERE user_id = $1 ORDER BY started_at DESC LIMIT $2',
+      [user.id, limit],
+    );
+    return res.rows.map((r) => mapRunRow(r));
+  }
+
+  async getAgentConfigView(userId: string): Promise<AgentConfigView> {
+    await this.ensureReady();
+    const res = await this.pool.query(
+      'SELECT * FROM public.agent_configs WHERE user_id = $1 LIMIT 1',
+      [userId],
+    );
+    const row = res.rows[0];
+    if (!row) {
+      return {
+        provider: 'builtin',
+        model: '',
+        baseUrl: '',
+        hasApiKey: false,
+        apiKeyPreview: '',
+        updatedAt: new Date().toISOString(),
+      };
+    }
+    const plain = decryptSecret(String(row.encrypted_api_key ?? ''));
+    return {
+      provider: normalizeAgentProvider(row.provider),
+      model: String(row.model ?? ''),
+      baseUrl: String(row.base_url ?? ''),
+      hasApiKey: Boolean(plain),
+      apiKeyPreview: maskSecret(plain),
+      updatedAt: toIsoString(row.updated_at),
+    };
+  }
+
+  async getDecryptedAgentConfig(
+    userId: string,
+  ): Promise<{ provider: AgentProviderId; model: string; baseUrl: string; apiKey: string }> {
+    await this.ensureReady();
+    const res = await this.pool.query(
+      'SELECT * FROM public.agent_configs WHERE user_id = $1 LIMIT 1',
+      [userId],
+    );
+    const row = res.rows[0];
+    if (!row) {
+      return { provider: 'builtin', model: '', baseUrl: '', apiKey: '' };
+    }
+    return {
+      provider: normalizeAgentProvider(row.provider),
+      model: String(row.model ?? ''),
+      baseUrl: String(row.base_url ?? ''),
+      apiKey: decryptSecret(String(row.encrypted_api_key ?? '')),
+    };
+  }
+
+  async saveAgentConfig(
+    userId: string,
+    input: {
+      provider: AgentProviderId;
+      model?: string;
+      baseUrl?: string;
+      apiKey?: string;
+      clearKey?: boolean;
+    },
+  ): Promise<AgentConfigView> {
+    await this.ensureReady();
+    const existingRes = await this.pool.query<{
+      model: string;
+      base_url: string;
+      encrypted_api_key: string;
+    }>('SELECT model, base_url, encrypted_api_key FROM public.agent_configs WHERE user_id = $1 LIMIT 1', [
+      userId,
+    ]);
+    const existing = existingRes.rows[0];
+    let encryptedApiKey = existing?.encrypted_api_key ?? '';
+    if (input.clearKey) {
+      encryptedApiKey = '';
+    } else if (typeof input.apiKey === 'string' && input.apiKey.trim()) {
+      encryptedApiKey = encryptSecret(input.apiKey.trim());
+    }
+
+    const model = input.model !== undefined ? input.model.trim() : (existing?.model ?? '');
+    const baseUrl = input.baseUrl !== undefined ? input.baseUrl.trim() : (existing?.base_url ?? '');
+    const now = new Date().toISOString();
+
+    await this.pool.query(
+      `INSERT INTO public.agent_configs (user_id, provider, model, base_url, encrypted_api_key, updated_at)
+       VALUES ($1, $2, $3, $4, $5, $6)
+       ON CONFLICT (user_id) DO UPDATE SET
+         provider = EXCLUDED.provider,
+         model = EXCLUDED.model,
+         base_url = EXCLUDED.base_url,
+         encrypted_api_key = EXCLUDED.encrypted_api_key,
+         updated_at = EXCLUDED.updated_at`,
+      [userId, input.provider, model, baseUrl, encryptedApiKey, now],
+    );
+
+    const plain = decryptSecret(encryptedApiKey);
+    return {
+      provider: input.provider,
+      model,
+      baseUrl,
+      hasApiKey: Boolean(plain),
+      apiKeyPreview: maskSecret(plain),
+      updatedAt: now,
+    };
+  }
+
+  async listTrainedAnswers(userId: string): Promise<AgentTrainedAnswer[]> {
+    await this.ensureReady();
+    const res = await this.pool.query(
+      'SELECT * FROM public.trained_answers WHERE user_id = $1 ORDER BY confidence DESC, updated_at DESC',
+      [userId],
+    );
+    return res.rows.map((r) => mapTrainedAnswerRow(r));
+  }
+
+  async upsertTrainedAnswer(
+    userId: string,
+    input: {
+      questionPattern: string;
+      answer: string;
+      category?: string;
+      matchMode?: 'contains' | 'exact';
+      platformScope?: AgentTrainedAnswer['platformScope'];
+    },
+  ): Promise<AgentTrainedAnswer> {
+    await this.ensureReady();
+    const now = new Date().toISOString();
+    const pattern = input.questionPattern.replace(/\s+/g, ' ').trim();
+    const answer = input.answer.trim();
+    const normPattern = pattern.toLowerCase();
+    const scope = input.platformScope ?? 'global';
+    const initialConfidence = input.category === 'learned' ? 0.55 : 0.75;
+
+    const existing = await this.pool.query(
+      'SELECT * FROM public.trained_answers WHERE user_id = $1 AND lower(question_pattern) = $2 AND platform_scope = $3 LIMIT 1',
+      [userId, normPattern, scope],
+    );
+    if (existing.rows[0]) {
+      const row = existing.rows[0];
+      const nextConf = Math.min(0.95, Number(((Number(row.confidence ?? 0.65)) + 0.1).toFixed(2)));
+      const updated = await this.pool.query(
+        `UPDATE public.trained_answers
+         SET answer = $2,
+             category = $3,
+             match_mode = $4,
+             confidence = $5,
+             updated_at = $6
+         WHERE id = $1
+         RETURNING *`,
+        [
+          row.id,
+          answer,
+          input.category?.trim() || String(row.category ?? 'custom'),
+          input.matchMode ?? String(row.match_mode ?? 'contains'),
+          nextConf,
+          now,
+        ],
+      );
+      return mapTrainedAnswerRow(updated.rows[0]);
+    }
+
+    const res = await this.pool.query(
+      `INSERT INTO public.trained_answers (
+        id, user_id, question_pattern, answer, category, match_mode, platform_scope, confidence, hit_count, updated_at
+      ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, 0, $9)
+      RETURNING *`,
+      [
+        crypto.randomUUID(),
+        userId,
+        pattern,
+        answer,
+        input.category?.trim() || 'custom',
+        input.matchMode ?? 'contains',
+        scope,
+        initialConfidence,
+        now,
+      ],
+    );
+    return mapTrainedAnswerRow(res.rows[0]);
+  }
+
+  async recordTrainedAnswerHit(userId: string, ruleId: string): Promise<void> {
+    await this.ensureReady();
+    await this.pool.query(
+      `UPDATE public.trained_answers
+       SET hit_count = hit_count + 1,
+           confidence = LEAST(0.95, ROUND((confidence + 0.05)::numeric, 2)::double precision)
+       WHERE user_id = $1 AND id = $2`,
+      [userId, ruleId],
+    );
+  }
+
+  async deleteTrainedAnswer(userId: string, id: string): Promise<boolean> {
+    await this.ensureReady();
+    const res = await this.pool.query(
+      'DELETE FROM public.trained_answers WHERE user_id = $1 AND id = $2',
+      [userId, id],
+    );
+    return (res.rowCount ?? 0) > 0;
+  }
+}

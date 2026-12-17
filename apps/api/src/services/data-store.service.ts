@@ -1,11 +1,11 @@
 import { createClient, type SupabaseClient } from '@supabase/supabase-js';
 import crypto from 'node:crypto';
 import fs from 'node:fs/promises';
+import os from 'node:os';
 import path from 'node:path';
 import { env, isSupabaseConfigured } from '../config/env.js';
 import {
   PLATFORM_IDS,
-  PlatformSchema,
   type AgentConfigView,
   type AgentProviderId,
   type AgentTrainedAnswer,
@@ -18,13 +18,30 @@ import {
   type JobStatus,
   type PlatformConnection,
   type PlatformName,
-  type RunStatus,
 } from '../types.js';
+import {
+  decryptSecret,
+  defaultProfile,
+  encryptSecret,
+  hashPassword,
+  mapEventRow,
+  mapJobRow,
+  mapProfileRow,
+  mapRunRow,
+  mapTrainedAnswerRow,
+  maskSecret,
+  normalizeAgentProvider,
+  normalizePlatform,
+  signAuthToken,
+  toIsoString,
+  verifyAuthToken,
+  verifyPassword,
+  type PortalStorageState,
+  type StorageMode,
+} from './data-store.helpers.js';
+import { PostgresStoreService, type PgPoolLike } from './postgres-store.service.js';
 
-function normalizePlatform(value: unknown): PlatformName {
-  const parsed = PlatformSchema.safeParse(value);
-  return parsed.success ? parsed.data : 'linkedin';
-}
+export type { PortalStorageState, StorageMode } from './data-store.helpers.js';
 
 interface LocalUserRecord {
   id: string;
@@ -55,258 +72,33 @@ const EMPTY_DB: LocalDbSchema = {
   trainedAnswers: [],
 };
 
-function deriveSecretKey(): Buffer {
-  return crypto.createHash('sha256').update(env.LOCAL_AUTH_SECRET || 'rolebridge-secret').digest();
-}
-
-function encryptSecret(plain: string): string {
-  if (!plain) return '';
-  const iv = crypto.randomBytes(12);
-  const cipher = crypto.createCipheriv('aes-256-gcm', deriveSecretKey(), iv);
-  const enc = Buffer.concat([cipher.update(plain, 'utf8'), cipher.final()]);
-  const tag = cipher.getAuthTag();
-  return `${iv.toString('base64url')}.${tag.toString('base64url')}.${enc.toString('base64url')}`;
-}
-
-function decryptSecret(token: string): string {
-  if (!token) return '';
-  const [ivB64, tagB64, encB64] = token.split('.');
-  if (!ivB64 || !tagB64 || !encB64) return '';
-  try {
-    const decipher = crypto.createDecipheriv(
-      'aes-256-gcm',
-      deriveSecretKey(),
-      Buffer.from(ivB64, 'base64url'),
-    );
-    decipher.setAuthTag(Buffer.from(tagB64, 'base64url'));
-    const dec = Buffer.concat([
-      decipher.update(Buffer.from(encB64, 'base64url')),
-      decipher.final(),
-    ]);
-    return dec.toString('utf8');
-  } catch {
-    return '';
-  }
-}
-
-function maskSecret(plain: string): string {
-  if (!plain) return '';
-  if (plain.length <= 8) return '••••••••';
-  return `${plain.slice(0, 6)}•••${plain.slice(-4)}`;
-}
-
-function defaultProfile(userId: string, email: string): CandidateProfile {
-  return {
-    userId,
-    fullName: '',
-    email,
-    phone: '',
-    location: '',
-    dateOfBirth: '',
-    gender: '',
-    nationality: '',
-    languagesKnown: '',
-    streetAddress: '',
-    state: '',
-    country: '',
-    postalCode: '',
-    headline: '',
-    currentCompany: '',
-    yearsExperience: 0,
-    skills: [],
-    currentCtc: '',
-    expectedCtc: '',
-    noticePeriod: '',
-    highestDegree: '',
-    fieldOfStudy: '',
-    university: '',
-    graduationYear: '',
-    cgpaOrPercentage: '',
-    workAuthorization: '',
-    requiresSponsorship: false,
-    willingToRelocate: true,
-    workModePreference: '',
-    disabilityStatus: '',
-    veteranStatus: '',
-    linkedinUrl: '',
-    githubUrl: '',
-    portfolioUrl: '',
-    summary: '',
-    achievements: [],
-    preferredRoles: [],
-    preferredLocations: [],
-    resumePath: '',
-    resumeFilename: '',
-    resumeMime: '',
-    resumeSize: 0,
-    updatedAt: new Date().toISOString(),
-  };
-}
-
-function mapProfileRow(row: Record<string, unknown>): CandidateProfile {
-  return {
-    userId: String(row.user_id ?? ''),
-    fullName: String(row.full_name ?? ''),
-    email: String(row.email ?? ''),
-    phone: String(row.phone ?? ''),
-    location: String(row.location ?? ''),
-    dateOfBirth: String(row.date_of_birth ?? ''),
-    gender: String(row.gender ?? ''),
-    nationality: String(row.nationality ?? ''),
-    languagesKnown: String(row.languages_known ?? ''),
-    streetAddress: String(row.street_address ?? ''),
-    state: String(row.state ?? ''),
-    country: String(row.country ?? ''),
-    postalCode: String(row.postal_code ?? ''),
-    headline: String(row.headline ?? ''),
-    currentCompany: String(row.current_company ?? ''),
-    yearsExperience: Number(row.years_experience ?? 0),
-    skills: Array.isArray(row.skills) ? row.skills.map(String) : [],
-    currentCtc: String(row.current_ctc ?? ''),
-    expectedCtc: String(row.expected_ctc ?? ''),
-    noticePeriod: String(row.notice_period ?? ''),
-    highestDegree: String(row.highest_degree ?? ''),
-    fieldOfStudy: String(row.field_of_study ?? ''),
-    university: String(row.university ?? ''),
-    graduationYear: String(row.graduation_year ?? ''),
-    cgpaOrPercentage: String(row.cgpa_or_percentage ?? ''),
-    workAuthorization: String(row.work_authorization ?? ''),
-    requiresSponsorship: Boolean(row.requires_sponsorship ?? false),
-    willingToRelocate: row.willing_to_relocate === undefined ? true : Boolean(row.willing_to_relocate),
-    workModePreference: String(row.work_mode_preference ?? ''),
-    disabilityStatus: String(row.disability_status ?? ''),
-    veteranStatus: String(row.veteran_status ?? ''),
-    linkedinUrl: String(row.linkedin_url ?? ''),
-    githubUrl: String(row.github_url ?? ''),
-    portfolioUrl: String(row.portfolio_url ?? ''),
-    summary: String(row.summary ?? ''),
-    achievements: Array.isArray(row.achievements) ? row.achievements.map(String) : [],
-    preferredRoles: Array.isArray(row.preferred_roles) ? row.preferred_roles.map(String) : [],
-    preferredLocations: Array.isArray(row.preferred_locations)
-      ? row.preferred_locations.map(String)
-      : [],
-    resumePath: String(row.resume_path ?? ''),
-    resumeFilename: String(row.resume_filename ?? ''),
-    resumeMime: String(row.resume_mime ?? ''),
-    resumeSize: Number(row.resume_size ?? 0),
-    updatedAt: String(row.updated_at ?? new Date().toISOString()),
-  };
-}
-
-function mapJobRow(row: Record<string, unknown>): JobOpening {
-  return {
-    id: String(row.id ?? ''),
-    userId: String(row.user_id ?? ''),
-    platform: normalizePlatform(row.platform),
-    title: String(row.title ?? ''),
-    company: String(row.company ?? ''),
-    location: String(row.location ?? ''),
-    salary: String(row.salary ?? ''),
-    recruiterContact: String(row.recruiter_contact ?? ''),
-    jobUrl: String(row.job_url ?? ''),
-    externalId: String(row.external_id ?? ''),
-    description: String(row.description ?? ''),
-    status: String(row.status ?? 'queued') as JobStatus,
-    notes: String(row.notes ?? ''),
-    appliedAt: row.applied_at ? String(row.applied_at) : null,
-    createdAt: String(row.created_at ?? new Date().toISOString()),
-    updatedAt: String(row.updated_at ?? new Date().toISOString()),
-  };
-}
-
-function mapRunRow(row: Record<string, unknown>): ApplyRun {
-  return {
-    id: String(row.id ?? ''),
-    userId: String(row.user_id ?? ''),
-    platform: normalizePlatform(row.platform),
-    status: String(row.status ?? 'idle') as RunStatus,
-    totalJobs: Number(row.total_jobs ?? 0),
-    completedJobs: Number(row.completed_jobs ?? 0),
-    appliedCount: Number(row.applied_count ?? 0),
-    captchaPausedCount: Number(row.captcha_paused_count ?? 0),
-    currentJobId: row.current_job_id ? String(row.current_job_id) : null,
-    startedAt: String(row.started_at ?? new Date().toISOString()),
-    finishedAt: row.finished_at ? String(row.finished_at) : null,
-  };
-}
-
-function mapEventRow(row: Record<string, unknown>): ApplyEvent {
-  return {
-    id: String(row.id ?? ''),
-    runId: String(row.run_id ?? ''),
-    jobId: row.job_id ? String(row.job_id) : null,
-    userId: String(row.user_id ?? ''),
-    level: (row.level as ApplyEvent['level']) ?? 'info',
-    eventType: String(row.event_type ?? ''),
-    message: String(row.message ?? ''),
-    createdAt: String(row.created_at ?? new Date().toISOString()),
-  };
-}
-
-function hashPassword(password: string): string {
-  const salt = crypto.randomBytes(16).toString('hex');
-  const derived = crypto.scryptSync(password, salt, 64).toString('hex');
-  return `${salt}:${derived}`;
-}
-
-function verifyPassword(password: string, stored: string): boolean {
-  const [salt, hash] = stored.split(':');
-  if (!salt || !hash) return false;
-  const derived = crypto.scryptSync(password, salt, 64);
-  const target = Buffer.from(hash, 'hex');
-  return derived.length === target.length && crypto.timingSafeEqual(derived, target);
-}
-
-function signLocalToken(userId: string, email: string): string {
-  const payload = Buffer.from(
-    JSON.stringify({
-      sub: userId,
-      email,
-      exp: Date.now() + 7 * 24 * 60 * 60 * 1000,
-    }),
-  ).toString('base64url');
-  const sig = crypto
-    .createHmac('sha256', env.LOCAL_AUTH_SECRET)
-    .update(payload)
-    .digest('base64url');
-  return `${payload}.${sig}`;
-}
-
-function verifyLocalToken(token: string): { id: string; email: string } | null {
-  const [payload, sig] = token.split('.');
-  if (!payload || !sig) return null;
-  const expected = crypto
-    .createHmac('sha256', env.LOCAL_AUTH_SECRET)
-    .update(payload)
-    .digest('base64url');
-  const a = Buffer.from(sig);
-  const b = Buffer.from(expected);
-  if (a.length !== b.length || !crypto.timingSafeEqual(a, b)) return null;
-  try {
-    const parsed = JSON.parse(Buffer.from(payload, 'base64url').toString('utf8')) as {
-      sub?: string;
-      email?: string;
-      exp?: number;
-    };
-    if (!parsed.sub || !parsed.email || !parsed.exp || parsed.exp < Date.now()) {
-      return null;
-    }
-    return { id: parsed.sub, email: parsed.email };
-  } catch {
-    return null;
-  }
-}
-
 export class DataStoreService {
   readonly dataDir: string;
+  private readonly postgres: PostgresStoreService | null;
   private writeLock: Promise<void> = Promise.resolve();
 
-  constructor(options: { dataDir?: string } = {}) {
+  constructor(options: { dataDir?: string; databaseUrl?: string; pgPool?: PgPoolLike } = {}) {
     this.dataDir = options.dataDir ?? env.LOCAL_DATA_DIR;
+    const dbUrl = (options.databaseUrl ?? env.DATABASE_URL ?? '').trim();
+    this.postgres = options.pgPool || dbUrl ? new PostgresStoreService({ databaseUrl: dbUrl || 'postgres://localhost/applypilot', pool: options.pgPool }) : null;
   }
 
-  get mode(): 'supabase' | 'local' {
-    return isSupabaseConfigured() ? 'supabase' : 'local';
+  get mode(): StorageMode {
+    if (isSupabaseConfigured()) return 'supabase';
+    if (this.postgres) return 'postgres';
+    return 'local';
+  }
+
+  async init(): Promise<void> {
+    if (this.postgres) {
+      await this.postgres.ensureReady();
+    }
+  }
+
+  async close(): Promise<void> {
+    if (this.postgres) {
+      await this.postgres.close();
+    }
   }
 
   private get storePath(): string {
@@ -314,14 +106,29 @@ export class DataStoreService {
   }
 
   getSessionFilePath(userId: string, platform: PlatformName): string {
+    if (this.mode !== 'local') {
+      return path.join(os.tmpdir(), 'applypilot-runtime', 'sessions', userId, `${platform}.json`);
+    }
     return path.join(this.dataDir, 'sessions', userId, `${platform}.json`);
   }
 
   getSessionProfileDir(userId: string, platform: PlatformName): string {
+    if (this.mode !== 'local') {
+      return path.join(
+        os.tmpdir(),
+        'applypilot-runtime',
+        'profiles',
+        userId,
+        `${platform}-profile`,
+      );
+    }
     return path.join(this.dataDir, 'sessions', userId, `${platform}-profile`);
   }
 
   private getLocalResumeDir(userId: string): string {
+    if (this.mode !== 'local') {
+      return path.join(os.tmpdir(), 'applypilot-runtime', 'resumes', userId);
+    }
     return path.join(this.dataDir, 'resumes', userId);
   }
 
@@ -335,6 +142,13 @@ export class DataStoreService {
     return createClient(env.SUPABASE_URL, env.SUPABASE_ANON_KEY, {
       auth: { persistSession: false, autoRefreshToken: false },
       global: { headers: { Authorization: `Bearer ${accessToken}` } },
+    });
+  }
+
+  private createServiceSupabase(): SupabaseClient {
+    const key = env.SUPABASE_SERVICE_ROLE_KEY || env.SUPABASE_ANON_KEY;
+    return createClient(env.SUPABASE_URL, key, {
+      auth: { persistSession: false, autoRefreshToken: false },
     });
   }
 
@@ -417,6 +231,9 @@ export class DataStoreService {
         needsEmailConfirmation: false,
       };
     }
+    if (this.mode === 'postgres') {
+      return this.postgres!.signUp(cleanEmail, password);
+    }
 
     const userRecord = await this.mutateLocalDb((db) => {
       if (db.users.some((u) => u.email === cleanEmail)) {
@@ -437,7 +254,7 @@ export class DataStoreService {
       user: {
         id: userRecord.id,
         email: userRecord.email,
-        accessToken: signLocalToken(userRecord.id, userRecord.email),
+        accessToken: signAuthToken(userRecord.id, userRecord.email),
       },
       needsEmailConfirmation: false,
     };
@@ -460,6 +277,9 @@ export class DataStoreService {
         accessToken: data.session.access_token,
       };
     }
+    if (this.mode === 'postgres') {
+      return this.postgres!.login(cleanEmail, password);
+    }
 
     const db = await this.readLocalDb();
     const found = db.users.find((u) => u.email === cleanEmail);
@@ -469,7 +289,7 @@ export class DataStoreService {
     return {
       id: found.id,
       email: found.email,
-      accessToken: signLocalToken(found.id, found.email),
+      accessToken: signAuthToken(found.id, found.email),
     };
   }
 
@@ -485,8 +305,11 @@ export class DataStoreService {
         accessToken: token,
       };
     }
+    if (this.mode === 'postgres') {
+      return this.postgres!.verifyToken(token);
+    }
 
-    const verified = verifyLocalToken(token);
+    const verified = verifyAuthToken(token);
     if (!verified) return null;
     const db = await this.readLocalDb();
     const exists = db.users.some((u) => u.id === verified.id);
@@ -514,6 +337,9 @@ export class DataStoreService {
       if (insertErr) throw new Error(insertErr.message);
       return fresh;
     }
+    if (this.mode === 'postgres') {
+      return this.postgres!.getProfile(user);
+    }
 
     const db = await this.readLocalDb();
     const existing = db.profiles.find((p) => p.userId === user.id);
@@ -525,6 +351,9 @@ export class DataStoreService {
     user: AuthUser,
     patch: Partial<Omit<CandidateProfile, 'userId' | 'updatedAt'>>,
   ): Promise<CandidateProfile> {
+    if (this.mode === 'postgres') {
+      return this.postgres!.upsertProfile(user, patch);
+    }
     const current = await this.getProfile(user);
     const merged: CandidateProfile = {
       ...current,
@@ -601,12 +430,15 @@ export class DataStoreService {
     file: { filename: string; mimeType: string; buffer: Buffer },
   ): Promise<CandidateProfile> {
     const safeName = path.basename(file.filename).replace(/[^a-zA-Z0-9._-]/g, '_') || 'resume.pdf';
-    const localDir = this.getLocalResumeDir(user.id);
-    await fs.mkdir(localDir, { recursive: true });
-    const localFilePath = path.join(localDir, safeName);
-    await fs.writeFile(localFilePath, file.buffer);
 
-    let storedPath = localFilePath;
+    if (this.mode === 'postgres') {
+      return this.postgres!.saveResumeFile(user, {
+        safeName,
+        mimeType: file.mimeType,
+        buffer: file.buffer,
+      });
+    }
+
     if (this.mode === 'supabase') {
       const sb = this.createUserSupabase(user.accessToken);
       const objectKey = `${user.id}/${safeName}`;
@@ -617,11 +449,21 @@ export class DataStoreService {
           upsert: true,
         });
       if (error) throw new Error(`Resume upload failed: ${error.message}`);
-      storedPath = objectKey;
+      return this.upsertProfile(user, {
+        resumePath: objectKey,
+        resumeFilename: safeName,
+        resumeMime: file.mimeType,
+        resumeSize: file.buffer.length,
+      });
     }
 
+    const localDir = this.getLocalResumeDir(user.id);
+    await fs.mkdir(localDir, { recursive: true });
+    const localFilePath = path.join(localDir, safeName);
+    await fs.writeFile(localFilePath, file.buffer);
+
     return this.upsertProfile(user, {
-      resumePath: storedPath,
+      resumePath: localFilePath,
       resumeFilename: safeName,
       resumeMime: file.mimeType,
       resumeSize: file.buffer.length,
@@ -629,48 +471,55 @@ export class DataStoreService {
   }
 
   async getLocalResumeForPlaywright(user: AuthUser): Promise<string | null> {
-    const profile = await this.getProfile(user);
-    if (!profile.resumeFilename) return null;
-
-    const localCandidate = path.join(this.getLocalResumeDir(user.id), profile.resumeFilename);
-    try {
-      await fs.access(localCandidate);
-      return localCandidate;
-    } catch {
-      if (this.mode === 'supabase' && profile.resumePath) {
-        const sb = this.createUserSupabase(user.accessToken);
-        const { data, error } = await sb.storage
-          .from(env.SUPABASE_RESUME_BUCKET)
-          .download(profile.resumePath);
-        if (!error && data) {
-          const buf = Buffer.from(await data.arrayBuffer());
-          await fs.mkdir(this.getLocalResumeDir(user.id), { recursive: true });
-          await fs.writeFile(localCandidate, buf);
-          return localCandidate;
-        }
-      }
-      return null;
-    }
+    const resume = await this.readResumeBuffer(user);
+    if (!resume) return null;
+    const scratchDir = this.getLocalResumeDir(user.id);
+    await fs.mkdir(scratchDir, { recursive: true });
+    const scratchPath = path.join(scratchDir, resume.filename);
+    await fs.writeFile(scratchPath, resume.buffer);
+    return scratchPath;
   }
 
   async readResumeBuffer(
     user: AuthUser,
   ): Promise<{ buffer: Buffer; filename: string; mimeType: string } | null> {
+    if (this.mode === 'postgres') {
+      return this.postgres!.readResumeFile(user.id);
+    }
+
     const profile = await this.getProfile(user);
     if (!profile.resumeFilename) return null;
-    const localPath = await this.getLocalResumeForPlaywright(user);
-    if (!localPath) return null;
-    const buffer = await fs.readFile(localPath);
-    return {
-      buffer,
-      filename: profile.resumeFilename,
-      mimeType: profile.resumeMime || 'application/octet-stream',
-    };
+
+    if (this.mode === 'supabase' && profile.resumePath) {
+      const sb = this.createUserSupabase(user.accessToken);
+      const { data, error } = await sb.storage
+        .from(env.SUPABASE_RESUME_BUCKET)
+        .download(profile.resumePath);
+      if (error || !data) return null;
+      return {
+        buffer: Buffer.from(await data.arrayBuffer()),
+        filename: profile.resumeFilename,
+        mimeType: profile.resumeMime || 'application/octet-stream',
+      };
+    }
+
+    const localPath = path.join(this.getLocalResumeDir(user.id), profile.resumeFilename);
+    try {
+      const buffer = await fs.readFile(localPath);
+      return {
+        buffer,
+        filename: profile.resumeFilename,
+        mimeType: profile.resumeMime || 'application/octet-stream',
+      };
+    } catch {
+      return null;
+    }
   }
 
-  // ---- Platform Connections ----
+  // ---- Platform Connections & DB Portal Sessions ----
 
   private async hasSavedSessionFile(userId: string, platform: PlatformName): Promise<boolean> {
+    if (this.mode !== 'local') return false;
     try {
       await fs.access(this.getSessionFilePath(userId, platform));
       return true;
@@ -679,7 +528,81 @@ export class DataStoreService {
     }
   }
 
+  async savePortalSessionState(
+    user: AuthUser,
+    platform: PlatformName,
+    state: PortalStorageState,
+  ): Promise<void> {
+    const now = new Date().toISOString();
+    if (this.mode === 'postgres') {
+      await this.postgres!.savePortalSession(user, platform, state);
+      await this.postgres!.upsertPlatformConnection(user, platform, {
+        sessionSaved: true,
+        lastUsedAt: now,
+      });
+      return;
+    }
+
+    if (this.mode === 'supabase') {
+      const sb = this.createUserSupabase(user.accessToken);
+      await sb.from('portal_sessions').upsert(
+        {
+          user_id: user.id,
+          platform,
+          storage_state: state,
+          updated_at: now,
+        },
+        { onConflict: 'user_id,platform' },
+      );
+      await this.upsertPlatformConnection(user, platform, {
+        sessionSaved: true,
+        lastUsedAt: now,
+      });
+      return;
+    }
+
+    const sessionPath = this.getSessionFilePath(user.id, platform);
+    await fs.mkdir(path.dirname(sessionPath), { recursive: true });
+    await fs.writeFile(sessionPath, JSON.stringify(state), 'utf8');
+    await this.upsertPlatformConnection(user, platform, {
+      sessionSaved: true,
+      lastUsedAt: now,
+    });
+  }
+
+  async loadPortalSessionState(
+    user: AuthUser,
+    platform: PlatformName,
+  ): Promise<PortalStorageState | null> {
+    if (this.mode === 'postgres') {
+      return this.postgres!.loadPortalSession(user.id, platform);
+    }
+
+    if (this.mode === 'supabase') {
+      const sb = this.createUserSupabase(user.accessToken);
+      const { data } = await sb
+        .from('portal_sessions')
+        .select('storage_state')
+        .eq('user_id', user.id)
+        .eq('platform', platform)
+        .maybeSingle();
+      const raw = data?.storage_state as PortalStorageState | undefined;
+      return raw && Array.isArray(raw.cookies) ? raw : null;
+    }
+
+    try {
+      const raw = await fs.readFile(this.getSessionFilePath(user.id, platform), 'utf8');
+      const parsed = JSON.parse(raw) as PortalStorageState;
+      return Array.isArray(parsed.cookies) ? parsed : null;
+    } catch {
+      return null;
+    }
+  }
+
   async getPlatforms(user: AuthUser): Promise<PlatformConnection[]> {
+    if (this.mode === 'postgres') {
+      return this.postgres!.getPlatforms(user);
+    }
     const defaults: readonly PlatformName[] = PLATFORM_IDS;
     let rows: PlatformConnection[] = [];
 
@@ -722,6 +645,9 @@ export class DataStoreService {
     platform: PlatformName,
     patch: { isSelected?: boolean; sessionSaved?: boolean; lastUsedAt?: string | null },
   ): Promise<PlatformConnection[]> {
+    if (this.mode === 'postgres') {
+      return this.postgres!.upsertPlatformConnection(user, platform, patch);
+    }
     const platforms: readonly PlatformName[] = PLATFORM_IDS;
     const now = new Date().toISOString();
 
@@ -794,6 +720,9 @@ export class DataStoreService {
     user: AuthUser,
     filters: { platform?: PlatformName; status?: JobStatus } = {},
   ): Promise<JobOpening[]> {
+    if (this.mode === 'postgres') {
+      return this.postgres!.listJobs(user, filters);
+    }
     if (this.mode === 'supabase') {
       const sb = this.createUserSupabase(user.accessToken);
       let q = sb
@@ -820,6 +749,9 @@ export class DataStoreService {
   }
 
   async getJob(user: AuthUser, jobId: string): Promise<JobOpening | null> {
+    if (this.mode === 'postgres') {
+      return this.postgres!.getJob(user, jobId);
+    }
     if (this.mode === 'supabase') {
       const sb = this.createUserSupabase(user.accessToken);
       const { data, error } = await sb
@@ -852,6 +784,9 @@ export class DataStoreService {
       notes?: string;
     }>,
   ): Promise<JobOpening[]> {
+    if (this.mode === 'postgres') {
+      return this.postgres!.createJobs(user, items);
+    }
     const existing = await this.listJobs(user);
     const existingUrls = new Set(existing.map((j) => `${j.platform}:${j.jobUrl}`));
     const now = new Date().toISOString();
@@ -923,6 +858,9 @@ export class DataStoreService {
       >
     >,
   ): Promise<JobOpening | null> {
+    if (this.mode === 'postgres') {
+      return this.postgres!.updateJob(user, jobId, patch);
+    }
     const now = new Date().toISOString();
     const appliedAt =
       patch.status === 'applied' ? (patch.appliedAt ?? now) : patch.appliedAt;
@@ -965,6 +903,9 @@ export class DataStoreService {
   }
 
   async deleteJob(user: AuthUser, jobId: string): Promise<boolean> {
+    if (this.mode === 'postgres') {
+      return this.postgres!.deleteJob(user, jobId);
+    }
     if (this.mode === 'supabase') {
       const sb = this.createUserSupabase(user.accessToken);
       const { error, count } = await sb
@@ -986,6 +927,9 @@ export class DataStoreService {
   // ---- Apply Runs & Events ----
 
   async createRun(user: AuthUser, platform: PlatformName, totalJobs: number): Promise<ApplyRun> {
+    if (this.mode === 'postgres') {
+      return this.postgres!.createRun(user, platform, totalJobs);
+    }
     const now = new Date().toISOString();
     if (this.mode === 'supabase') {
       const sb = this.createUserSupabase(user.accessToken);
@@ -1024,6 +968,9 @@ export class DataStoreService {
   }
 
   async updateRun(user: AuthUser, runId: string, patch: Partial<ApplyRun>): Promise<ApplyRun | null> {
+    if (this.mode === 'postgres') {
+      return this.postgres!.updateRun(user, runId, patch);
+    }
     if (this.mode === 'supabase') {
       const sb = this.createUserSupabase(user.accessToken);
       const updates: Record<string, unknown> = {};
@@ -1063,6 +1010,9 @@ export class DataStoreService {
       message: string;
     },
   ): Promise<ApplyEvent> {
+    if (this.mode === 'postgres') {
+      return this.postgres!.addRunEvent(user, input);
+    }
     const now = new Date().toISOString();
     if (this.mode === 'supabase') {
       const sb = this.createUserSupabase(user.accessToken);
@@ -1103,6 +1053,9 @@ export class DataStoreService {
   }
 
   async listRecentRuns(user: AuthUser, limit = 10): Promise<ApplyRun[]> {
+    if (this.mode === 'postgres') {
+      return this.postgres!.listRecentRuns(user, limit);
+    }
     if (this.mode === 'supabase') {
       const sb = this.createUserSupabase(user.accessToken);
       const { data, error } = await sb
@@ -1125,6 +1078,37 @@ export class DataStoreService {
   // ---- Per-User AI Agent Provider & Encrypted API Key Config ----
 
   async getAgentConfigView(userId: string): Promise<AgentConfigView> {
+    if (this.mode === 'postgres') {
+      return this.postgres!.getAgentConfigView(userId);
+    }
+    if (this.mode === 'supabase') {
+      const sb = this.createServiceSupabase();
+      const { data } = await sb
+        .from('agent_configs')
+        .select('*')
+        .eq('user_id', userId)
+        .maybeSingle();
+      if (!data) {
+        return {
+          provider: 'builtin',
+          model: '',
+          baseUrl: '',
+          hasApiKey: false,
+          apiKeyPreview: '',
+          updatedAt: new Date().toISOString(),
+        };
+      }
+      const plain = decryptSecret(String(data.encrypted_api_key ?? ''));
+      return {
+        provider: normalizeAgentProvider(data.provider),
+        model: String(data.model ?? ''),
+        baseUrl: String(data.base_url ?? ''),
+        hasApiKey: Boolean(plain),
+        apiKeyPreview: maskSecret(plain),
+        updatedAt: toIsoString(data.updated_at),
+      };
+    }
+
     const db = await this.readLocalDb();
     const found = (db.agentConfigs ?? []).find((c) => c.userId === userId);
     if (!found) {
@@ -1151,6 +1135,25 @@ export class DataStoreService {
   async getDecryptedAgentConfig(
     userId: string,
   ): Promise<{ provider: AgentProviderId; model: string; baseUrl: string; apiKey: string }> {
+    if (this.mode === 'postgres') {
+      return this.postgres!.getDecryptedAgentConfig(userId);
+    }
+    if (this.mode === 'supabase') {
+      const sb = this.createServiceSupabase();
+      const { data } = await sb
+        .from('agent_configs')
+        .select('*')
+        .eq('user_id', userId)
+        .maybeSingle();
+      if (!data) return { provider: 'builtin', model: '', baseUrl: '', apiKey: '' };
+      return {
+        provider: normalizeAgentProvider(data.provider),
+        model: String(data.model ?? ''),
+        baseUrl: String(data.base_url ?? ''),
+        apiKey: decryptSecret(String(data.encrypted_api_key ?? '')),
+      };
+    }
+
     const db = await this.readLocalDb();
     const found = (db.agentConfigs ?? []).find((c) => c.userId === userId);
     if (!found) {
@@ -1174,7 +1177,44 @@ export class DataStoreService {
       clearKey?: boolean;
     },
   ): Promise<AgentConfigView> {
+    if (this.mode === 'postgres') {
+      return this.postgres!.saveAgentConfig(userId, input);
+    }
     const now = new Date().toISOString();
+    if (this.mode === 'supabase') {
+      const sb = this.createServiceSupabase();
+      const { data: existing } = await sb
+        .from('agent_configs')
+        .select('*')
+        .eq('user_id', userId)
+        .maybeSingle();
+      let encryptedApiKey = String(existing?.encrypted_api_key ?? '');
+      if (input.clearKey) {
+        encryptedApiKey = '';
+      } else if (typeof input.apiKey === 'string' && input.apiKey.trim()) {
+        encryptedApiKey = encryptSecret(input.apiKey.trim());
+      }
+      const model = input.model !== undefined ? input.model.trim() : String(existing?.model ?? '');
+      const baseUrl = input.baseUrl !== undefined ? input.baseUrl.trim() : String(existing?.base_url ?? '');
+      await sb.from('agent_configs').upsert({
+        user_id: userId,
+        provider: input.provider,
+        model,
+        base_url: baseUrl,
+        encrypted_api_key: encryptedApiKey,
+        updated_at: now,
+      });
+      const plain = decryptSecret(encryptedApiKey);
+      return {
+        provider: input.provider,
+        model,
+        baseUrl,
+        hasApiKey: Boolean(plain),
+        apiKeyPreview: maskSecret(plain),
+        updatedAt: now,
+      };
+    }
+
     return this.mutateLocalDb((db) => {
       const list = db.agentConfigs ?? (db.agentConfigs = []);
       let entry = list.find((c) => c.userId === userId);
@@ -1218,6 +1258,20 @@ export class DataStoreService {
   // ---- Per-User Agent Form Q&A Training Rules ----
 
   async listTrainedAnswers(userId: string): Promise<AgentTrainedAnswer[]> {
+    if (this.mode === 'postgres') {
+      return this.postgres!.listTrainedAnswers(userId);
+    }
+    if (this.mode === 'supabase') {
+      const sb = this.createServiceSupabase();
+      const { data } = await sb
+        .from('trained_answers')
+        .select('*')
+        .eq('user_id', userId)
+        .order('confidence', { ascending: false })
+        .order('updated_at', { ascending: false });
+      return (data ?? []).map((r) => mapTrainedAnswerRow(r as Record<string, unknown>));
+    }
+
     const db = await this.readLocalDb();
     return (db.trainedAnswers ?? [])
       .filter((r) => r.userId === userId)
@@ -1243,12 +1297,62 @@ export class DataStoreService {
       platformScope?: AgentTrainedAnswer['platformScope'];
     },
   ): Promise<AgentTrainedAnswer> {
+    if (this.mode === 'postgres') {
+      return this.postgres!.upsertTrainedAnswer(userId, input);
+    }
     const now = new Date().toISOString();
     const pattern = input.questionPattern.replace(/\s+/g, ' ').trim();
     const answer = input.answer.trim();
     const normPattern = pattern.toLowerCase();
     const scope = input.platformScope ?? 'global';
     const initialConfidence = input.category === 'learned' ? 0.55 : 0.75;
+
+    if (this.mode === 'supabase') {
+      const sb = this.createServiceSupabase();
+      const { data: existingRows } = await sb
+        .from('trained_answers')
+        .select('*')
+        .eq('user_id', userId)
+        .eq('platform_scope', scope);
+      const existing = (existingRows ?? []).find(
+        (r) => String(r.question_pattern ?? '').toLowerCase() === normPattern,
+      );
+      if (existing) {
+        const nextConf = Math.min(0.95, Number((Number(existing.confidence ?? 0.65) + 0.1).toFixed(2)));
+        const { data: updated, error } = await sb
+          .from('trained_answers')
+          .update({
+            answer,
+            category: input.category?.trim() || String(existing.category ?? 'custom'),
+            match_mode: input.matchMode ?? String(existing.match_mode ?? 'contains'),
+            confidence: nextConf,
+            updated_at: now,
+          })
+          .eq('id', existing.id)
+          .select('*')
+          .single();
+        if (error) throw new Error(error.message);
+        return mapTrainedAnswerRow(updated as Record<string, unknown>);
+      }
+      const { data: created, error } = await sb
+        .from('trained_answers')
+        .insert({
+          id: crypto.randomUUID(),
+          user_id: userId,
+          question_pattern: pattern,
+          answer,
+          category: input.category?.trim() || 'custom',
+          match_mode: input.matchMode ?? 'contains',
+          platform_scope: scope,
+          confidence: initialConfidence,
+          hit_count: 0,
+          updated_at: now,
+        })
+        .select('*')
+        .single();
+      if (error) throw new Error(error.message);
+      return mapTrainedAnswerRow(created as Record<string, unknown>);
+    }
 
     return this.mutateLocalDb((db) => {
       const list = db.trainedAnswers ?? (db.trainedAnswers = []);
@@ -1286,6 +1390,31 @@ export class DataStoreService {
   }
 
   async recordTrainedAnswerHit(userId: string, ruleId: string): Promise<void> {
+    if (this.mode === 'postgres') {
+      await this.postgres!.recordTrainedAnswerHit(userId, ruleId).catch(() => undefined);
+      return;
+    }
+    if (this.mode === 'supabase') {
+      const sb = this.createServiceSupabase();
+      const { data: row } = await sb
+        .from('trained_answers')
+        .select('id, hit_count, confidence')
+        .eq('user_id', userId)
+        .eq('id', ruleId)
+        .maybeSingle();
+      if (row) {
+        await sb
+          .from('trained_answers')
+          .update({
+            hit_count: Number(row.hit_count ?? 0) + 1,
+            confidence: Math.min(0.95, Number((Number(row.confidence ?? 0.65) + 0.05).toFixed(2))),
+          })
+          .eq('id', ruleId)
+          .eq('user_id', userId);
+      }
+      return;
+    }
+
     await this.mutateLocalDb((db) => {
       const rule = (db.trainedAnswers ?? []).find((r) => r.userId === userId && r.id === ruleId);
       if (rule) {
@@ -1296,6 +1425,20 @@ export class DataStoreService {
   }
 
   async deleteTrainedAnswer(userId: string, id: string): Promise<boolean> {
+    if (this.mode === 'postgres') {
+      return this.postgres!.deleteTrainedAnswer(userId, id);
+    }
+    if (this.mode === 'supabase') {
+      const sb = this.createServiceSupabase();
+      const { error, count } = await sb
+        .from('trained_answers')
+        .delete({ count: 'exact' })
+        .eq('user_id', userId)
+        .eq('id', id);
+      if (error) throw new Error(error.message);
+      return (count ?? 0) > 0;
+    }
+
     return this.mutateLocalDb((db) => {
       const list = db.trainedAnswers ?? [];
       const before = list.length;

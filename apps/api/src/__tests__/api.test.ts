@@ -2712,3 +2712,282 @@ test('production single-server mode serves built SPA assets, client routes, and 
     await fs.rm(tmpDir, { recursive: true, force: true });
   }
 });
+
+test('postgres storageMode persists auth, profiles, resume BYTEA, portal sessions, jobs, and BYOK config without local files', async () => {
+  const localDataDir = path.join(os.tmpdir(), `jobportal-nondisk-${Date.now()}`);
+  const createdTables: string[] = [];
+  const tables = {
+    app_users: new Map<string, Record<string, unknown>>(),
+    profiles: new Map<string, Record<string, unknown>>(),
+    resume_files: new Map<string, Record<string, unknown>>(),
+    platform_connections: new Map<string, Record<string, unknown>>(),
+    portal_sessions: new Map<string, Record<string, unknown>>(),
+    job_openings: new Map<string, Record<string, unknown>>(),
+    agent_configs: new Map<string, Record<string, unknown>>(),
+    trained_answers: new Map<string, Record<string, unknown>>(),
+  };
+
+  const pgPool = {
+    async query<R extends Record<string, unknown>>(text: string, values: unknown[] = []) {
+      const sql = text.replace(/\s+/g, ' ').trim();
+      const createMatch = sql.match(/^CREATE TABLE IF NOT EXISTS public\.([a-z_]+)/i);
+      if (createMatch) {
+        createdTables.push(createMatch[1]);
+        return { rows: [] as R[], rowCount: 0 };
+      }
+      if (/^CREATE INDEX/i.test(sql)) {
+        return { rows: [] as R[], rowCount: 0 };
+      }
+      if (sql.startsWith('SELECT id FROM public.app_users WHERE email')) {
+        const email = String(values[0]);
+        const hit = [...tables.app_users.values()].find((u) => u.email === email);
+        return { rows: (hit ? [{ id: hit.id }] : []) as unknown as R[], rowCount: hit ? 1 : 0 };
+      }
+      if (sql.startsWith('SELECT id, email, password_hash FROM public.app_users')) {
+        const email = String(values[0]);
+        const hit = [...tables.app_users.values()].find((u) => u.email === email);
+        return { rows: (hit ? [hit] : []) as unknown as R[], rowCount: hit ? 1 : 0 };
+      }
+      if (sql.startsWith('SELECT id, email FROM public.app_users WHERE id')) {
+        const hit = tables.app_users.get(String(values[0]));
+        return { rows: (hit ? [{ id: hit.id, email: hit.email }] : []) as unknown as R[], rowCount: hit ? 1 : 0 };
+      }
+      if (sql.startsWith('INSERT INTO public.app_users')) {
+        const row = { id: values[0], email: values[1], password_hash: values[2], created_at: values[3] };
+        tables.app_users.set(String(values[0]), row);
+        return { rows: [row] as unknown as R[], rowCount: 1 };
+      }
+      if (sql.startsWith('SELECT * FROM public.profiles WHERE user_id')) {
+        const row = tables.profiles.get(String(values[0]));
+        return { rows: (row ? [row] : []) as unknown as R[], rowCount: row ? 1 : 0 };
+      }
+      if (sql.startsWith('INSERT INTO public.profiles (user_id, email')) {
+        const uid = String(values[0]);
+        if (!tables.profiles.has(uid)) {
+          tables.profiles.set(uid, { user_id: uid, email: values[1], updated_at: values[2] });
+        }
+        return { rows: [] as R[], rowCount: 1 };
+      }
+      if (sql.startsWith('INSERT INTO public.profiles (')) {
+        const cols = [
+          'user_id', 'full_name', 'email', 'phone', 'location', 'date_of_birth', 'gender', 'nationality',
+          'languages_known', 'street_address', 'state', 'country', 'postal_code', 'headline', 'current_company',
+          'years_experience', 'skills', 'current_ctc', 'expected_ctc', 'notice_period', 'highest_degree',
+          'field_of_study', 'university', 'graduation_year', 'cgpa_or_percentage', 'work_authorization',
+          'requires_sponsorship', 'willing_to_relocate', 'work_mode_preference', 'disability_status',
+          'veteran_status', 'linkedin_url', 'github_url', 'portfolio_url', 'summary', 'achievements',
+          'preferred_roles', 'preferred_locations', 'resume_path', 'resume_filename', 'resume_mime',
+          'resume_size', 'updated_at',
+        ];
+        const row: Record<string, unknown> = {};
+        cols.forEach((c, idx) => { row[c] = values[idx]; });
+        tables.profiles.set(String(values[0]), row);
+        return { rows: [row] as unknown as R[], rowCount: 1 };
+      }
+      if (sql.startsWith('INSERT INTO public.resume_files')) {
+        const row = {
+          user_id: values[0], filename: values[1], mime_type: values[2],
+          size_bytes: values[3], file_data: values[4], updated_at: values[5],
+        };
+        tables.resume_files.set(String(values[0]), row);
+        return { rows: [row] as unknown as R[], rowCount: 1 };
+      }
+      if (sql.startsWith('SELECT filename, mime_type, file_data FROM public.resume_files')) {
+        const row = tables.resume_files.get(String(values[0]));
+        return { rows: (row ? [row] : []) as unknown as R[], rowCount: row ? 1 : 0 };
+      }
+      if (sql.startsWith('SELECT user_id, platform, is_selected')) {
+        const rows = [...tables.platform_connections.values()].filter((r) => r.user_id === values[0]);
+        return { rows: rows as unknown as R[], rowCount: rows.length };
+      }
+      if (sql.startsWith('SELECT platform FROM public.portal_sessions')) {
+        const rows = [...tables.portal_sessions.values()]
+          .filter((r) => r.user_id === values[0])
+          .map((r) => ({ platform: r.platform }));
+        return { rows: rows as unknown as R[], rowCount: rows.length };
+      }
+      if (sql.startsWith('INSERT INTO public.portal_sessions')) {
+        const key = `${values[0]}:${values[1]}`;
+        const row = { user_id: values[0], platform: values[1], storage_state: JSON.parse(String(values[2])), updated_at: values[3] };
+        tables.portal_sessions.set(key, row);
+        return { rows: [row] as unknown as R[], rowCount: 1 };
+      }
+      if (sql.startsWith('SELECT storage_state FROM public.portal_sessions')) {
+        const hit = tables.portal_sessions.get(`${values[0]}:${values[1]}`);
+        return { rows: (hit ? [{ storage_state: hit.storage_state }] : []) as unknown as R[], rowCount: hit ? 1 : 0 };
+      }
+      if (sql.startsWith('UPDATE public.platform_connections')) {
+        for (const r of tables.platform_connections.values()) {
+          if (r.user_id === values[0]) r.is_selected = r.platform === values[1];
+        }
+        return { rows: [] as R[], rowCount: 1 };
+      }
+      if (sql.startsWith('INSERT INTO public.platform_connections')) {
+        const key = `${values[0]}:${values[1]}`;
+        const existing = tables.platform_connections.get(key);
+        const row = {
+          user_id: values[0],
+          platform: values[1],
+          is_selected: values[6] ? values[2] : (existing?.is_selected ?? false),
+          session_saved: values[7] !== null && values[7] !== undefined ? values[7] : (existing?.session_saved ?? false),
+          last_used_at: values[8] ?? existing?.last_used_at ?? null,
+          updated_at: values[5],
+        };
+        tables.platform_connections.set(key, row);
+        return { rows: [row] as unknown as R[], rowCount: 1 };
+      }
+      if (sql.startsWith('SELECT * FROM public.job_openings WHERE user_id')) {
+        const rows = [...tables.job_openings.values()].filter((r) => r.user_id === values[0]);
+        return { rows: rows as unknown as R[], rowCount: rows.length };
+      }
+      if (sql.startsWith('INSERT INTO public.job_openings')) {
+        const row = {
+          id: values[0], user_id: values[1], platform: values[2], title: values[3],
+          company: values[4], location: values[5], salary: values[6], recruiter_contact: values[7],
+          job_url: values[8], external_id: values[9], description: values[10], status: values[11],
+          notes: values[12], applied_at: null, created_at: values[13], updated_at: values[13],
+        };
+        tables.job_openings.set(String(values[0]), row);
+        return { rows: [row] as unknown as R[], rowCount: 1 };
+      }
+      if (sql.startsWith('SELECT model, base_url, encrypted_api_key FROM public.agent_configs') || sql.startsWith('SELECT * FROM public.agent_configs')) {
+        const row = tables.agent_configs.get(String(values[0]));
+        return { rows: (row ? [row] : []) as unknown as R[], rowCount: row ? 1 : 0 };
+      }
+      if (sql.startsWith('INSERT INTO public.agent_configs')) {
+        const row = {
+          user_id: values[0], provider: values[1], model: values[2],
+          base_url: values[3], encrypted_api_key: values[4], updated_at: values[5],
+        };
+        tables.agent_configs.set(String(values[0]), row);
+        return { rows: [row] as unknown as R[], rowCount: 1 };
+      }
+      if (sql.startsWith('SELECT * FROM public.trained_answers WHERE user_id = $1 AND lower')) {
+        const rows = [...tables.trained_answers.values()].filter(
+          (r) =>
+            r.user_id === values[0] &&
+            String(r.question_pattern).toLowerCase() === values[1] &&
+            r.platform_scope === values[2],
+        );
+        return { rows: rows as unknown as R[], rowCount: rows.length };
+      }
+      if (sql.startsWith('SELECT * FROM public.trained_answers WHERE user_id')) {
+        const rows = [...tables.trained_answers.values()].filter((r) => r.user_id === values[0]);
+        return { rows: rows as unknown as R[], rowCount: rows.length };
+      }
+      if (sql.startsWith('INSERT INTO public.trained_answers')) {
+        const row = {
+          id: values[0], user_id: values[1], question_pattern: values[2], answer: values[3],
+          category: values[4], match_mode: values[5], platform_scope: values[6],
+          confidence: values[7], hit_count: 0, updated_at: values[8],
+        };
+        tables.trained_answers.set(String(values[0]), row);
+        return { rows: [row] as unknown as R[], rowCount: 1 };
+      }
+      throw new Error(`Unhandled mock SQL query: ${sql}`);
+    },
+    async end() {},
+  };
+
+  const { app, store } = await buildApp({
+    logger: false,
+    dataDir: localDataDir,
+    pgPool,
+  });
+
+  try {
+    assert.equal(store.mode, 'postgres');
+    assert.deepEqual(createdTables, [
+      'app_users',
+      'profiles',
+      'resume_files',
+      'platform_connections',
+      'portal_sessions',
+      'job_openings',
+      'apply_runs',
+      'apply_events',
+      'agent_configs',
+      'trained_answers',
+    ]);
+
+    const health = await app.inject({ method: 'GET', url: '/api/health' });
+    assert.equal(health.statusCode, 200);
+    assert.equal(health.json().storageMode, 'postgres');
+
+    const signup = await app.inject({
+      method: 'POST',
+      url: '/api/auth/signup',
+      payload: { email: 'dbonly@example.com', password: 'password123' },
+    });
+    assert.equal(signup.statusCode, 201);
+    const { accessToken, id: userId } = signup.json().user;
+
+    const boundary = '----DbOnlyBoundary123';
+    const body = Buffer.from(
+      `--${boundary}\r\nContent-Disposition: form-data; name="file"; filename="candidate.txt"\r\nContent-Type: text/plain\r\n\r\nDev Mukhija\ndev@example.com\n+91 9876543210\nSkills: TypeScript, React\r\n--${boundary}--\r\n`,
+    );
+    const upload = await app.inject({
+      method: 'POST',
+      url: '/api/profile/resume',
+      headers: {
+        authorization: `Bearer ${accessToken}`,
+        'content-type': `multipart/form-data; boundary=${boundary}`,
+      },
+      payload: body,
+    });
+    assert.equal(upload.statusCode, 200);
+    assert.equal(tables.resume_files.has(userId), true);
+
+    const download = await app.inject({
+      method: 'GET',
+      url: '/api/profile/resume/download',
+      headers: { authorization: `Bearer ${accessToken}` },
+    });
+    assert.equal(download.statusCode, 200);
+    assert.ok(download.body.includes('Dev Mukhija'));
+
+    const cfg = await app.inject({
+      method: 'PUT',
+      url: '/api/agent/config',
+      headers: { authorization: `Bearer ${accessToken}` },
+      payload: { provider: 'openai', model: 'gpt-4o-mini', apiKey: 'sk-test-dbonly-9999' },
+    });
+    assert.equal(cfg.statusCode, 200);
+    assert.equal(cfg.json().config.hasApiKey, true);
+    assert.equal(tables.agent_configs.has(userId), true);
+
+    await store.savePortalSessionState(
+      { id: userId, email: 'dbonly@example.com', accessToken },
+      'linkedin',
+      { cookies: [{ name: 'li_at', value: 'token-in-db', domain: '.linkedin.com', path: '/' }] },
+    );
+    const loadedSess = await store.loadPortalSessionState(
+      { id: userId, email: 'dbonly@example.com', accessToken },
+      'linkedin',
+    );
+    assert.equal(loadedSess?.cookies.length, 1);
+
+    const job = await app.inject({
+      method: 'POST',
+      url: '/api/jobs',
+      headers: { authorization: `Bearer ${accessToken}` },
+      payload: {
+        platform: 'linkedin',
+        title: 'Founding Engineer',
+        company: 'Acme',
+        jobUrl: 'https://www.linkedin.com/jobs/view/123456',
+      },
+    });
+    assert.equal(job.statusCode, 201);
+    assert.equal(tables.job_openings.size, 1);
+
+    const localDirExists = await fs.access(localDataDir).then(
+      () => true,
+      () => false,
+    );
+    assert.equal(localDirExists, false);
+  } finally {
+    await app.close();
+    await fs.rm(localDataDir, { recursive: true, force: true });
+  }
+});

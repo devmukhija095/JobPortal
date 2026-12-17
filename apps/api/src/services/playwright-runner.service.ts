@@ -18,7 +18,7 @@ import type {
   RunnerStateSnapshot,
 } from '../types.js';
 import { checkManualCaptchaCleared, detectPortalGate } from './captcha-detector.js';
-import type { DataStoreService } from './data-store.service.js';
+import type { DataStoreService, PortalStorageState } from './data-store.service.js';
 import { getPlatformAdapter } from './platform-registry.js';
 
 interface Waiter {
@@ -63,7 +63,12 @@ export interface SearchJobsResult {
   }>;
 }
 
-async function newConfiguredContext(browser: Browser, storageState?: string): Promise<BrowserContext> {
+type StorageStateOption = NonNullable<Parameters<Browser['newContext']>[0]>['storageState'];
+
+async function newConfiguredContext(
+  browser: Browser,
+  storageState?: StorageStateOption,
+): Promise<BrowserContext> {
   const context = await browser.newContext({
     viewport: null,
     ...(storageState ? { storageState } : {}),
@@ -327,16 +332,12 @@ export class PlaywrightRunnerService {
   }
 
   private async loadStorageStateIfExists(
-    userId: string,
+    user: AuthUser,
     platform: PlatformName,
-  ): Promise<string | undefined> {
-    const file = this.store.getSessionFilePath(userId, platform);
-    try {
-      await fs.access(file);
-      return file;
-    } catch {
-      return undefined;
-    }
+  ): Promise<StorageStateOption | undefined> {
+    const dbState = await this.store.loadPortalSessionState(user, platform);
+    if (dbState) return dbState as unknown as StorageStateOption;
+    return undefined;
   }
 
   private async saveContextStorageState(
@@ -344,13 +345,8 @@ export class PlaywrightRunnerService {
     user: AuthUser,
     platform: PlatformName,
   ): Promise<void> {
-    const file = this.store.getSessionFilePath(user.id, platform);
-    await fs.mkdir(path.dirname(file), { recursive: true });
-    await context.storageState({ path: file });
-    await this.store.upsertPlatformConnection(user, platform, {
-      sessionSaved: true,
-      lastUsedAt: new Date().toISOString(),
-    });
+    const state = (await context.storageState()) as PortalStorageState;
+    await this.store.savePortalSessionState(user, platform, state);
   }
 
   async openPortalLogin(user: AuthUser, platform: PlatformName): Promise<{ url: string }> {
@@ -362,7 +358,7 @@ export class PlaywrightRunnerService {
     }
 
     const browser = await launchVisibleBrowser();
-    const storageState = await this.loadStorageStateIfExists(user.id, platform);
+    const storageState = await this.loadStorageStateIfExists(user, platform);
     const context = await newConfiguredContext(browser, storageState);
     const page = await context.newPage();
 
@@ -408,7 +404,7 @@ export class PlaywrightRunnerService {
     const maxResults = Math.min(Math.max(params.maxResults ?? 15, 1), 30);
 
     const browser = await launchVisibleBrowser();
-    const storageState = await this.loadStorageStateIfExists(user.id, platform);
+    const storageState = await this.loadStorageStateIfExists(user, platform);
     const context = await newConfiguredContext(browser, storageState);
     const page = await context.newPage();
 
@@ -759,7 +755,7 @@ export class PlaywrightRunnerService {
 
       const browser = await launchVisibleBrowser();
       active.browser = browser;
-      const storageState = await this.loadStorageStateIfExists(active.user.id, active.run.platform);
+      const storageState = await this.loadStorageStateIfExists(active.user, active.run.platform);
       const context = await newConfiguredContext(browser, storageState);
       active.context = context;
       const page = await context.newPage();
