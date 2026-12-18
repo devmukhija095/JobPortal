@@ -1,15 +1,5 @@
-import {
-  ArrowRight,
-  Briefcase,
-  CheckCircle2,
-  Eye,
-  EyeOff,
-  Lock,
-  Mail,
-  MousePointerClick,
-  ShieldCheck,
-} from 'lucide-react';
-import { useState, type FormEvent } from 'react';
+import { ArrowRight, CheckCircle2, Eye, EyeOff, Lock, Mail } from 'lucide-react';
+import { useEffect, useRef, useState, type FormEvent } from 'react';
 import { api, setStoredSession } from '../api/client';
 import { ApplyPilotStackLockup, BrandLockup, BrandMark } from '../components/BrandMark';
 import type { AuthSession } from '../types';
@@ -18,22 +8,255 @@ interface LoginPageProps {
   onAuthenticated: (session: AuthSession) => void;
 }
 
-const VERIFIED_PORTALS = [
-  { label: 'LinkedIn', dot: 'bg-[#0A66C2]' },
-  { label: 'YC Startups', dot: 'bg-[#F26522]' },
-  { label: 'Instahyre', dot: 'bg-emerald-400' },
-  { label: 'Naukri', dot: 'bg-sky-400' },
-  { label: 'Indeed', dot: 'bg-blue-400' },
-  { label: 'Wellfound', dot: 'bg-amber-300' },
-  { label: '+8 more', dot: 'bg-indigo-300' },
+type Vec3 = [number, number, number];
+type ScreenPt = [number, number, number];
+
+const CRYSTAL_VERTS: Vec3[] = [
+  [0, 0.88, 0],
+  [0, -0.88, 0],
+  [0.64, 0.08, 0],
+  [-0.64, 0.08, 0],
+  [0, 0.08, 0.64],
+  [0, 0.08, -0.64],
 ];
 
-const PIPELINE_STEPS = [
-  { num: '01', title: 'Resume Vault' },
-  { num: '02', title: '14 Job Portals' },
-  { num: '03', title: 'Cursor Autofill' },
-  { num: '04', title: 'Human Gate' },
+const CRYSTAL_TRIS: Array<[number, number, number]> = [
+  [0, 4, 2],
+  [0, 2, 5],
+  [0, 5, 3],
+  [0, 3, 4],
+  [1, 2, 4],
+  [1, 5, 2],
+  [1, 3, 5],
+  [1, 4, 3],
 ];
+
+function sub3(a: Vec3, b: Vec3): Vec3 {
+  return [a[0] - b[0], a[1] - b[1], a[2] - b[2]];
+}
+
+function dot3(a: Vec3, b: Vec3): number {
+  return a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
+}
+
+function cross3(a: Vec3, b: Vec3): Vec3 {
+  return [a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0]];
+}
+
+function norm3(v: Vec3): Vec3 {
+  const len = Math.hypot(v[0], v[1], v[2]) || 1;
+  return [v[0] / len, v[1] / len, v[2] / len];
+}
+
+function rotY(p: Vec3, a: number): Vec3 {
+  const c = Math.cos(a);
+  const s = Math.sin(a);
+  return [p[0] * c - p[2] * s, p[1], p[0] * s + p[2] * c];
+}
+
+function rotX(p: Vec3, a: number): Vec3 {
+  const c = Math.cos(a);
+  const s = Math.sin(a);
+  return [p[0], p[1] * c - p[2] * s, p[1] * s + p[2] * c];
+}
+
+function rotZ(p: Vec3, a: number): Vec3 {
+  const c = Math.cos(a);
+  const s = Math.sin(a);
+  return [p[0] * c - p[1] * s, p[0] * s + p[1] * c, p[2]];
+}
+
+function drawCrystalGyroAssembly(
+  ctx: CanvasRenderingContext2D,
+  proj: (pt: Vec3) => ScreenPt | null,
+  opts: {
+    cx: number;
+    cy: number;
+    cz: number;
+    now: number;
+    yaw: number;
+    pitch: number;
+    scale: number;
+    opacity: number;
+    lightNorm: Vec3;
+  },
+) {
+  const { cx, cy, cz, now, yaw, pitch, scale, opacity, lightNorm } = opts;
+  if (opacity <= 0.01) return;
+
+  const worldVert = (v: Vec3): Vec3 => {
+    let p: Vec3 = [v[0] * scale, v[1] * scale, v[2] * scale];
+    p = rotY(p, yaw);
+    p = rotX(p, pitch);
+    return [p[0] + cx, p[1] + cy, p[2] + cz];
+  };
+
+  const renderRing = (
+    radius: number,
+    tiltX: number,
+    tiltZ: number,
+    spin: number,
+    col: string,
+    width: number,
+    beadColor: string | null,
+    backHalf: boolean,
+  ) => {
+    ctx.save();
+    ctx.globalAlpha = opacity;
+    ctx.strokeStyle = col;
+    ctx.lineWidth = width;
+    const pts: Array<{ sp: ScreenPt; p: Vec3 }> = [];
+    const N = 72;
+    for (let i = 0; i <= N; i++) {
+      const a = (i / N) * Math.PI * 2;
+      let p: Vec3 = [Math.cos(a) * radius * scale, 0, Math.sin(a) * radius * scale];
+      p = rotY(p, spin);
+      p = rotX(p, tiltX);
+      p = rotZ(p, tiltZ);
+      p = [p[0] + cx, p[1] + cy, p[2] + cz];
+      const sp = proj(p);
+      if (sp) pts.push({ sp, p });
+    }
+    const cSp = proj([cx, cy, cz]);
+    const cDepth = cSp ? cSp[2] : 99;
+    for (let i = 1; i < pts.length; i++) {
+      const prev = pts[i - 1]!;
+      const curr = pts[i]!;
+      const isBack = curr.sp[2] > cDepth;
+      if (isBack !== backHalf) continue;
+      ctx.beginPath();
+      ctx.moveTo(prev.sp[0], prev.sp[1]);
+      ctx.lineTo(curr.sp[0], curr.sp[1]);
+      ctx.stroke();
+    }
+    if (!backHalf && beadColor) {
+      const a = spin * 1.4;
+      let bp: Vec3 = [Math.cos(a) * radius * scale, 0, Math.sin(a) * radius * scale];
+      bp = rotY(bp, spin);
+      bp = rotX(bp, tiltX);
+      bp = rotZ(bp, tiltZ);
+      const bsp = proj([bp[0] + cx, bp[1] + cy, bp[2] + cz]);
+      if (bsp) {
+        const s = Math.min(1.2, scale);
+        ctx.fillStyle = beadColor;
+        ctx.beginPath();
+        ctx.arc(bsp[0], bsp[1], 3.4 * s, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.fillStyle = 'rgba(255,255,255,0.45)';
+        ctx.beginPath();
+        ctx.arc(bsp[0], bsp[1], 7 * s, 0, Math.PI * 2);
+        ctx.fill();
+      }
+    }
+    ctx.restore();
+  };
+
+  const spin1 = now * 0.00055;
+  const spin2 = -now * 0.00072;
+  const spin3 = now * 0.00038;
+
+  // Back halves of 3 intersecting 3D aerospace rings
+  renderRing(1.18, 1.05 + pitch * 0.35, 0.25, spin1, 'rgba(133, 178, 249, 0.28)', 1.2, null, true);
+  renderRing(1.36, -0.78 + pitch * 0.25, -0.45, spin2, 'rgba(255, 255, 255, 0.22)', 1.0, null, true);
+  renderRing(1.52, 0.32 + pitch * 0.2, 0.72, spin3, 'rgba(52, 211, 153, 0.22)', 1.0, null, true);
+
+  interface ProjectedFace {
+    s: [ScreenPt, ScreenPt, ScreenPt];
+    ndotl: number;
+    spec: number;
+    avgZ: number;
+    facingFront: boolean;
+  }
+
+  const faces: ProjectedFace[] = [];
+  for (const [i0, i1, i2] of CRYSTAL_TRIS) {
+    const w0 = worldVert(CRYSTAL_VERTS[i0]!);
+    const w1 = worldVert(CRYSTAL_VERTS[i1]!);
+    const w2 = worldVert(CRYSTAL_VERTS[i2]!);
+    const s0 = proj(w0);
+    const s1 = proj(w1);
+    const s2 = proj(w2);
+    if (!s0 || !s1 || !s2) continue;
+    const n = norm3(cross3(sub3(w1, w0), sub3(w2, w0)));
+    const ndotl = Math.max(0.15, dot3(n, lightNorm));
+    const halfVec = norm3([lightNorm[0], lightNorm[1], lightNorm[2] + 1]);
+    const spec = Math.pow(Math.max(0, dot3(n, halfVec)), 18);
+    const avgZ = (s0[2] + s1[2] + s2[2]) / 3;
+    const facingFront =
+      cross3(sub3([s1[0], s1[1], 0], [s0[0], s0[1], 0]), sub3([s2[0], s2[1], 0], [s0[0], s0[1], 0]))[2] < 0;
+    faces.push({ s: [s0, s1, s2], ndotl, spec, avgZ, facingFront });
+  }
+  faces.sort((a, b) => b.avgZ - a.avgZ);
+
+  const paintFace = (fc: ProjectedFace, alphaMult: number) => {
+    ctx.save();
+    ctx.globalAlpha = opacity * alphaMult;
+    const r = Math.min(255, Math.round(28 + 100 * fc.ndotl + 140 * fc.spec));
+    const g = Math.min(255, Math.round(72 + 115 * fc.ndotl + 135 * fc.spec));
+    const b = Math.min(255, Math.round(160 + 85 * fc.ndotl + 95 * fc.spec));
+    ctx.fillStyle = `rgba(${r}, ${g}, ${b}, ${fc.facingFront ? 0.34 : 0.62})`;
+    ctx.strokeStyle = `rgba(219, 234, 254, ${fc.facingFront ? 0.78 : 0.32})`;
+    ctx.lineWidth = fc.facingFront ? 1.25 : 0.75;
+    ctx.beginPath();
+    ctx.moveTo(fc.s[0][0], fc.s[0][1]);
+    ctx.lineTo(fc.s[1][0], fc.s[1][1]);
+    ctx.lineTo(fc.s[2][0], fc.s[2][1]);
+    ctx.closePath();
+    ctx.fill();
+    ctx.stroke();
+    ctx.restore();
+  };
+
+  // Back crystal facets
+  for (const fc of faces) {
+    if (!fc.facingFront) paintFace(fc, 0.9);
+  }
+
+  // Suspended glowing ApplyPilot "A" emblem inside the crystal
+  const aL = proj(worldVert([-0.26, -0.26, 0.04]));
+  const aP = proj(worldVert([0.0, 0.38, 0.04]));
+  const aR = proj(worldVert([0.26, -0.26, 0.04]));
+  const arcL = proj(worldVert([-0.16, -0.04, 0.08]));
+  const arcC = proj(worldVert([0.0, 0.08, 0.12]));
+  const arcR = proj(worldVert([0.16, -0.04, 0.08]));
+  if (aL && aP && aR && arcL && arcC && arcR) {
+    ctx.save();
+    ctx.globalAlpha = opacity;
+    const lw = Math.max(2.6, 4.2 * scale);
+    ctx.lineCap = 'round';
+    ctx.lineJoin = 'round';
+    ctx.shadowColor = 'rgba(133, 178, 249, 0.95)';
+    ctx.shadowBlur = 14;
+    ctx.strokeStyle = '#ffffff';
+    ctx.lineWidth = lw;
+    ctx.beginPath();
+    ctx.moveTo(aL[0], aL[1]);
+    ctx.lineTo(aP[0], aP[1]);
+    ctx.lineTo(aR[0], aR[1]);
+    ctx.stroke();
+    ctx.strokeStyle = '#85b2f9';
+    ctx.lineWidth = lw * 0.86;
+    ctx.beginPath();
+    ctx.moveTo(arcL[0], arcL[1]);
+    ctx.quadraticCurveTo(arcC[0], arcC[1], arcR[0], arcR[1]);
+    ctx.stroke();
+    ctx.fillStyle = '#ffffff';
+    ctx.beginPath();
+    ctx.arc(aP[0], aP[1], lw * 0.72, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.restore();
+  }
+
+  // Front glass facets with specular reflection
+  for (const fc of faces) {
+    if (fc.facingFront) paintFace(fc, 0.95);
+  }
+
+  // Front halves of 3 intersecting orbital rings
+  renderRing(1.18, 1.05 + pitch * 0.35, 0.25, spin1, 'rgba(165, 206, 255, 0.75)', 1.5, '#ffffff', false);
+  renderRing(1.36, -0.78 + pitch * 0.25, -0.45, spin2, 'rgba(255, 255, 255, 0.45)', 1.1, '#85b2f9', false);
+  renderRing(1.52, 0.32 + pitch * 0.2, 0.72, spin3, 'rgba(52, 211, 153, 0.52)', 1.1, '#34d399', false);
+}
 
 export function LoginPage({ onAuthenticated }: LoginPageProps) {
   const [mode, setMode] = useState<'login' | 'signup'>('login');
@@ -43,6 +266,152 @@ export function LoginPage({ onAuthenticated }: LoginPageProps) {
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState('');
   const [notice, setNotice] = useState('');
+
+  const stageRef = useRef<HTMLDivElement | null>(null);
+  const canvasRef = useRef<HTMLCanvasElement | null>(null);
+  const rigRef = useRef<HTMLDivElement | null>(null);
+  const mouseRef = useRef({ x: 0, y: 0, tx: 0, ty: 0 });
+
+  useEffect(() => {
+    const stageEl = stageRef.current;
+    const canvas = canvasRef.current;
+    if (!stageEl || !canvas) return;
+
+    const ctx = canvas.getContext('2d');
+    if (!ctx) return;
+
+    const reducedMotion =
+      typeof window !== 'undefined' &&
+      window.matchMedia?.('(prefers-reduced-motion: reduce)').matches;
+    const lightNorm = norm3([0.5, 0.75, 0.55]);
+
+    let rafId = 0;
+    let disposed = false;
+
+    const renderFrame = (now: number) => {
+      if (disposed) return;
+      const W = canvas.clientWidth || stageEl.clientWidth || 620;
+      const H = canvas.clientHeight || stageEl.clientHeight || 560;
+      if (W > 0 && H > 0) {
+        const dpr = Math.min(window.devicePixelRatio || 1, 2);
+        const pw = Math.round(W * dpr);
+        const ph = Math.round(H * dpr);
+        if (canvas.width !== pw || canvas.height !== ph) {
+          canvas.width = pw;
+          canvas.height = ph;
+        }
+        ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+
+        const m = mouseRef.current;
+        m.x += (m.tx - m.x) * 0.08;
+        m.y += (m.ty - m.y) * 0.08;
+
+        const grad = ctx.createRadialGradient(W * 0.72, H * 0.25, 20, W * 0.55, H * 0.5, W * 0.92);
+        grad.addColorStop(0, '#234f96');
+        grad.addColorStop(0.45, '#0e2348');
+        grad.addColorStop(1, '#050e21');
+        ctx.fillStyle = grad;
+        ctx.fillRect(0, 0, W, H);
+
+        const f = H / 2 / Math.tan((35 * Math.PI) / 360);
+        const cam: Vec3 = [m.x * 0.65, 2.35 - m.y * 0.35, 8.2];
+        const fwd = norm3(sub3([0, 0.25, 0], cam));
+        const right = norm3(cross3(fwd, [0, 1, 0]));
+        const up = cross3(right, fwd);
+        const proj = (pt: Vec3): ScreenPt | null => {
+          const d = sub3(pt, cam);
+          const z = dot3(d, fwd);
+          if (z <= 0.4) return null;
+          return [W / 2 + (dot3(d, right) / z) * f, H / 2 - (dot3(d, up) / z) * f, z];
+        };
+
+        const tm = now * 0.00085;
+
+        // 1) Crisp bi-directional 3D Ocean Mesh Floor
+        ctx.lineWidth = 0.95;
+        const EXT = 7.2;
+        const STEP = 0.72;
+        for (let line = -EXT; line <= EXT + 0.01; line += STEP) {
+          for (let ax = 0; ax < 2; ax++) {
+            for (let k = -EXT; k < EXT; k += STEP) {
+              const x1 = ax === 0 ? k : line;
+              const z1 = ax === 0 ? line : k;
+              const x2 = ax === 0 ? k + STEP : line;
+              const z2 = ax === 0 ? line : k + STEP;
+              const y1 = -1.42 + Math.sin(x1 * 0.55 + tm) * Math.cos(z1 * 0.5 + tm * 0.8) * 0.24;
+              const y2 = -1.42 + Math.sin(x2 * 0.55 + tm) * Math.cos(z2 * 0.5 + tm * 0.8) * 0.24;
+              const r = (Math.hypot(x1, z1) + Math.hypot(x2, z2)) * 0.5;
+              const fade = Math.max(0, 1 - r / 8.0) * 0.42;
+              if (fade < 0.025) continue;
+              const p1 = proj([x1, y1, z1]);
+              const p2 = proj([x2, y2, z2]);
+              if (p1 && p2) {
+                ctx.strokeStyle = `rgba(133, 178, 249, ${fade.toFixed(3)})`;
+                ctx.beginPath();
+                ctx.moveTo(p1[0], p1[1]);
+                ctx.lineTo(p2[0], p2[1]);
+                ctx.stroke();
+              }
+            }
+          }
+        }
+
+        // 2) Live Orbiting 3D Crystal Gyroscope Anchor Top-Right behind Floating Cards
+        drawCrystalGyroAssembly(ctx, proj, {
+          cx: 1.55,
+          cy: 1.18,
+          cz: -0.6,
+          now,
+          yaw: now * 0.00045 + m.x * 0.4,
+          pitch: 0.28 - m.y * 0.3,
+          scale: 0.72,
+          opacity: 0.85,
+          lightNorm,
+        });
+      }
+
+      if (!reducedMotion) {
+        rafId = window.requestAnimationFrame(renderFrame);
+      }
+    };
+
+    const handleMove = (e: MouseEvent) => {
+      const r = stageEl.getBoundingClientRect();
+      const tx = ((e.clientX - r.left) / Math.max(1, r.width) - 0.5) * 2;
+      const ty = ((e.clientY - r.top) / Math.max(1, r.height) - 0.5) * 2;
+      mouseRef.current.tx = tx;
+      mouseRef.current.ty = ty;
+      if (rigRef.current) {
+        rigRef.current.style.transform = `rotateY(${(tx * 7.5).toFixed(2)}deg) rotateX(${(-ty * 5.5).toFixed(2)}deg)`;
+      }
+    };
+
+    const handleLeave = () => {
+      mouseRef.current.tx = 0;
+      mouseRef.current.ty = 0;
+      if (rigRef.current) {
+        rigRef.current.style.transform = 'rotateY(0deg) rotateX(0deg)';
+      }
+    };
+
+    const handleResize = () => {
+      if (reducedMotion) renderFrame(0);
+    };
+
+    stageEl.addEventListener('mousemove', handleMove);
+    stageEl.addEventListener('mouseleave', handleLeave);
+    window.addEventListener('resize', handleResize);
+
+    rafId = window.requestAnimationFrame(renderFrame);
+
+    return () => {
+      disposed = true;
+      window.cancelAnimationFrame(rafId);
+      stageEl.removeEventListener('mousemove', handleMove);
+      stageEl.removeEventListener('mouseleave', handleLeave);
+      window.removeEventListener('resize', handleResize);
+    };
+  }, []);
 
   async function handleSubmit(e: FormEvent) {
     e.preventDefault();
@@ -75,327 +444,182 @@ export function LoginPage({ onAuthenticated }: LoginPageProps) {
 
   return (
     <div className="flex h-dvh max-h-dvh w-full flex-col overflow-hidden bg-white lg:flex-row">
-      {/* LEFT 58%: Unscrollable Deep Blueprint Job Showcase */}
+      {/* LEFT 58%: Unscrollable 3D Crystal Geodesic Network + Horizon Wave Mesh + Floating Dossier */}
       <div
+        ref={stageRef}
         data-login-panel
-        className="relative hidden h-full shrink-0 flex-col justify-between overflow-hidden bg-[#183462] p-6 text-white lg:flex lg:w-[58%] xl:p-8 2xl:p-10"
-        style={{
-          backgroundImage:
-            'linear-gradient(to right, rgba(255, 255, 255, 0.045) 1px, transparent 1px), linear-gradient(to bottom, rgba(255, 255, 255, 0.045) 1px, transparent 1px)',
-          backgroundSize: '42px 42px',
-        }}
+        className="ap-login-stage-3d relative hidden h-full shrink-0 flex-col justify-between overflow-hidden bg-[#050f24] p-7 text-white lg:flex lg:w-[58%] xl:p-9"
       >
-        <div
-          className="pointer-events-none absolute -top-28 -right-28 h-96 w-96 rounded-full"
-          style={{
-            background: 'radial-gradient(circle, rgba(133, 178, 249, 0.22) 0%, transparent 65%)',
-          }}
-        />
-        <div
-          className="pointer-events-none absolute -bottom-28 -left-28 h-80 w-80 rounded-full"
-          style={{
-            background: 'radial-gradient(circle, rgba(52, 211, 153, 0.14) 0%, transparent 65%)',
-          }}
-        />
+        <canvas ref={canvasRef} className="pointer-events-none absolute inset-0 block h-full w-full" />
 
-        {/* Top Bar */}
+        {/* Top Bar (preserves [data-login-logo] for untouched SplashScreen morph!) */}
         <div className="relative z-10 flex items-center justify-between">
-          <div data-login-logo className="inline-block w-[104px] xl:w-[118px]">
+          <div data-login-logo className="inline-block w-[108px] xl:w-[120px]">
             <ApplyPilotStackLockup tone="dark" className="h-auto w-full" />
           </div>
+
+          <span className="inline-flex items-center gap-2 rounded-full border border-white/15 bg-white/[0.08] px-3 py-1 text-xs font-medium text-blue-100 backdrop-blur-md">
+            <span className="h-1.5 w-1.5 rounded-full bg-emerald-400" />
+            <span>14 Verified Portals</span>
+          </span>
         </div>
 
-        {/* Center Hero — Graviton-inspired split with ApplyPilot Showcase Visual */}
-        <div className="relative z-10 my-auto grid w-full max-w-[780px] grid-cols-12 items-center gap-4 xl:gap-6">
-          <div className="col-span-7 space-y-3 xl:space-y-3.5">
-            <div className="space-y-2">
-              <div className="inline-flex items-center gap-2 rounded-full border border-emerald-300/25 bg-emerald-400/10 px-3 py-1 text-[10px] font-semibold uppercase tracking-[0.18em] text-emerald-200">
-                <span className="h-1.5 w-1.5 rounded-full bg-emerald-400" />
-                <span>ApplyPilot · Career Automation OS</span>
-              </div>
-              <h2 className="text-3xl font-extrabold leading-[1.06] tracking-tight text-white xl:text-[2.45rem]">
-                Direct Reach. <span className="text-[#85b2f9]">Verified Roles.</span>
-              </h2>
-              <p className="max-w-md text-xs leading-relaxed text-[#dbeafe]/90 xl:text-[13px]">
-                Keep one verified resume profile, launch any job portal in a live split-screen studio,
-                and watch your AI cursor populate forms while you stay in full control.
-              </p>
+        {/* Center Hero: Editorial Copy + 3-Plane Floating Workspace Rig */}
+        <div className="relative z-10 my-auto grid w-full max-w-[780px] grid-cols-12 items-center gap-5 py-4 xl:gap-6">
+          <div className="col-span-5 space-y-3.5">
+            <div className="text-[11px] font-semibold uppercase tracking-[0.18em] text-[#85b2f9]">
+              Autonomous Career OS
             </div>
+            <h2 className="text-3xl font-bold leading-[1.1] tracking-tight text-white xl:text-[2.15rem]">
+              Precision Reach.
+              <br />
+              <span className="text-[#85b2f9]">Human Control.</span>
+            </h2>
+            <p className="text-xs leading-relaxed text-blue-100/85">
+              Build your resume vault once. Launch verified job boards in split screen and approve
+              every final click.
+            </p>
 
-            {/* 4-Step Connected Career Flow */}
-            <div className="grid grid-cols-2 gap-1.5 rounded-xl border border-white/15 bg-white/[0.05] p-2 2xl:grid-cols-4">
-              {PIPELINE_STEPS.map((st, idx) => (
-                <div
-                  key={st.num}
-                  className={`flex items-center gap-1.5 rounded-lg px-2 py-1.5 ${
-                    idx === 2 ? 'bg-[#204887]/75 ring-1 ring-[#85b2f9]/40' : 'bg-white/[0.03]'
-                  }`}
-                >
-                  <span className="font-mono text-[10px] font-bold text-[#85b2f9]">{st.num}</span>
-                  <span className="truncate text-[11px] font-semibold text-white">{st.title}</span>
-                </div>
-              ))}
-            </div>
-
-            {/* 3 Compact Feature Cards */}
-            <div className="grid grid-cols-3 gap-2">
-              <div className="rounded-xl border border-white/15 bg-white/[0.05] p-2.5">
-                <div className="flex items-center gap-1 text-[9.5px] font-bold uppercase tracking-wider text-[#85b2f9]">
-                  <Briefcase className="h-3 w-3 shrink-0" />
-                  <span className="truncate">Profile Vault</span>
-                </div>
-                <div className="mt-1 text-[11px] font-semibold text-white">Resume &amp; CTC</div>
-                <p className="mt-0.5 text-[10px] leading-snug text-[#c4daff]/80">
-                  Upload PDF once, auto-map cleanly.
-                </p>
-              </div>
-
-              <div className="rounded-xl border border-white/15 bg-white/[0.05] p-2.5">
-                <div className="flex items-center gap-1 text-[9.5px] font-bold uppercase tracking-wider text-emerald-300">
-                  <MousePointerClick className="h-3 w-3 shrink-0" />
-                  <span className="truncate">Agent Studio</span>
-                </div>
-                <div className="mt-1 text-[11px] font-semibold text-white">Live Cursor</div>
-                <p className="mt-0.5 text-[10px] leading-snug text-[#c4daff]/80">
-                  Portal left, AI chat studio right.
-                </p>
-              </div>
-
-              <div className="rounded-xl border border-white/15 bg-white/[0.05] p-2.5">
-                <div className="flex items-center gap-1 text-[9.5px] font-bold uppercase tracking-wider text-amber-300">
-                  <ShieldCheck className="h-3 w-3 shrink-0" />
-                  <span className="truncate">Human Gate</span>
-                </div>
-                <div className="mt-1 text-[11px] font-semibold text-white">Safe Review</div>
-                <p className="mt-0.5 text-[10px] leading-snug text-[#c4daff]/80">
-                  Pauses on CAPTCHAs &amp; submits.
-                </p>
-              </div>
-            </div>
-
-            {/* Verified Portals Pills */}
-            <div className="flex flex-wrap gap-1.5">
-              {VERIFIED_PORTALS.map((p) => (
-                <span
-                  key={p.label}
-                  className="inline-flex items-center gap-1.5 rounded-lg border border-white/15 bg-white/[0.06] px-2.5 py-1 text-[10.5px] font-medium text-white/95"
-                >
-                  <span className={`h-1.5 w-1.5 rounded-full ${p.dot}`} />
-                  <span>{p.label}</span>
+            <div className="space-y-2 pt-1 text-xs text-blue-100/95">
+              <div className="flex items-center gap-2.5">
+                <span className="flex h-5 w-5 shrink-0 items-center justify-center rounded-md bg-white/12 text-[11px] font-bold text-[#85b2f9]">
+                  01
                 </span>
-              ))}
+                <span>Instant PDF parse into ATS schema</span>
+              </div>
+              <div className="flex items-center gap-2.5">
+                <span className="flex h-5 w-5 shrink-0 items-center justify-center rounded-md bg-white/12 text-[11px] font-bold text-[#85b2f9]">
+                  02
+                </span>
+                <span>10 parallel tabs with Chrome sync</span>
+              </div>
+              <div className="flex items-center gap-2.5">
+                <span className="flex h-5 w-5 shrink-0 items-center justify-center rounded-md bg-emerald-400/20 text-[11px] font-bold text-emerald-300">
+                  03
+                </span>
+                <span>Hard pause on CAPTCHAs &amp; Submit</span>
+              </div>
             </div>
           </div>
 
-          {/* Graviton-Inspired ApplyPilot Product Showcase Image */}
-          <div className="col-span-5">
+          {/* 3-Plane Interactive 3D Workspace Rig */}
+          <div className="col-span-7 flex justify-center">
             <div
-              aria-label="ApplyPilot Autonomous Career Studio Showcase"
-              className="relative overflow-hidden rounded-2xl border border-white/20 bg-gradient-to-br from-[#eef4ff] via-[#f8fbff] to-[#dce8ff] p-2.5 shadow-[0_24px_60px_rgba(6,18,45,0.48)]"
+              ref={rigRef}
+              className="ap-login-preserve-3d relative w-full max-w-[368px] transition-transform duration-200 ease-out"
             >
-              <svg
-                viewBox="0 0 260 320"
-                className="block h-auto w-full select-none"
-                role="img"
-                aria-label="ApplyPilot mobile and workspace preview"
+              {/* Back Z-Layer: Dark Frosted Parallel Queue Frame */}
+              <div className="rounded-2xl border border-white/20 bg-[#08152f]/80 p-3.5 shadow-[0_32px_70px_-14px_rgba(2,7,18,0.88)] backdrop-blur-xl">
+                <div className="flex items-center justify-between border-b border-white/10 pb-2 text-xs">
+                  <span className="font-semibold text-blue-100">Queue · 3 Parallel Channels</span>
+                  <span className="rounded-full bg-emerald-400/20 px-2 py-0.5 text-[11px] font-semibold text-emerald-300">
+                    Live
+                  </span>
+                </div>
+                <div className="mt-2.5 space-y-1.5 text-xs">
+                  <div className="ap-login-scan-row flex items-center justify-between rounded-lg px-2.5 py-1.5 text-blue-50">
+                    <span>LinkedIn · Staff Frontend</span>
+                    <span className="font-semibold text-emerald-300">Ready</span>
+                  </div>
+                  <div className="flex items-center justify-between rounded-lg bg-white/[0.05] px-2.5 py-1.5 text-blue-100/80">
+                    <span>Greenhouse · Platform Eng</span>
+                    <span>CV Uploaded</span>
+                  </div>
+                  <div className="flex items-center justify-between rounded-lg bg-white/[0.05] px-2.5 py-1.5 text-blue-100/80">
+                    <span>YC Work at a Startup</span>
+                    <span>Queued</span>
+                  </div>
+                </div>
+              </div>
+
+              {/* Elevated White Paper Application Form Dossier (ayush_verma) */}
+              <div
+                className="ap-login-preserve-3d relative -mt-3 ml-5 rounded-2xl border border-slate-200/90 bg-white p-4 text-slate-900 shadow-[0_24px_48px_-10px_rgba(3,10,26,0.72)]"
+                style={{ transform: 'translateZ(34px)' }}
               >
-                <defs>
-                  <linearGradient id="apShowcaseBg" x1="0" y1="0" x2="1" y2="1">
-                    <stop offset="0%" stopColor="#eff5ff" />
-                    <stop offset="55%" stopColor="#f8fbff" />
-                    <stop offset="100%" stopColor="#dce9ff" />
-                  </linearGradient>
-                  <linearGradient id="apWaveNavy" x1="0" y1="0" x2="1" y2="1">
-                    <stop offset="0%" stopColor="#26549c" />
-                    <stop offset="60%" stopColor="#204887" />
-                    <stop offset="100%" stopColor="#16325f" />
-                  </linearGradient>
-                  <pattern id="apMicroPattern" width="36" height="36" patternUnits="userSpaceOnUse">
-                    <rect x="6" y="7" width="9" height="7" rx="1.5" fill="none" stroke="#204887" strokeOpacity="0.1" strokeWidth="1" />
-                    <path d="M8 7 V5.5 H13 V7" fill="none" stroke="#204887" strokeOpacity="0.1" strokeWidth="1" />
-                    <circle cx="27" cy="11" r="3" fill="none" stroke="#204887" strokeOpacity="0.1" strokeWidth="1" />
-                    <path d="M23 26 L28 21 L26 29 Z" fill="none" stroke="#204887" strokeOpacity="0.11" strokeWidth="1" />
-                    <line x1="7" y1="26" x2="14" y2="26" stroke="#204887" strokeOpacity="0.1" strokeWidth="1" />
-                    <line x1="7" y1="29" x2="12" y2="29" stroke="#204887" strokeOpacity="0.1" strokeWidth="1" />
-                  </pattern>
-                  <filter id="apPhoneShadow" x="-18%" y="-12%" width="136%" height="128%">
-                    <feDropShadow dx="0" dy="12" stdDeviation="10" floodColor="#183462" floodOpacity="0.22" />
-                  </filter>
-                  <clipPath id="apPhoneScreenClip">
-                    <rect x="52" y="26" width="156" height="268" rx="18" />
-                  </clipPath>
-                </defs>
+                <div className="flex items-center justify-between gap-2 border-b border-slate-100 pb-2.5">
+                  <div className="min-w-0">
+                    <div className="truncate text-xs font-bold text-[#204887]">Ayush Verma</div>
+                    <div className="truncate text-[11px] text-slate-500">
+                      Full Stack · 4 yrs · Bengaluru
+                    </div>
+                  </div>
+                  <span className="shrink-0 rounded-full bg-[#eaf1ff] px-2.5 py-0.5 text-[11px] font-semibold text-[#204887]">
+                    ayush_verma.pdf ✓
+                  </span>
+                </div>
 
-                {/* Patterned Ice-Blue Showcase Canvas */}
-                <rect x="0" y="0" width="260" height="320" rx="14" fill="url(#apShowcaseBg)" />
-                <rect x="0" y="0" width="260" height="320" rx="14" fill="url(#apMicroPattern)" />
+                <div className="mt-2.5 space-y-2 text-xs">
+                  <div className="flex items-center justify-between rounded-lg bg-slate-50 px-2.5 py-1.5">
+                    <span className="text-slate-500">Expected CTC</span>
+                    <span className="font-semibold text-slate-900">28 LPA</span>
+                  </div>
+                  <div className="flex items-center justify-between rounded-lg bg-slate-50 px-2.5 py-1.5">
+                    <span className="text-slate-500">Work Mode</span>
+                    <span className="font-semibold text-slate-900">Hybrid / Remote</span>
+                  </div>
+                  <div className="flex items-center justify-end pt-1">
+                    <span className="rounded-lg bg-[#204887] px-3 py-1 text-[11px] font-semibold text-white">
+                      Review &amp; Submit
+                    </span>
+                  </div>
+                </div>
 
-                {/* Subtle Concentric Gravity Ripple Waves behind Phone */}
-                <circle cx="130" cy="154" r="118" fill="none" stroke="#204887" strokeOpacity="0.08" strokeWidth="1" />
-                <circle cx="130" cy="154" r="94" fill="none" stroke="#204887" strokeOpacity="0.11" strokeWidth="1" strokeDasharray="3 5" />
-
-                {/* Floating Smartphone Bezel (matching Graviton login showcase) */}
-                <g filter="url(#apPhoneShadow)">
-                  <rect x="44" y="18" width="172" height="284" rx="25" fill="#1e2d4d" />
-                  <rect x="47" y="21" width="166" height="278" rx="22" fill="#f1f5fb" stroke="#9db6df" strokeWidth="0.8" />
-                  <rect x="52" y="26" width="156" height="268" rx="18" fill="#ffffff" />
-                </g>
-
-                {/* Phone Display Contents */}
-                <g clipPath="url(#apPhoneScreenClip)">
-                  {/* Top Speaker Slot */}
-                  <rect x="114" y="34" width="32" height="3.5" rx="1.75" fill="#cbd5e1" />
-
-                  {/* Live Status Pill */}
-                  <rect x="78" y="50" width="104" height="17" rx="8.5" fill="#eef4ff" stroke="#cbdcf7" strokeWidth="0.8" />
-                  <circle cx="88" cy="58.5" r="2.6" fill="#10b981" />
-                  <text
-                    x="134"
-                    y="61.5"
-                    textAnchor="middle"
+                <div
+                  className="ap-login-cursor-glide pointer-events-none absolute top-0 left-0 flex items-center gap-1"
+                  style={{ transform: 'translateZ(18px)' }}
+                >
+                  <svg
+                    viewBox="0 0 24 24"
+                    className="h-5 w-5 drop-shadow-md"
                     fill="#204887"
-                    fontSize="7"
-                    fontWeight="700"
-                    letterSpacing="0.8"
-                    fontFamily="Inter, system-ui, sans-serif"
+                    stroke="#ffffff"
+                    strokeWidth="1.6"
                   >
-                    STUDIO LIVE
-                  </text>
-
-                  {/* Centered Architectural ApplyPilot Emblem + Wordmark */}
-                  <circle cx="130" cy="126" r="44" fill="#eef4ff" fillOpacity="0.55" />
-                  <g transform="translate(107, 94)">
-                    <rect x="0" y="0" width="46" height="46" rx="12" fill="#204887" />
-                    <path
-                      d="M 14.2 35 L 23 11.2 L 31.8 35"
-                      fill="none"
-                      stroke="#ffffff"
-                      strokeWidth="3.3"
-                      strokeLinecap="round"
-                      strokeLinejoin="round"
-                    />
-                    <path
-                      d="M 17.5 26.8 A 14.2 14.2 0 0 1 28.5 26.8"
-                      fill="none"
-                      stroke="#85b2f9"
-                      strokeWidth="2.9"
-                      strokeLinecap="round"
-                    />
-                  </g>
-
-                  <text
-                    x="130"
-                    y="159"
-                    textAnchor="middle"
-                    fill="#204887"
-                    fontSize="12.5"
-                    fontWeight="800"
-                    letterSpacing="3.4"
-                    fontFamily="Inter, system-ui, sans-serif"
-                  >
-                    APPLYPILOT
-                  </text>
-                  <text
-                    x="130"
-                    y="173"
-                    textAnchor="middle"
-                    fill="#64748b"
-                    fontSize="6.8"
-                    fontWeight="600"
-                    letterSpacing="1.6"
-                    fontFamily="Inter, system-ui, sans-serif"
-                  >
-                    AUTONOMOUS APPLY
-                  </text>
-
-                  {/* Subtle Queue Readiness Chip */}
-                  <rect x="74" y="189" width="112" height="22" rx="7" fill="#f8faff" stroke="#dbe7fb" strokeWidth="0.9" />
-                  <circle cx="85" cy="200" r="2.5" fill="#204887" />
-                  <text
-                    x="93"
-                    y="202.5"
-                    fill="#1e293b"
-                    fontSize="7.4"
-                    fontWeight="600"
-                    fontFamily="Inter, system-ui, sans-serif"
-                  >
-                    Resume synced · Ready
-                  </text>
-
-                  {/* Signature Graviton-style Curved #204887 Wave Footer */}
-                  <path
-                    d="M 52 246 Q 108 228 162 242 T 208 236 L 208 294 L 52 294 Z"
-                    fill="#85b2f9"
-                    fillOpacity="0.28"
-                  />
-                  <path
-                    d="M 52 248 Q 104 233 156 247 T 208 242 L 208 294 L 52 294 Z"
-                    fill="url(#apWaveNavy)"
-                  />
-
-                  <text
-                    x="130"
-                    y="264"
-                    textAnchor="middle"
-                    fill="#c4daff"
-                    fontSize="6.5"
-                    fontWeight="600"
-                    letterSpacing="1.2"
-                    fontFamily="Inter, system-ui, sans-serif"
-                  >
-                    POWERED BY
-                  </text>
-                  <text
-                    x="130"
-                    y="278"
-                    textAnchor="middle"
-                    fill="#ffffff"
-                    fontSize="9"
-                    fontWeight="700"
-                    letterSpacing="1.6"
-                    fontFamily="Inter, system-ui, sans-serif"
-                  >
-                    APPLYPILOT OS
-                  </text>
-                </g>
-              </svg>
+                    <path d="M4 3l7.2 17 2.4-6.2L20 11.4 4 3z" />
+                  </svg>
+                  <span className="rounded-md bg-[#204887] px-2 py-0.5 text-[11px] font-semibold text-white shadow">
+                    Pilot
+                  </span>
+                </div>
+              </div>
             </div>
           </div>
         </div>
 
         {/* Footer */}
-        <div className="relative z-10 flex items-center justify-between gap-3 border-t border-white/10 pt-3.5 text-[11px] text-[#c4daff]/85">
-          <span>Protected Candidate Session · Real-Time Browser Workspace</span>
-          <span className="rounded-full border border-emerald-300/35 bg-emerald-400/10 px-3 py-0.5 font-semibold text-emerald-200">
-            14 Verified Portals
-          </span>
+        <div className="relative z-10 flex flex-wrap items-center justify-between gap-2 border-t border-white/12 pt-3 text-[11px] text-blue-100/80">
+          <span>LinkedIn · Naukri · Indeed · Wellfound · YC · Instahyre · Greenhouse · Workday</span>
+          <span>Move cursor to orbit 3D globe</span>
         </div>
       </div>
 
-      {/* RIGHT 42%: Strictly Centered Unscrollable White Auth Panel */}
+      {/* RIGHT 42%: Strictly Centered Unscrollable Pure White Auth Panel */}
       <div className="relative flex h-full flex-1 items-center justify-center overflow-hidden bg-slate-50/70 px-5 py-4 lg:w-[42%] lg:bg-white lg:px-10">
-        <div className="w-full max-w-[392px] space-y-4 rounded-2xl border border-[#e0e0e0] bg-white p-6 shadow-xs lg:border-0 lg:p-0 lg:shadow-none">
-          {/* Mobile Brand Header (since left column hides below lg) */}
+        <div className="w-full max-w-[380px] space-y-5 rounded-2xl border border-[#e0e0e0] bg-white p-6 shadow-xs lg:border-0 lg:p-0 lg:shadow-none">
+          {/* Mobile Brand Header */}
           <div className="flex items-center justify-center lg:hidden">
             <BrandLockup tone="light" size="sm" />
           </div>
 
           <div className="space-y-2 text-center">
             <div className="mx-auto flex justify-center">
-              <BrandMark size="lg" variant="cobalt" className="ring-4 ring-[#e5efff]" />
+              <div className="ap-login-bevel rounded-2xl ring-4 ring-[#eaf1ff] transition-transform duration-300 hover:-translate-y-0.5 hover:scale-105">
+                <BrandMark size="lg" variant="cobalt" className="h-14 w-14 shadow-none ring-0" />
+              </div>
             </div>
-            <h1 className="text-xl font-bold tracking-tight text-[#111827]">
+            <h1 className="text-2xl font-bold tracking-tight text-slate-900">
               {mode === 'login' ? 'Welcome back' : 'Create your account'}
             </h1>
-            <p className="text-xs text-[#4b5563]">
+            <p className="text-xs text-slate-500">
               {mode === 'login'
-                ? 'Sign in to launch your profile & live portal apply studio.'
+                ? 'Sign in to open your resume vault & live studio.'
                 : 'Start managing your resume and 14 verified job portals.'}
             </p>
           </div>
 
           {/* Auth Mode Switcher */}
-          <div className="grid grid-cols-2 rounded-xl border border-[#e0e0e0] bg-[#f6f6f6] p-1 text-xs font-semibold">
+          <div className="grid grid-cols-2 rounded-xl border border-slate-200 bg-slate-100 p-1 text-xs font-semibold">
             <button
               type="button"
               onClick={() => {
@@ -403,7 +627,9 @@ export function LoginPage({ onAuthenticated }: LoginPageProps) {
                 setError('');
               }}
               className={`rounded-lg py-2 transition ${
-                mode === 'login' ? 'bg-white text-[#204887] shadow-2xs' : 'text-[#4b5563] hover:text-[#111827]'
+                mode === 'login'
+                  ? 'bg-white text-[#204887] shadow-2xs'
+                  : 'text-slate-500 hover:text-slate-900'
               }`}
             >
               Sign In
@@ -415,7 +641,9 @@ export function LoginPage({ onAuthenticated }: LoginPageProps) {
                 setError('');
               }}
               className={`rounded-lg py-2 transition ${
-                mode === 'signup' ? 'bg-white text-[#204887] shadow-2xs' : 'text-[#4b5563] hover:text-[#111827]'
+                mode === 'signup'
+                  ? 'bg-white text-[#204887] shadow-2xs'
+                  : 'text-slate-500 hover:text-slate-900'
               }`}
             >
               Create Account
@@ -435,7 +663,7 @@ export function LoginPage({ onAuthenticated }: LoginPageProps) {
 
           <form onSubmit={handleSubmit} className="space-y-3.5">
             <div className="space-y-1">
-              <label className="block text-xs font-semibold text-[#374151]">Email Address</label>
+              <label className="block text-xs font-semibold text-slate-700">Email Address</label>
               <div className="relative">
                 <Mail className="pointer-events-none absolute left-3.5 top-3 h-4 w-4 text-slate-400" />
                 <input
@@ -445,14 +673,14 @@ export function LoginPage({ onAuthenticated }: LoginPageProps) {
                   value={email}
                   onChange={(e) => setEmail(e.target.value)}
                   placeholder="candidate@company.com"
-                  className="w-full rounded-xl border border-[#d9d9d9] bg-white py-2.5 pl-10 pr-3.5 text-sm text-[#111827] placeholder:text-slate-400 outline-none transition focus:border-[#204887] focus:ring-2 focus:ring-[#e5efff]"
+                  className="w-full rounded-xl border border-slate-200 bg-slate-50/70 py-2.5 pl-10 pr-3.5 text-sm text-slate-900 placeholder:text-slate-400 outline-none transition focus:border-[#204887] focus:bg-white focus:ring-2 focus:ring-[#e5efff]"
                 />
               </div>
             </div>
 
             <div className="space-y-1">
               <div className="flex items-center justify-between">
-                <label className="block text-xs font-semibold text-[#374151]">Password</label>
+                <label className="block text-xs font-semibold text-slate-700">Password</label>
                 {mode === 'signup' && (
                   <span
                     className={`text-[11px] font-medium ${
@@ -473,7 +701,7 @@ export function LoginPage({ onAuthenticated }: LoginPageProps) {
                   value={password}
                   onChange={(e) => setPassword(e.target.value)}
                   placeholder="Enter your password"
-                  className="w-full rounded-xl border border-[#d9d9d9] bg-white py-2.5 pl-10 pr-10 text-sm text-[#111827] placeholder:text-slate-400 outline-none transition focus:border-[#204887] focus:ring-2 focus:ring-[#e5efff]"
+                  className="w-full rounded-xl border border-slate-200 bg-slate-50/70 py-2.5 pl-10 pr-10 text-sm text-slate-900 placeholder:text-slate-400 outline-none transition focus:border-[#204887] focus:bg-white focus:ring-2 focus:ring-[#e5efff]"
                 />
                 <button
                   type="button"
@@ -489,7 +717,7 @@ export function LoginPage({ onAuthenticated }: LoginPageProps) {
             <button
               type="submit"
               disabled={loading}
-              className="flex w-full items-center justify-center gap-2 rounded-xl bg-[#204887] px-4 py-2.5 text-sm font-semibold text-white shadow-xs transition hover:bg-[#183462] active:scale-[0.99] disabled:opacity-45"
+              className="ap-login-cta flex w-full items-center justify-center gap-2 rounded-xl bg-[#204887] px-4 py-3 text-sm font-semibold text-white hover:bg-[#173566] active:scale-[0.99] disabled:opacity-45"
             >
               <span>
                 {loading
@@ -502,19 +730,19 @@ export function LoginPage({ onAuthenticated }: LoginPageProps) {
             </button>
           </form>
 
-          {/* Clean Product Guarantees Footer (Zero Dev/Local Badges) */}
+          {/* Clean Guarantees Footer */}
           <div className="flex flex-wrap items-center justify-center gap-x-4 gap-y-1 border-t border-slate-100 pt-3 text-[11px] font-medium text-slate-500">
             <span className="inline-flex items-center gap-1">
               <CheckCircle2 className="h-3.5 w-3.5 text-emerald-600" />
-              Resume Vault
+              Encrypted Session
             </span>
             <span className="inline-flex items-center gap-1">
               <CheckCircle2 className="h-3.5 w-3.5 text-[#204887]" />
-              Live Browser Agent
+              Auto Resume Map
             </span>
             <span className="inline-flex items-center gap-1">
               <CheckCircle2 className="h-3.5 w-3.5 text-amber-500" />
-              Human-First Control
+              Zero Auto-Spam
             </span>
           </div>
         </div>
