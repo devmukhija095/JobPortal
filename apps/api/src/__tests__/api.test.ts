@@ -3219,3 +3219,213 @@ test('portal login URLs, Chromium channel order, and Chrome cookie import work c
     await fs.rm(tmpDir, { recursive: true, force: true });
   }
 });
+
+test('AIHawk-inspired ATS playbooks, honeypot guard, resume-first upload, listbox keyboard fallback, and closed-posting stop work accurately', async () => {
+  const {
+    matchAtsPlaybook,
+    buildAtsPromptPlaybook,
+    isHoneypotControl,
+    detectClosedPostingText,
+  } = await import('../services/ats-playbooks.js');
+
+  assert.equal(matchAtsPlaybook('https://acme.wd5.myworkdayjobs.com/en-US/Ext/job/Dev/apply')?.id, 'workday');
+  assert.equal(matchAtsPlaybook('https://boards.greenhouse.io/acme/jobs/123')?.id, 'greenhouse');
+  assert.equal(matchAtsPlaybook('https://jobs.lever.co/acme/abc-123/apply')?.id, 'lever');
+  assert.equal(matchAtsPlaybook('https://jobs.ashbyhq.com/acme/123')?.id, 'ashby');
+  assert.equal(matchAtsPlaybook('https://careers.icims.com/jobs/123/dev/job')?.id, 'icims');
+  assert.ok(buildAtsPromptPlaybook('https://boards.greenhouse.io/acme/jobs/1').includes('MENU & DROPDOWN STRATEGY'));
+  assert.equal(isHoneypotControl({ id: 'beecatcher', label: 'This input is for robots only' }), true);
+  assert.equal(isHoneypotControl({ id: 'nickname_hpcsaf', label: 'Please leave this field blank' }), true);
+  assert.equal(isHoneypotControl({ id: 'full_name', label: 'Full Name' }), false);
+  assert.ok(detectClosedPostingText('https://jobs.lever.co/acme/123', "Sorry, we couldn't find anything here"));
+
+  let capturedSubmission: Record<string, string> | null = null;
+  const server = http.createServer((req, res) => {
+    const reqUrl = new URL(req.url || '/', 'http://127.0.0.1');
+    if (reqUrl.pathname === '/captured') {
+      capturedSubmission = Object.fromEntries(reqUrl.searchParams.entries());
+      res.writeHead(200, { 'Content-Type': 'application/json' });
+      res.end('{"ok":true}');
+      return;
+    }
+    if (reqUrl.pathname === '/closed-role') {
+      res.writeHead(200, { 'Content-Type': 'text/html' });
+      res.end('<!doctype html><html><body><h1>Oops</h1><p>Sorry, this job is no longer available.</p></body></html>');
+      return;
+    }
+    res.writeHead(200, { 'Content-Type': 'text/html' });
+    res.end(`<!doctype html><html><body style="font-family:sans-serif;padding:24px;">
+      <h1>Acme ATS Application</h1>
+      <form id="ats-form" onsubmit="event.preventDefault(); fetch('/captured?name=' + encodeURIComponent(document.getElementById('full_name').value) + '&email=' + encodeURIComponent(document.getElementById('email').value) + '&hp=' + encodeURIComponent(document.getElementById('beecatcher').value) + '&mode=' + encodeURIComponent(document.getElementById('selected_mode').value) + '&ack=' + encodeURIComponent(document.getElementById('resume_ack').textContent) + '&files=' + document.getElementById('resume_file').files.length);">
+        <label for="full_name">Full Name *</label>
+        <input id="full_name" name="full_name" required style="display:block;width:280px;height:30px;margin-bottom:8px;" />
+        <label for="email">Email *</label>
+        <input id="email" name="email" type="email" required style="display:block;width:280px;height:30px;margin-bottom:8px;" />
+        <label for="beecatcher">This input is for robots only</label>
+        <input id="beecatcher" name="website" style="display:block;width:280px;height:30px;margin-bottom:8px;" />
+        <label for="work_mode_btn">Work Mode *</label>
+        <button type="button" id="work_mode_btn" role="combobox" aria-haspopup="listbox" aria-controls="work_mode_btn__listbox" aria-expanded="false"
+          style="display:block;width:280px;height:34px;text-align:left;margin-bottom:8px;"
+          onclick="const lb = document.getElementById('work_mode_btn__listbox'); lb.style.display = 'block'; this.setAttribute('aria-expanded','true'); this.focus();"
+          onkeydown="
+            const lb = document.getElementById('work_mode_btn__listbox');
+            if (lb.style.display !== 'block') return;
+            const opts = Array.from(lb.querySelectorAll('[role=option]'));
+            let idx = opts.findIndex(o => o.getAttribute('aria-selected') === 'true');
+            if (event.key === 'ArrowDown') {
+              event.preventDefault();
+              idx = (idx + 1) % opts.length;
+              opts.forEach((o, i) => o.setAttribute('aria-selected', i === idx ? 'true' : 'false'));
+              this.setAttribute('aria-activedescendant', opts[idx].id);
+            } else if (event.key === 'Enter' && idx >= 0) {
+              event.preventDefault();
+              this.textContent = opts[idx].textContent;
+              document.getElementById('selected_mode').value = opts[idx].textContent;
+              lb.style.display = 'none';
+            }
+          ">Select One</button>
+        <ul id="work_mode_btn__listbox" role="listbox" style="display:none;list-style:none;padding:4px;border:1px solid #999;pointer-events:none;">
+          <li id="wm_0" role="option" aria-selected="false" style="padding:4px;">On-site Only</li>
+          <li id="wm_1" role="option" aria-selected="false" style="padding:4px;">Hybrid / Remote</li>
+        </ul>
+        <input type="hidden" id="selected_mode" />
+        <label for="resume_file">Upload Resume *</label>
+        <input id="resume_file" name="resume" type="file"
+          onchange="document.getElementById('full_name').value='';document.getElementById('email').value='';document.getElementById('resume_ack').textContent='uploaded-first';" />
+        <div id="resume_ack"></div>
+        <button id="submit_btn" type="submit" style="margin-top:12px;">Submit application</button>
+      </form>
+    </body></html>`);
+  });
+  await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', () => resolve()));
+  const addr = server.address();
+  const baseUrl = `http://127.0.0.1:${typeof addr === 'object' && addr ? addr.port : 0}`;
+
+  const tmpDir = await fs.mkdtemp(path.join(os.tmpdir(), 'jobportal-aihawk-'));
+  const { app } = await buildApp({ logger: false, dataDir: tmpDir });
+  try {
+    const signup = await app.inject({
+      method: 'POST',
+      url: '/api/auth/signup',
+      payload: { email: 'aihawk.tester@example.com', password: 'password123' },
+    });
+    assert.equal(signup.statusCode, 201);
+    const token = signup.json().user.accessToken as string;
+
+    await app.inject({
+      method: 'PUT',
+      url: '/api/profile',
+      headers: { authorization: `Bearer ${token}` },
+      payload: {
+        fullName: 'Riya Verma',
+        email: 'riya.verma@example.com',
+        phone: '+91 9822233445',
+        location: 'Bengaluru',
+        workModePreference: 'Hybrid / Remote',
+      },
+    });
+
+    const boundary = '----ResumePdfBoundary';
+    const pdfPart = Buffer.from(
+      `--${boundary}\r\nContent-Disposition: form-data; name="file"; filename="riya-cv.pdf"\r\nContent-Type: application/pdf\r\n\r\n%PDF-1.4 demo resume\r\n--${boundary}--\r\n`,
+    );
+    const upRes = await app.inject({
+      method: 'POST',
+      url: '/api/profile/resume',
+      headers: {
+        authorization: `Bearer ${token}`,
+        'content-type': `multipart/form-data; boundary=${boundary}`,
+      },
+      payload: pdfPart,
+    });
+    assert.equal(upRes.statusCode, 200);
+
+    // 1) Run job via queue with pauseBeforeSubmit=false so form submits and captures DOM values cleanly
+    const addOpenJob = await app.inject({
+      method: 'POST',
+      url: '/api/jobs',
+      headers: { authorization: `Bearer ${token}` },
+      payload: {
+        platform: 'company_ats',
+        title: 'Full Stack Engineer',
+        company: 'Acme',
+        jobUrl: `${baseUrl}/apply`,
+      },
+    });
+    assert.equal(addOpenJob.statusCode, 201);
+    const openJobId = addOpenJob.json().job.id as string;
+
+    await app.inject({
+      method: 'POST',
+      url: '/api/agent/company_ats/start',
+      headers: { authorization: `Bearer ${token}` },
+      payload: { url: `${baseUrl}/apply` },
+    });
+
+    const runOpen = await app.inject({
+      method: 'POST',
+      url: '/api/agent/company_ats/apply-jobs',
+      headers: { authorization: `Bearer ${token}` },
+      payload: { jobIds: [openJobId], pauseBeforeSubmit: false },
+    });
+    assert.equal(runOpen.statusCode, 200);
+
+    const deadline = Date.now() + 8000;
+    while (!capturedSubmission && Date.now() < deadline) {
+      await new Promise((r) => setTimeout(r, 150));
+    }
+    const sub = capturedSubmission as Record<string, string> | null;
+    assert.ok(sub, 'Expected mock ATS submission to capture filled values');
+    assert.equal(sub.name, 'Riya Verma');
+    assert.equal(sub.email, 'riya.verma@example.com');
+    assert.equal(sub.hp, '');
+    assert.equal(sub.mode, 'Hybrid / Remote');
+    assert.equal(sub.ack, 'uploaded-first');
+    assert.equal(sub.files, '1');
+
+    // 2) Closed job page stops early cleanly
+    const addClosedJob = await app.inject({
+      method: 'POST',
+      url: '/api/jobs',
+      headers: { authorization: `Bearer ${token}` },
+      payload: {
+        platform: 'company_ats',
+        title: 'Closed Role Test',
+        company: 'Acme',
+        jobUrl: `${baseUrl}/closed-role`,
+      },
+    });
+    assert.equal(addClosedJob.statusCode, 201);
+    const closedJobId = addClosedJob.json().job.id as string;
+
+    const runClosed = await app.inject({
+      method: 'POST',
+      url: '/api/agent/company_ats/apply-jobs',
+      headers: { authorization: `Bearer ${token}` },
+      payload: { jobIds: [closedJobId], pauseBeforeSubmit: true },
+    });
+    assert.equal(runClosed.statusCode, 200);
+    let chatAll = '';
+    const closedDeadline = Date.now() + 5000;
+    while (Date.now() < closedDeadline) {
+      const postSnap = await app.inject({
+        method: 'GET',
+        url: '/api/agent/company_ats/status',
+        headers: { authorization: `Bearer ${token}` },
+      });
+      assert.equal(postSnap.statusCode, 200);
+      const msgs = (postSnap.json().snapshot?.messages ?? []) as Array<{ text: string }>;
+      chatAll = msgs.map((m) => m.text).join('\n');
+      if (chatAll.includes('no longer available') || chatAll.includes('appears to be closed')) break;
+      await new Promise((r) => setTimeout(r, 150));
+    }
+    assert.ok(
+      chatAll.includes('no longer available') || chatAll.includes('appears to be closed'),
+      `Expected early closed-posting skip message, got: ${chatAll}`,
+    );
+  } finally {
+    await app.close();
+    await new Promise<void>((resolve) => server.close(() => resolve()));
+    await fs.rm(tmpDir, { recursive: true, force: true });
+  }
+});

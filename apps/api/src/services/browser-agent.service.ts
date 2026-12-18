@@ -22,6 +22,7 @@ import {
   planWithExternalAgent,
   type LlmActionStep,
 } from './agent-llm.service.js';
+import { detectClosedPostingText, isHoneypotControl, matchAtsPlaybook } from './ats-playbooks.js';
 import { checkManualCaptchaCleared, detectPortalGate } from './captcha-detector.js';
 import type { DataStoreService, PortalStorageState } from './data-store.service.js';
 import { getPlatformAdapter } from './platform-registry.js';
@@ -791,12 +792,12 @@ function isAuthenticatedDashboardUrl(rawUrl: string): boolean {
 }
 
 function isApplicationFormControl(control: AgentDomControl): boolean {
+  const isCombo = control.role === 'combobox' || control.customCombobox === true;
   return (
-    (['input', 'textarea', 'select'].includes(control.tag) ||
-      control.role === 'combobox' ||
-      control.customCombobox === true) &&
+    (['input', 'textarea', 'select'].includes(control.tag) || isCombo) &&
     !control.inSearchOrNavChrome &&
-    !['search', 'checkbox', 'radio', 'submit', 'button'].includes(control.type)
+    !['search', 'checkbox', 'radio', 'submit'].includes(control.type) &&
+    (isCombo || control.type !== 'button')
   );
 }
 
@@ -2416,11 +2417,13 @@ export class BrowserAgentService {
     try {
       if (await this.evaluateGateAfterAction(session)) return true;
 
-      for (let turn = 0; turn < 4; turn++) {
+      const recentMarks: string[] = [];
+      let stuckWarning = '';
+      for (let turn = 0; turn < 6; turn++) {
         if (session.abortWork || !session.page || session.page.isClosed()) break;
         if (await this.evaluateGateAfterAction(session)) return true;
 
-        const [profile, controls, resumePath, trainedRules, overview] = await Promise.all([
+        const [profile, controls, resumePath, trainedRules, overview, validationErrors] = await Promise.all([
           this.store.getProfile(session.user),
           this.inspectControls(session.page),
           this.store.getLocalResumeForPlaywright(session.user),
@@ -2430,6 +2433,7 @@ export class BrowserAgentService {
             session.batchQueue?.activeJobTitle || session.requirements.targetRole,
             session.requirements.targetRole,
           ),
+          this.readFormValidationErrors(session.page, session.currentUrl),
         ]);
         session.lastControlsCount = controls.length;
 
@@ -2453,6 +2457,8 @@ export class BrowserAgentService {
             headings: overview.headings,
             bodyTextSample: overview.bodyTextSample,
             careerMatches,
+            validationErrors,
+            stuckWarning: stuckWarning || undefined,
             trainedRules: trainedRules.slice(0, 20).map((r) => ({
               questionPattern: r.questionPattern,
               answer: r.answer,
@@ -2474,6 +2480,23 @@ export class BrowserAgentService {
         }
 
         if (plan.actions.length === 0) break;
+
+        const turnMark = `${session.page.url()}::${controls.length}::${JSON.stringify(plan.actions)}`;
+        recentMarks.push(turnMark);
+        const repeatCount = recentMarks.filter((m) => m === turnMark).length;
+        if (repeatCount >= 3) {
+          this.pushMessage(session, {
+            role: 'system',
+            kind: 'text',
+            providerLabel: providerMeta.name,
+            text: 'Stopped repeated external agent loop safely cleanly.',
+          });
+          break;
+        }
+        stuckWarning =
+          repeatCount === 2
+            ? 'Previous identical actions did not change the page state. Try a different selector, keyboard navigation, or pause_for_human.'
+            : '';
 
         const hasNavigationStep = plan.actions.some(
           (a) => a.type === 'click' || a.type === 'navigate' || a.type === 'scroll' || a.type === 'search_jobs',
@@ -2722,12 +2745,13 @@ export class BrowserAgentService {
     label: string,
     mode: AgentCursorState['mode'] = 'moving',
     highlightBox: AgentCursorBox | null = null,
+    fast = false,
   ): Promise<void> {
     const startX = session.cursor.visible ? session.cursor.x : VIEWPORT_WIDTH * 0.65;
     const startY = session.cursor.visible ? session.cursor.y : VIEWPORT_HEIGHT * 0.35;
     const clampedTargetX = Math.max(2, Math.min(VIEWPORT_WIDTH - 2, targetX));
     const clampedTargetY = Math.max(2, Math.min(VIEWPORT_HEIGHT - 2, targetY));
-    const steps = session.isBackgroundWorker ? 1 : 6;
+    const steps = session.isBackgroundWorker ? 1 : fast ? 2 : 6;
     for (let i = 1; i <= steps; i++) {
       if (session.abortWork) return;
       const t = i / steps;
@@ -2746,7 +2770,7 @@ export class BrowserAgentService {
         await session.page.mouse.move(session.cursor.x, session.cursor.y).catch(() => undefined);
       }
       if (!session.isBackgroundWorker) {
-        await new Promise((r) => setTimeout(r, 7));
+        await new Promise((r) => setTimeout(r, fast ? 2 : 7));
       }
     }
   }
@@ -2755,12 +2779,13 @@ export class BrowserAgentService {
     session: ManagedSession,
     control: AgentDomControl,
     label: string,
+    fast = false,
   ): Promise<{ locator: Locator | null; box: AgentCursorBox }> {
     if (!session.page || session.page.isClosed()) {
       return { locator: null, box: this.clampViewportBox(control.box) };
     }
     const resolved = await this.resolveLiveControlBox(session.page, control);
-    await this.cursorClickBox(session, resolved.box, label, resolved.locator ?? undefined);
+    await this.cursorClickBox(session, resolved.box, label, resolved.locator ?? undefined, fast);
     return resolved;
   }
 
@@ -2769,10 +2794,11 @@ export class BrowserAgentService {
     box: AgentCursorBox,
     label: string,
     locator?: Locator,
+    fast = false,
   ): Promise<void> {
     const cx = Math.round(box.x + box.width / 2);
     const cy = Math.round(box.y + box.height / 2);
-    await this.moveCursorSmoothly(session, cx, cy, label, 'moving', box);
+    await this.moveCursorSmoothly(session, cx, cy, label, 'moving', box, fast);
     if (!session.page || session.page.isClosed() || session.abortWork) return;
 
     session.cursor = {
@@ -2790,7 +2816,7 @@ export class BrowserAgentService {
         await locator.click({ force: true }).catch(() => undefined);
       }
     });
-    await session.page.waitForTimeout(session.isBackgroundWorker ? 18 : 55);
+    await session.page.waitForTimeout(session.isBackgroundWorker ? 12 : fast ? 15 : 55);
     session.cursor = { ...session.cursor, clicking: false };
     this.emitCursor(session);
   }
@@ -3050,6 +3076,13 @@ export class BrowserAgentService {
               }
 
               const cleanLabel = label.replace(/\s+/g, ' ').trim();
+              if (
+                /\b(beecatcher|nickname_hpcsaf|honeypot|robots?\s*only|leave\s*(?:this\s*)?(?:field\s*)?blank|do\s*not\s*fill\s*(?:this|in))\b/i.test(
+                  `${id} ${name} ${placeholder} ${cleanLabel}`,
+                )
+              ) {
+                continue;
+              }
               const required = Boolean(
                 input.required ||
                   el.getAttribute('aria-required') === 'true' ||
@@ -3076,6 +3109,20 @@ export class BrowserAgentService {
                   !selOpt.value.trim() ||
                   /^(?:select(?:\s+an?)?(?:\s+option)?|choose(?:\s+one|\s+an?)?|please\s+select|none\s+selected|pick\s+one|-+|--.*)$/i.test(selectedText);
                 valuePreview = isPlaceholderSel ? '' : selectedText.slice(0, 60);
+              } else if (customCombobox || roleAttr === 'combobox') {
+                const rawComboText = (
+                  typeof input.value === 'string' && input.value.trim()
+                    ? input.value
+                    : el.textContent || ''
+                )
+                  .replace(/\s+/g, ' ')
+                  .trim();
+                const isPlaceholderCombo =
+                  !rawComboText ||
+                  /^(?:select(?:\s+an?)?(?:\s+option)?(?:\.\.\.)?|select\.{2,}|choose(?:\s+one|\s+an?)?|please\s+select|none\s+selected|pick\s+one|-+|--.*)$/i.test(
+                    rawComboText,
+                  );
+                valuePreview = isPlaceholderCombo ? '' : rawComboText.slice(0, 60);
               } else {
                 valuePreview =
                   type === 'password'
@@ -3378,7 +3425,7 @@ export class BrowserAgentService {
     trainedRules: AgentTrainedAnswer[] = [],
     platform?: PlatformName,
   ): { value: string; fieldLabel: string; ruleId?: string } | null {
-    if (control.inSearchOrNavChrome) return null;
+    if (control.inSearchOrNavChrome || isHoneypotControl(control)) return null;
     const ac = (control.autocomplete || '').toLowerCase().trim();
     const key = `${control.groupLabel || ''} ${control.label} ${control.placeholder} ${control.name} ${control.id} ${control.dataTestId}`.toLowerCase();
     if (!key.trim() && !ac) return null;
@@ -3711,6 +3758,188 @@ export class BrowserAgentService {
     return false;
   }
 
+  private async readFormValidationErrors(page: Page, rawUrl: string): Promise<string[]> {
+    const pb = matchAtsPlaybook(rawUrl);
+    const selectors = Array.from(
+      new Set([
+        ...(pb?.errorBannerSelectors ?? []),
+        '[role="alert"]',
+        '[id$="-error"]',
+        '.field-error',
+        '.error-message',
+      ]),
+    );
+    return page
+      .evaluate((sels) => {
+        const msgs = new Set<string>();
+        const pushText = (txt: string | null | undefined) => {
+          const clean = (txt || '').replace(/\s+/g, ' ').trim();
+          if (clean.length >= 4 && clean.length <= 180) {
+            msgs.add(clean);
+          }
+        };
+        document.querySelectorAll('[aria-describedby]').forEach((el) => {
+          const ids = (el.getAttribute('aria-describedby') || '').split(/\s+/);
+          for (const id of ids) {
+            const target = id ? document.getElementById(id) : null;
+            if (target && /error|invalid|required/i.test(`${id} ${target.className || ''}`)) {
+              const r = target.getBoundingClientRect();
+              if (r.width > 0 && r.height > 0) pushText(target.textContent);
+            }
+          }
+        });
+        for (const sel of sels) {
+          try {
+            document.querySelectorAll(sel).forEach((el) => {
+              const r = el.getBoundingClientRect();
+              if (r.width <= 0 || r.height <= 0) return;
+              if (el.closest('header, nav, footer, [class*="cookie" i]')) return;
+              pushText(el.textContent);
+            });
+          } catch {
+            // ignore unsupported selector
+          }
+        }
+        return Array.from(msgs).slice(0, 6);
+      }, selectors)
+      .catch(() => []);
+  }
+
+  private async checkClosedPostingGate(session: ManagedSession, jobTitle?: string): Promise<boolean> {
+    if (!session.page || session.page.isClosed()) return false;
+    const currentUrl = session.page.url() || session.currentUrl;
+    const bodySample = await session.page
+      .evaluate(() => (document.body?.innerText || '').slice(0, 3500))
+      .catch(() => '');
+    const closedMsg = detectClosedPostingText(currentUrl, bodySample);
+    if (!closedMsg) return false;
+
+    this.pushMessage(session, {
+      role: 'agent',
+      kind: 'text',
+      text: `Skipped "${jobTitle || 'this opening'}": ${closedMsg}`,
+    });
+    this.emitState(session);
+    return true;
+  }
+
+  private async selectListboxOptionWithFallback(
+    page: Page,
+    triggerLocator: Locator | null,
+    control: AgentDomControl,
+    value: string,
+  ): Promise<boolean> {
+    const token = (value.split(',')[0] || value).trim();
+    const listRefs = triggerLocator
+      ? await triggerLocator
+          .evaluate((el) => {
+            const ids = [
+              ...(el.getAttribute('aria-controls') || '').split(/\s+/),
+              ...(el.getAttribute('aria-owns') || '').split(/\s+/),
+            ].filter(Boolean);
+            if (el.id) ids.push(`${el.id}__listbox`, `${el.id}_dropdown-results`);
+            return ids;
+          })
+          .catch(() => [] as string[])
+      : control.id
+        ? [`${control.id}__listbox`, `${control.id}_dropdown-results`]
+        : [];
+
+    const scopeParts = listRefs.map(
+      (id) => `[id="${id.replace(/["\\]/g, '\\$&')}"] [role="option"], [id="${id.replace(/["\\]/g, '\\$&')}"] li`,
+    );
+    const optionSelector = [
+      ...scopeParts,
+      '[role="listbox"] [role="option"]',
+      '[role="menu"] [role="menuitem"]',
+      'li[id^="result-selectable_"]',
+      '[data-automation-id="promptOption"]',
+      'ul[role="listbox"] li',
+    ].join(', ');
+
+    const candidateList = page.locator(optionSelector);
+    await candidateList.first().waitFor({ state: 'visible', timeout: 280 }).catch(() => undefined);
+
+    const exactOpt = candidateList.filter({ hasText: value }).first();
+    const tokenOpt = token && token !== value ? candidateList.filter({ hasText: token }).first() : null;
+    const normValue = value.toLowerCase();
+    const normToken = token.toLowerCase();
+
+    const readTriggerText = async (): Promise<string> => {
+      if (!triggerLocator) return '';
+      return triggerLocator
+        .evaluate((el) => {
+          const inp = el as HTMLInputElement;
+          return (typeof inp.value === 'string' && inp.value.trim() ? inp.value : el.textContent || '')
+            .replace(/\s+/g, ' ')
+            .trim()
+            .toLowerCase();
+        })
+        .catch(() => '');
+    };
+    const beforeTrigger = await readTriggerText();
+
+    const tryClickOpt = async (optLoc: Locator | null): Promise<boolean> => {
+      if (!optLoc) return false;
+      const cnt = await optLoc.count().catch(() => 0);
+      if (cnt <= 0) return false;
+      const vis = await optLoc.isVisible().catch(() => false);
+      if (!vis) return false;
+      const pointerEnabled = await optLoc
+        .evaluate((el) => getComputedStyle(el).pointerEvents !== 'none')
+        .catch(() => true);
+      if (!pointerEnabled) return false;
+      const clicked = await optLoc
+        .click({ timeout: 350 })
+        .then(() => true)
+        .catch(() => false);
+      if (!clicked) return false;
+      if (!triggerLocator) return true;
+      await page.waitForTimeout(35).catch(() => undefined);
+      const afterTrigger = await readTriggerText();
+      return (
+        afterTrigger.includes(normValue) ||
+        (Boolean(normToken) && afterTrigger.includes(normToken)) ||
+        (Boolean(afterTrigger) && afterTrigger !== beforeTrigger)
+      );
+    };
+
+    if (await tryClickOpt(exactOpt)) return true;
+    if (await tryClickOpt(tokenOpt)) return true;
+
+    // Keyboard ArrowDown + aria-activedescendant fallback (adapted from AIHawk menus.md)
+    if (triggerLocator) {
+      await triggerLocator.focus().catch(() => undefined);
+    }
+    for (let step = 0; step < 10; step++) {
+      await page.keyboard.press('ArrowDown').catch(() => undefined);
+      const activeText = await page
+        .evaluate((ctrlId) => {
+          const trigger =
+            (ctrlId ? document.getElementById(ctrlId) : null) ||
+            (document.activeElement as HTMLElement | null);
+          const activeId = trigger?.getAttribute('aria-activedescendant');
+          if (activeId) {
+            return (document.getElementById(activeId)?.textContent || '').trim();
+          }
+          const sel = document.querySelector(
+            '[role="option"][aria-selected="true"], [role="option"].active, li.highlighted, li[aria-selected="true"]',
+          );
+          return (sel?.textContent || '').trim();
+        }, control.id)
+        .catch(() => '');
+      const cleanActive = activeText.toLowerCase();
+      if (cleanActive && (cleanActive.includes(normValue) || (normToken && cleanActive.includes(normToken)))) {
+        await page.keyboard.press('Enter').catch(() => undefined);
+        return true;
+      }
+    }
+
+    if (await tryClickOpt(candidateList.first())) return true;
+    await page.keyboard.press('Escape').catch(() => undefined);
+    return false;
+  }
+
   private async typeVerifiedInputValue(
     page: Page,
     locator: Locator | null,
@@ -3757,21 +3986,7 @@ export class BrowserAgentService {
     }
 
     if (control.customCombobox) {
-      await page.waitForTimeout(200).catch(() => undefined);
-      const exactOpt = page
-        .locator('[role="listbox"] [role="option"], [role="menu"] [role="menuitem"]')
-        .filter({ hasText: value })
-        .first();
-      if ((await exactOpt.count().catch(() => 0)) > 0 && (await exactOpt.isVisible().catch(() => false))) {
-        await exactOpt.click().catch(() => undefined);
-      } else {
-        const firstOpt = page.locator('[role="listbox"] [role="option"]').first();
-        if ((await firstOpt.count().catch(() => 0)) > 0 && (await firstOpt.isVisible().catch(() => false))) {
-          await firstOpt.click().catch(() => undefined);
-        } else {
-          await page.keyboard.press('Escape').catch(() => undefined);
-        }
-      }
+      await this.selectListboxOptionWithFallback(page, locator, control, value);
       return;
     }
 
@@ -3795,22 +4010,13 @@ export class BrowserAgentService {
 
     if (control.role === 'combobox') {
       if (locator) {
-        await locator.type(value, { delay: 18 }).catch(async () => {
+        await locator.type(value, { delay: 8 }).catch(async () => {
           await page.keyboard.insertText(value).catch(() => undefined);
         });
       } else {
         await page.keyboard.insertText(value).catch(() => undefined);
       }
-      await page.waitForTimeout(220).catch(() => undefined);
-      const option = page
-        .locator('[role="listbox"] [role="option"]')
-        .filter({ hasText: value.split(',')[0] || value })
-        .first();
-      if ((await option.count().catch(() => 0)) > 0 && (await option.isVisible().catch(() => false))) {
-        await option.click().catch(() => undefined);
-      } else {
-        await page.keyboard.press('Escape').catch(() => undefined);
-      }
+      await this.selectListboxOptionWithFallback(page, locator, control, value);
       return;
     }
 
@@ -4142,13 +4348,66 @@ export class BrowserAgentService {
       this.store.listTrainedAnswers(session.user.id),
     ]);
 
-    const controls = await this.inspectControls(session.page);
+    let controls = await this.inspectControls(session.page);
     session.lastControlsCount = controls.length;
-    const llmAnswers = await this.runExternalBatchFieldFiller(session, controls, profile, trainedRules);
     const filledFields: string[] = [];
     const verifiedPrefilled: string[] = [];
     const handledRefs = new Set<string>();
     const handledRadioGroups = new Set<string>();
+
+    // 0. Upload resume file controls FIRST so ATS PDF auto-parse (Lever, iCIMS, Workable) runs before typing text inputs
+    if (resumePath) {
+      const currentUrl = session.page.url() || session.currentUrl;
+      const playbook = matchAtsPlaybook(currentUrl);
+      let uploadedAnyResume = false;
+      for (const control of controls) {
+        if (session.abortWork) break;
+        if (control.tag !== 'input' || control.type !== 'file') continue;
+        const resolved = await this.cursorClickControl(
+          session,
+          control,
+          `Uploading ${profile.resumeFilename || 'resume.pdf'}`,
+          true,
+        );
+        let uploaded = false;
+        try {
+          const safeId = control.id.replace(/["\\]/g, '\\$&');
+          const locator =
+            resolved.locator ??
+            (control.id
+              ? session.page.locator(`[id="${safeId}"]`).first()
+              : session.page.locator('input[type="file"]').first());
+          await locator.setInputFiles(resumePath);
+          uploaded = true;
+        } catch {
+          for (const btnSel of playbook?.resumeButtonSelectors ?? ["[aria-labelledby*='resume' i] button"]) {
+            const btnLoc = session.page.locator(btnSel).first();
+            if ((await btnLoc.count().catch(() => 0)) > 0 && (await btnLoc.isVisible().catch(() => false))) {
+              const chooserPromise = session.page.waitForEvent('filechooser', { timeout: 1200 }).catch(() => null);
+              await btnLoc.click().catch(() => undefined);
+              const chooser = await chooserPromise;
+              if (chooser) {
+                await chooser.setFiles(resumePath).catch(() => undefined);
+                uploaded = true;
+                break;
+              }
+            }
+          }
+        }
+        if (uploaded) {
+          handledRefs.add(control.ref);
+          filledFields.push(`Resume (${profile.resumeFilename})`);
+          uploadedAnyResume = true;
+        }
+      }
+      if (uploadedAnyResume && playbook?.uploadResumeFirst) {
+        await this.waitForSpaFormReady(session.page, 350);
+        controls = await this.inspectControls(session.page);
+        session.lastControlsCount = controls.length;
+      }
+    }
+
+    const llmAnswers = await this.runExternalBatchFieldFiller(session, controls, profile, trainedRules);
 
     // 1. Fill radio / choice groups (trained Q&A, resume selection, commute/eligibility, yes/no)
     const radioGroups = new Map<string, AgentDomControl[]>();
@@ -4187,6 +4446,7 @@ export class BrowserAgentService {
           session,
           targetOpt,
           `Selecting ${displayLabel}: ${desiredAnswer}`,
+          true,
         );
         if (resolvedOpt.locator) {
           const isAlreadyChecked = await resolvedOpt.locator.isChecked().catch(() => false);
@@ -4201,7 +4461,6 @@ export class BrowserAgentService {
         if (ruleId) {
           void this.store.recordTrainedAnswerHit(session.user.id, ruleId);
         }
-        await session.page.waitForTimeout(30);
         this.scheduleFallbackFrame(session, 90);
       }
     }
@@ -4224,6 +4483,7 @@ export class BrowserAgentService {
         session,
         control,
         `${cbDecision.desiredChecked ? 'Checking' : 'Unchecking'} ${cbDecision.fieldLabel}`,
+        true,
       );
       if (resolvedCb.locator) {
         if (cbDecision.desiredChecked) {
@@ -4241,36 +4501,13 @@ export class BrowserAgentService {
       if (cbDecision.ruleId) {
         void this.store.recordTrainedAnswerHit(session.user.id, cbDecision.ruleId);
       }
-      await session.page.waitForTimeout(30);
       this.scheduleFallbackFrame(session, 90);
     }
 
-    // 3. Upload resume files and fill ALL application text / number / date / select / combobox fields
+    // 3. Fill ALL application text / number / date / select / combobox fields (resumes already attached in step 0)
     for (const control of controls) {
       if (session.abortWork) break;
-
-      if (control.tag === 'input' && control.type === 'file' && resumePath) {
-        const resolved = await this.cursorClickControl(
-          session,
-          control,
-          `Uploading ${profile.resumeFilename || 'resume.pdf'}`,
-        );
-        try {
-          const safeId = control.id.replace(/["\\]/g, '\\$&');
-          const locator =
-            resolved.locator ??
-            (control.id
-              ? session.page.locator(`[id="${safeId}"]`).first()
-              : session.page.locator('input[type="file"]').first());
-          await locator.setInputFiles(resumePath);
-          handledRefs.add(control.ref);
-          filledFields.push(`Resume (${profile.resumeFilename})`);
-        } catch {
-          // ignore unattachable hidden file control
-        }
-        continue;
-      }
-
+      if (control.tag === 'input' && control.type === 'file') continue;
       if (!isApplicationFormControl(control)) continue;
 
       const deterministicMatch = this.resolveFieldValue(control, profile, session.requirements, trainedRules, session.platform);
@@ -4357,7 +4594,7 @@ export class BrowserAgentService {
         continue;
       }
 
-      const resolved = await this.cursorClickControl(session, control, `Filling ${match.fieldLabel}`);
+      const resolved = await this.cursorClickControl(session, control, `Filling ${match.fieldLabel}`, true);
       if (session.abortWork) break;
 
       session.cursor = {
@@ -4374,7 +4611,6 @@ export class BrowserAgentService {
       if (match.ruleId) {
         void this.store.recordTrainedAnswerHit(session.user.id, match.ruleId);
       }
-      await session.page.waitForTimeout(30);
       this.scheduleFallbackFrame(session, 90);
     }
 
@@ -4400,7 +4636,7 @@ export class BrowserAgentService {
     const maxSteps = advanceSteps ? 8 : 1;
     let latestControls: AgentDomControl[] = [];
     let latestMissing: string[] = [];
-    let lastNextFingerprint = '';
+    const seenStepFingerprints = new Set<string>();
 
     for (let stepIdx = 0; stepIdx < maxSteps; stepIdx++) {
       if (!session.page || session.page.isClosed() || session.abortWork) break;
@@ -4464,8 +4700,8 @@ export class BrowserAgentService {
         .filter((c) => isApplicationFormControl(c))
         .map((c) => c.id || c.name || c.label)
         .join('|')}::${nextBtn.text}`;
-      if (fingerprint === lastNextFingerprint) break;
-      lastNextFingerprint = fingerprint;
+      if (seenStepFingerprints.has(fingerprint)) break;
+      seenStepFingerprints.add(fingerprint);
 
       await this.cursorClickControl(session, nextBtn, `Clicking "${nextBtn.text || 'Continue'}"`);
       const prevControlCount = latestControls.length;
@@ -4476,12 +4712,24 @@ export class BrowserAgentService {
           { prevLen: prevControlCount },
           { timeout: 1100 },
         ),
-        session.page.waitForTimeout(900),
+        session.page.waitForTimeout(750),
       ]).catch(() => undefined);
-      await this.waitForSpaFormReady(session.page, 2500);
+      await this.waitForSpaFormReady(session.page, 2200);
       await this.captureFallbackFrame(session);
       if (await this.evaluateGateAfterAction(session)) {
         return allFilled;
+      }
+
+      // Check ATS validation banners (Workday errorBanner, Greenhouse <field>-error) if page did not advance
+      if (session.page.url() === prevUrl) {
+        const errors = await this.readFormValidationErrors(session.page, prevUrl);
+        if (errors.length > 0 && stepIdx >= maxSteps - 2) {
+          this.pushMessage(session, {
+            role: 'agent',
+            kind: 'text',
+            text: `Validation alert on step: ${errors.join(' | ')}`,
+          });
+        }
       }
     }
 
@@ -5045,6 +5293,9 @@ export class BrowserAgentService {
       const existingSubmit = this.findSubmitControl(controls);
       const formOpen =
         hasRealApplicationForm(controls) || Boolean(this.findNextStepControl(controls));
+      if (hop === 0 && !formOpen && (await this.checkClosedPostingGate(session, options.jobTitle))) {
+        return 'done';
+      }
 
       // Let BYOK external AI agent assist cleanly on career portal pages (not needed inside form fill loop where runFillFormDetailed invokes it directly per step)
       if (agentCfg.provider !== 'builtin' && agentCfg.apiKey && !formOpen && hop > 0) {
