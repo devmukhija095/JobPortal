@@ -290,11 +290,11 @@ p {
 }
 
 @keyframes apLoginAutopilotSweep {
-  0%   { transform: translate(18px, 18px); }
-  28%  { transform: translate(175px, 66px); }
-  58%  { transform: translate(182px, 124px); }
-  84%  { transform: translate(198px, 174px); }
-  100% { transform: translate(18px, 18px); }
+  0%   { transform: translate3d(152px, 68px, 18px); }
+  35%  { transform: translate3d(132px, 100px, 18px); }
+  68%  { transform: translate3d(256px, 148px, 18px); }
+  88%  { transform: translate3d(256px, 148px, 18px); }
+  100% { transform: translate3d(152px, 68px, 18px); }
 }
 
 .ap-login-cursor-glide {

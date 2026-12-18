@@ -270,6 +270,8 @@ export function LoginPage({ onAuthenticated }: LoginPageProps) {
   const stageRef = useRef<HTMLDivElement | null>(null);
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
   const rigRef = useRef<HTMLDivElement | null>(null);
+  const copyRef = useRef<HTMLDivElement | null>(null);
+  const badgeRef = useRef<HTMLSpanElement | null>(null);
   const mouseRef = useRef({ x: 0, y: 0, tx: 0, ty: 0 });
 
   useEffect(() => {
@@ -306,9 +308,41 @@ export function LoginPage({ onAuthenticated }: LoginPageProps) {
         m.x += (m.tx - m.x) * 0.08;
         m.y += (m.ty - m.y) * 0.08;
 
-        const grad = ctx.createRadialGradient(W * 0.72, H * 0.25, 20, W * 0.55, H * 0.5, W * 0.92);
+        // Measure unobstructed upper-right sky above the Queue card and right of editorial copy
+        const stageRect = stageEl.getBoundingClientRect();
+        const rigRect = rigRef.current?.getBoundingClientRect();
+        const copyRect = copyRef.current?.getBoundingClientRect();
+        const badgeRect = badgeRef.current?.getBoundingClientRect();
+
+        const rigTop = rigRect ? rigRect.top - stageRect.top : H * 0.5;
+        const rigCenterX = rigRect
+          ? (rigRect.left + rigRect.right) / 2 - stageRect.left
+          : W * 0.68;
+        const copyRight = copyRect ? copyRect.right - stageRect.left : W * 0.38;
+        const badgeBottom = badgeRect ? badgeRect.bottom - stageRect.top : 56;
+
+        const availTop = Math.max(badgeBottom + 10, 56);
+        const availBottom = Math.max(availTop + 120, rigTop - 20);
+        const availH = Math.max(120, availBottom - availTop);
+        const availW = Math.max(160, W - copyRight - 28);
+        const maxRadiusPx = Math.min(availH * 0.45, availW * 0.42, 165);
+
+        const crystalScreenY = availTop + availH * 0.5 + m.y * -6;
+        const crystalScreenX = Math.max(
+          copyRight + maxRadiusPx + 14,
+          Math.min(W - maxRadiusPx - 18, rigCenterX + m.x * 8),
+        );
+
+        const grad = ctx.createRadialGradient(
+          crystalScreenX,
+          crystalScreenY,
+          16,
+          crystalScreenX,
+          crystalScreenY,
+          Math.max(W, H) * 0.72,
+        );
         grad.addColorStop(0, '#234f96');
-        grad.addColorStop(0.45, '#0e2348');
+        grad.addColorStop(0.38, '#0f2752');
         grad.addColorStop(1, '#050e21');
         ctx.fillStyle = grad;
         ctx.fillRect(0, 0, W, H);
@@ -356,16 +390,45 @@ export function LoginPage({ onAuthenticated }: LoginPageProps) {
           }
         }
 
-        // 2) Live Orbiting 3D Crystal Gyroscope Anchor Top-Right behind Floating Cards
-        drawCrystalGyroAssembly(ctx, proj, {
-          cx: 1.55,
-          cy: 1.18,
-          cz: -0.6,
+        // Subtle sapphire ambient halo directly behind the unobstructed crystal
+        const halo = ctx.createRadialGradient(
+          crystalScreenX,
+          crystalScreenY,
+          8,
+          crystalScreenX,
+          crystalScreenY,
+          maxRadiusPx * 1.45,
+        );
+        halo.addColorStop(0, 'rgba(96, 165, 250, 0.24)');
+        halo.addColorStop(0.55, 'rgba(32, 72, 135, 0.12)');
+        halo.addColorStop(1, 'rgba(5, 14, 33, 0)');
+        ctx.fillStyle = halo;
+        ctx.beginPath();
+        ctx.arc(crystalScreenX, crystalScreenY, maxRadiusPx * 1.45, 0, Math.PI * 2);
+        ctx.fill();
+
+        // 2) Live Orbiting 3D Crystal Gyroscope pinned cleanly above the floating Queue card
+        const crystalCamZ = 6.2;
+        const crystalFocal = maxRadiusPx * 4.05;
+        const crystalProj = (pt: Vec3): ScreenPt | null => {
+          const z = crystalCamZ - pt[2];
+          if (z <= 0.4) return null;
+          return [
+            crystalScreenX + (pt[0] / z) * crystalFocal,
+            crystalScreenY - (pt[1] / z) * crystalFocal,
+            z,
+          ];
+        };
+
+        drawCrystalGyroAssembly(ctx, crystalProj, {
+          cx: 0,
+          cy: 0,
+          cz: 0,
           now,
-          yaw: now * 0.00045 + m.x * 0.4,
-          pitch: 0.28 - m.y * 0.3,
-          scale: 0.72,
-          opacity: 0.85,
+          yaw: now * 0.00045 + m.x * 0.45,
+          pitch: 0.26 - m.y * 0.32,
+          scale: 0.96,
+          opacity: 0.98,
           lightNorm,
         });
       }
@@ -458,15 +521,18 @@ export function LoginPage({ onAuthenticated }: LoginPageProps) {
             <ApplyPilotStackLockup tone="dark" className="h-auto w-full" />
           </div>
 
-          <span className="inline-flex items-center gap-2 rounded-full border border-white/15 bg-white/[0.08] px-3 py-1 text-xs font-medium text-blue-100 backdrop-blur-md">
+          <span
+            ref={badgeRef}
+            className="inline-flex items-center gap-2 rounded-full border border-white/15 bg-white/[0.08] px-3 py-1 text-xs font-medium text-blue-100 backdrop-blur-md"
+          >
             <span className="h-1.5 w-1.5 rounded-full bg-emerald-400" />
             <span>14 Verified Portals</span>
           </span>
         </div>
 
-        {/* Center Hero: Editorial Copy + 3-Plane Floating Workspace Rig */}
-        <div className="relative z-10 my-auto grid w-full max-w-[780px] grid-cols-12 items-center gap-5 py-4 xl:gap-6">
-          <div className="col-span-5 space-y-3.5">
+        {/* Center Hero: Editorial Copy (mid-left) + 3-Plane Floating Workspace Rig (lower-right below unobstructed 3D crystal) */}
+        <div className="relative z-10 mt-auto mb-3 grid w-full max-w-[780px] grid-cols-12 items-end gap-5 pt-2 xl:mb-5 xl:gap-6">
+          <div ref={copyRef} className="col-span-5 mb-6 space-y-3.5 xl:mb-14">
             <div className="text-[11px] font-semibold uppercase tracking-[0.18em] text-[#85b2f9]">
               Autonomous Career OS
             </div>
@@ -509,23 +575,23 @@ export function LoginPage({ onAuthenticated }: LoginPageProps) {
               className="ap-login-preserve-3d relative w-full max-w-[368px] transition-transform duration-200 ease-out"
             >
               {/* Back Z-Layer: Dark Frosted Parallel Queue Frame */}
-              <div className="rounded-2xl border border-white/20 bg-[#08152f]/80 p-3.5 shadow-[0_32px_70px_-14px_rgba(2,7,18,0.88)] backdrop-blur-xl">
-                <div className="flex items-center justify-between border-b border-white/10 pb-2 text-xs">
+              <div className="rounded-2xl border border-white/20 bg-[#08152f]/80 p-3 shadow-[0_32px_70px_-14px_rgba(2,7,18,0.88)] backdrop-blur-xl">
+                <div className="flex items-center justify-between border-b border-white/10 pb-1.5 text-xs">
                   <span className="font-semibold text-blue-100">Queue · 3 Parallel Channels</span>
                   <span className="rounded-full bg-emerald-400/20 px-2 py-0.5 text-[11px] font-semibold text-emerald-300">
                     Live
                   </span>
                 </div>
-                <div className="mt-2.5 space-y-1.5 text-xs">
-                  <div className="ap-login-scan-row flex items-center justify-between rounded-lg px-2.5 py-1.5 text-blue-50">
+                <div className="mt-2 space-y-1 text-xs">
+                  <div className="ap-login-scan-row flex items-center justify-between rounded-lg px-2.5 py-1 text-blue-50">
                     <span>LinkedIn · Staff Frontend</span>
                     <span className="font-semibold text-emerald-300">Ready</span>
                   </div>
-                  <div className="flex items-center justify-between rounded-lg bg-white/[0.05] px-2.5 py-1.5 text-blue-100/80">
+                  <div className="flex items-center justify-between rounded-lg bg-white/[0.05] px-2.5 py-1 text-blue-100/80">
                     <span>Greenhouse · Platform Eng</span>
                     <span>CV Uploaded</span>
                   </div>
-                  <div className="flex items-center justify-between rounded-lg bg-white/[0.05] px-2.5 py-1.5 text-blue-100/80">
+                  <div className="flex items-center justify-between rounded-lg bg-white/[0.05] px-2.5 py-1 text-blue-100/80">
                     <span>YC Work at a Startup</span>
                     <span>Queued</span>
                   </div>
@@ -534,10 +600,10 @@ export function LoginPage({ onAuthenticated }: LoginPageProps) {
 
               {/* Elevated White Paper Application Form Dossier (ayush_verma) */}
               <div
-                className="ap-login-preserve-3d relative -mt-3 ml-5 rounded-2xl border border-slate-200/90 bg-white p-4 text-slate-900 shadow-[0_24px_48px_-10px_rgba(3,10,26,0.72)]"
+                className="ap-login-preserve-3d relative -mt-2.5 ml-5 rounded-2xl border border-slate-200/90 bg-white p-3.5 text-slate-900 shadow-[0_24px_48px_-10px_rgba(3,10,26,0.72)]"
                 style={{ transform: 'translateZ(34px)' }}
               >
-                <div className="flex items-center justify-between gap-2 border-b border-slate-100 pb-2.5">
+                <div className="flex items-center justify-between gap-2 border-b border-slate-100 pb-2">
                   <div className="min-w-0">
                     <div className="truncate text-xs font-bold text-[#204887]">Ayush Verma</div>
                     <div className="truncate text-[11px] text-slate-500">
@@ -549,16 +615,16 @@ export function LoginPage({ onAuthenticated }: LoginPageProps) {
                   </span>
                 </div>
 
-                <div className="mt-2.5 space-y-2 text-xs">
-                  <div className="flex items-center justify-between rounded-lg bg-slate-50 px-2.5 py-1.5">
+                <div className="mt-2 space-y-1.5 text-xs">
+                  <div className="flex items-center justify-between rounded-lg bg-slate-50 px-2.5 py-1">
                     <span className="text-slate-500">Expected CTC</span>
                     <span className="font-semibold text-slate-900">28 LPA</span>
                   </div>
-                  <div className="flex items-center justify-between rounded-lg bg-slate-50 px-2.5 py-1.5">
+                  <div className="flex items-center justify-between rounded-lg bg-slate-50 px-2.5 py-1">
                     <span className="text-slate-500">Work Mode</span>
                     <span className="font-semibold text-slate-900">Hybrid / Remote</span>
                   </div>
-                  <div className="flex items-center justify-end pt-1">
+                  <div className="flex items-center justify-end pt-0.5">
                     <span className="rounded-lg bg-[#204887] px-3 py-1 text-[11px] font-semibold text-white">
                       Review &amp; Submit
                     </span>
