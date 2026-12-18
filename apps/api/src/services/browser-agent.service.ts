@@ -20,12 +20,21 @@ import {
   answerFormFieldsWithExternalAgent,
   getProviderMeta,
   planWithExternalAgent,
+  type AgentActionHistoryEntry,
   type LlmActionStep,
 } from './agent-llm.service.js';
 import { detectClosedPostingText, isHoneypotControl, matchAtsPlaybook } from './ats-playbooks.js';
 import { checkManualCaptchaCleared, detectPortalGate } from './captcha-detector.js';
 import type { DataStoreService, PortalStorageState } from './data-store.service.js';
 import { getPlatformAdapter } from './platform-registry.js';
+import {
+  captureSetOfMarksJpeg,
+  detectPageArchetype,
+  distillControlsToDomMap,
+  formatDomMapForPrompt,
+  type IndexedDomElement,
+  type PageArchetype,
+} from './som-dom-indexer.js';
 
 export type AgentSessionStatus =
   | 'idle'
@@ -197,6 +206,10 @@ export type AgentIntent =
   | { kind: 'save_session' }
   | { kind: 'open_login' }
   | { kind: 'navigate'; url: string }
+  | { kind: 'go_back' }
+  | { kind: 'reload' }
+  | { kind: 'scroll'; deltaY: number }
+  | { kind: 'click_target'; markId?: number; query?: string }
   | { kind: 'find_and_apply'; maxJobs?: number }
   | { kind: 'fill_form' }
   | { kind: 'search_jobs'; role?: string; location?: string }
@@ -722,6 +735,26 @@ export function classifyAgentIntent(message: string, changedKeys: string[] = [])
   if (/^https?:\/\/\S+$/i.test(message.trim())) {
     return { kind: 'navigate', url: message.trim() };
   }
+  if (/\b(go\s+back|previous\s+page|back\s+page|step\s+back)\b/i.test(lower)) {
+    return { kind: 'go_back' };
+  }
+  if (/\b(reload|refresh(?:\s+page|\s+browser)?)\b/i.test(lower)) {
+    return { kind: 'reload' };
+  }
+  if (/\b(scroll\s+down|page\s+down|move\s+down|see\s+more)\b/i.test(lower)) {
+    return { kind: 'scroll', deltaY: 560 };
+  }
+  if (/\b(scroll\s+up|page\s+up|back\s+to\s+top|scroll\s+top)\b/i.test(lower)) {
+    return { kind: 'scroll', deltaY: -560 };
+  }
+  const markClickMatch = lower.match(/^(?:click|tap|press|select|open)\s*(?:#|mark\s+|element\s+)(\d{1,3})\b/);
+  if (markClickMatch?.[1]) {
+    return { kind: 'click_target', markId: Number(markClickMatch[1]) };
+  }
+  const namedClickMatch = message.trim().match(/^(?:click(?:\s+on)?|tap|press)\s+["']?([^"'\n]{2,50})["']?$/i);
+  if (namedClickMatch?.[1] && !/^(apply|submit|form|jobs?|next)$/i.test(namedClickMatch[1].trim())) {
+    return { kind: 'click_target', query: namedClickMatch[1].trim() };
+  }
 
   const wantsSearch =
     /\b(search|find(?:\s+out)?|discover|fetch|look\s+for|get\s+jobs|show\s+openings|related\s+to\s+(?:my\s+)?profile|matching\s+(?:jobs|roles|profile))\b/i.test(
@@ -1244,7 +1277,7 @@ export class BrowserAgentService {
       session.latestFrame = params.data;
       session.lastFrameAt = now;
       session.currentUrl = page.url() || session.currentUrl;
-      if (session.lastScreencastEmitAt && now - session.lastScreencastEmitAt < 65) {
+      if (session.lastScreencastEmitAt && now - session.lastScreencastEmitAt < 50) {
         return;
       }
       session.lastScreencastEmitAt = now;
@@ -1261,10 +1294,10 @@ export class BrowserAgentService {
 
     await cdp.send('Page.startScreencast', {
       format: 'jpeg',
-      quality: 48,
+      quality: 64,
       maxWidth: VIEWPORT_WIDTH,
       maxHeight: VIEWPORT_HEIGHT,
-      everyNthFrame: 2,
+      everyNthFrame: 1,
     });
 
     if (this.attachedPageListenersSet.has(page)) {
@@ -1328,7 +1361,7 @@ export class BrowserAgentService {
     if (Date.now() - session.lastFrameAt < 180 && session.latestFrame) return;
     session.fallbackInFlight = true;
     try {
-      const buf = await session.page.screenshot({ type: 'jpeg', quality: 65 });
+      const buf = await session.page.screenshot({ type: 'jpeg', quality: 75 });
       const b64 = buf.toString('base64');
       session.latestFrame = b64;
       session.lastFrameAt = Date.now();
@@ -1649,6 +1682,47 @@ export class BrowserAgentService {
   getSnapshot(userId: string, platform: PlatformName): AgentSessionSnapshot | null {
     const session = this.sessions.get(this.sessionKey(userId, platform));
     return session ? this.toSnapshot(session, true) : null;
+  }
+
+  async getDomMap(
+    user: AuthUser,
+    platform: PlatformName,
+  ): Promise<{
+    url: string;
+    title: string;
+    archetype: PageArchetype;
+    elements: IndexedDomElement[];
+  }> {
+    const session = await this.getActivePage(user, platform);
+    if (!session.page || session.page.isClosed()) {
+      return {
+        url: session.currentUrl,
+        title: session.pageTitle,
+        archetype: 'generic',
+        elements: [],
+      };
+    }
+    const [controls, bodyText, gate] = await Promise.all([
+      this.inspectControls(session.page),
+      session.page.evaluate(() => (document.body?.innerText ?? '').slice(0, 2000)).catch(() => ''),
+      detectPortalGate(session.page),
+    ]);
+    session.lastControlsCount = controls.length;
+    const elements = distillControlsToDomMap(controls, 48);
+    const archetype = detectPageArchetype({
+      url: session.page.url() || session.currentUrl,
+      title: session.pageTitle,
+      bodyText,
+      controls,
+      hasLoginGate: gate.kind === 'login',
+      hasCaptchaGate: gate.kind === 'captcha',
+    });
+    return {
+      url: session.page.url() || session.currentUrl,
+      title: await session.page.title().catch(() => session.pageTitle),
+      archetype,
+      elements,
+    };
   }
 
   subscribe(
@@ -2045,6 +2119,21 @@ export class BrowserAgentService {
 
     if (session.batchQueue && !session.abortWork) {
       const activeId = session.batchQueue.activeJobId;
+      const currentLiveUrl = session.page.url() || session.currentUrl;
+      const gateOnResume = await detectPortalGate(session.page);
+      const stuckOnLogin = gateOnResume.kind === 'login' || isStrictAuthUrl(currentLiveUrl);
+      if (previousReason === 'review' && stuckOnLogin) {
+        session.status = 'waiting_login';
+        session.pauseReason = 'login';
+        session.pauseMessage = `Still on a sign-in page — log in to ${getPlatformAdapter(platform).name} on the left first, then click Save Session.`;
+        this.pushMessage(session, {
+          role: 'agent',
+          kind: 'gate',
+          text: `Did not mark this job as applied because the left browser is still on a sign-in page (${currentLiveUrl}). Sign in or click "Sync Chrome Session" first.`,
+        });
+        this.emitState(session);
+        return this.toSnapshot(session, true);
+      }
       if (previousReason === 'review' && activeId) {
         const activeRec = session.parallelWorkers?.get(activeId);
         if (activeRec) {
@@ -2353,6 +2442,71 @@ export class BrowserAgentService {
       });
       return this.toSnapshot(session, true);
     }
+    if (intent.kind === 'go_back') {
+      await this.historyAction(user, platform, 'back');
+      this.pushMessage(session, {
+        role: 'agent',
+        kind: 'action',
+        text: `Went back to ${session.currentUrl}.`,
+      });
+      return this.toSnapshot(session, true);
+    }
+    if (intent.kind === 'reload') {
+      await this.historyAction(user, platform, 'reload');
+      this.pushMessage(session, {
+        role: 'agent',
+        kind: 'action',
+        text: `Reloaded ${session.currentUrl}.`,
+      });
+      return this.toSnapshot(session, true);
+    }
+    if (intent.kind === 'scroll' && session.page && !session.page.isClosed()) {
+      await session.page.mouse.wheel(0, intent.deltaY).catch(() => undefined);
+      await session.page.waitForTimeout(250).catch(() => undefined);
+      await this.captureFallbackFrame(session);
+      this.pushMessage(session, {
+        role: 'agent',
+        kind: 'action',
+        text: `Scrolled ${intent.deltaY > 0 ? 'down' : 'up'} on the live page.`,
+      });
+      return this.toSnapshot(session, true);
+    }
+    if (intent.kind === 'click_target' && session.page && !session.page.isClosed()) {
+      const controls = await this.inspectControls(session.page);
+      const indexed = distillControlsToDomMap(controls, 60);
+      let targetEl: IndexedDomElement | undefined;
+      if (typeof intent.markId === 'number') {
+        targetEl = indexed.find((e) => e.id === intent.markId);
+      } else if (intent.query) {
+        const q = intent.query.toLowerCase();
+        targetEl =
+          indexed.find((e) => e.text.toLowerCase() === q || e.label.toLowerCase() === q) ??
+          indexed.find((e) => `${e.text} ${e.label} ${e.placeholder}`.toLowerCase().includes(q));
+      }
+      const ctrl = targetEl ? controls.find((c) => c.index === targetEl.controlIndex) : undefined;
+      if (ctrl && targetEl) {
+        if (/\bsubmit\b/i.test(`${ctrl.text} ${ctrl.label}`) && session.requirements.pauseBeforeSubmit) {
+          await this.pauseOnSubmitIfReady(session, [ctrl]);
+          return this.toSnapshot(session, true);
+        }
+        await this.cursorClickControl(session, ctrl, `Clicking [#${targetEl.id}] ${targetEl.text || targetEl.label || ctrl.tag}`);
+        await this.waitForSpaFormReady(session.page, 2200);
+        await this.captureFallbackFrame(session);
+        await this.evaluateGateAfterAction(session);
+        this.pushMessage(session, {
+          role: 'agent',
+          kind: 'action',
+          text: `Clicked [#${targetEl.id}] "${targetEl.text || targetEl.label || ctrl.tag}".`,
+        });
+      } else {
+        this.pushMessage(session, {
+          role: 'agent',
+          kind: 'text',
+          text: `Could not find ${intent.markId ? `element #${intent.markId}` : `"${intent.query}"`} on this screen. Toggle "Marks" above the browser to view exact element numbers.`,
+        });
+      }
+      return this.toSnapshot(session, true);
+    }
     if (intent.kind === 'inspect') {
       await this.runInspectPage(session);
       return this.toSnapshot(session, true);
@@ -2389,10 +2543,35 @@ export class BrowserAgentService {
     }
 
     const adapter = getPlatformAdapter(platform);
+    let hint = `Try: "Find ${session.requirements.targetRole} jobs in ${session.requirements.location} and apply", "Fill this form", "Click #N", "Scroll down", or "Go back".`;
+    if (session.page && !session.page.isClosed()) {
+      const [controls, bodyText, gate] = await Promise.all([
+        this.inspectControls(session.page),
+        session.page.evaluate(() => (document.body?.innerText ?? '').slice(0, 1500)).catch(() => ''),
+        detectPortalGate(session.page),
+      ]);
+      const archetype = detectPageArchetype({
+        url: session.page.url() || session.currentUrl,
+        title: session.pageTitle,
+        bodyText,
+        controls,
+        hasLoginGate: gate.kind === 'login',
+        hasCaptchaGate: gate.kind === 'captcha',
+      });
+      if (archetype === 'login') {
+        hint = 'This page is a sign-in gate. Sign in on the left or click "Sync Chrome" above, then say "Find and apply".';
+      } else if (archetype === 'job_listing') {
+        hint = 'I see a job listing here — say "Apply" and I will click Apply and fill your resume & details.';
+      } else if (archetype === 'application_form') {
+        hint = 'I see an application form here — say "Fill this form" to populate all fields and attach your resume.';
+      } else if (archetype === 'settings_dashboard') {
+        hint = `You are on your account/dashboard page — say "Find and apply" and I will jump straight to ${adapter.name} job search for "${session.requirements.targetRole}".`;
+      }
+    }
     this.pushMessage(session, {
       role: 'agent',
       kind: 'text',
-      text: `Ready on ${adapter.name} (${session.currentUrl}). Try: "Search ${session.requirements.targetRole} in ${session.requirements.location}", "Fill this form with my profile & resume", "Click Apply", or tell me your salary & notice period requirements.`,
+      text: `Ready on ${adapter.name}. ${hint}`,
     });
     return this.toSnapshot(session, false);
   }
@@ -2418,8 +2597,11 @@ export class BrowserAgentService {
       if (await this.evaluateGateAfterAction(session)) return true;
 
       const recentMarks: string[] = [];
+      const actionHistory: AgentActionHistoryEntry[] = [];
       let stuckWarning = '';
-      for (let turn = 0; turn < 6; turn++) {
+      const maxTurns = 12;
+
+      for (let turn = 0; turn < maxTurns; turn++) {
         if (session.abortWork || !session.page || session.page.isClosed()) break;
         if (await this.evaluateGateAfterAction(session)) return true;
 
@@ -2437,9 +2619,22 @@ export class BrowserAgentService {
         ]);
         session.lastControlsCount = controls.length;
 
+        const indexedElements = distillControlsToDomMap(controls, 55);
+        const domMapText = formatDomMapForPrompt(indexedElements, 4200);
+        const archetype = detectPageArchetype({
+          url: session.page.url() || session.currentUrl,
+          title: session.pageTitle,
+          bodyText: overview.bodyTextSample || '',
+          controls,
+        });
+        const somScreenshot = await captureSetOfMarksJpeg(session.page, indexedElements, 64);
+
         const careerMatches = overview.matchedCta
           ? [{ title: overview.matchedCta.matchedHeading, ctaLabel: overview.matchedCta.label }]
           : overview.visibleOpenings.map((t) => ({ title: t, ctaLabel: 'Visible opening' }));
+
+        const prevUrl = session.page.url() || session.currentUrl;
+        const prevControlCount = controls.length;
 
         const plan = await planWithExternalAgent({
           provider: cfg.provider,
@@ -2447,18 +2642,23 @@ export class BrowserAgentService {
           baseUrl: cfg.baseUrl,
           apiKey: cfg.apiKey,
           platformName: getPlatformAdapter(session.platform).name,
-          currentUrl: session.currentUrl,
+          currentUrl: prevUrl,
           pageTitle: session.pageTitle,
           userMessage,
           requirements: { ...session.requirements },
           profile,
           controls,
+          screenshotBase64: somScreenshot,
           pageContext: {
             headings: overview.headings,
             bodyTextSample: overview.bodyTextSample,
             careerMatches,
             validationErrors,
             stuckWarning: stuckWarning || undefined,
+            pageArchetype: archetype,
+            domMapText,
+            actionHistory,
+            hasScreenshot: Boolean(somScreenshot),
             trainedRules: trainedRules.slice(0, 20).map((r) => ({
               questionPattern: r.questionPattern,
               answer: r.answer,
@@ -2466,8 +2666,12 @@ export class BrowserAgentService {
           },
         });
 
-        const badge = `${providerMeta.name} · ${plan.modelUsed} (${plan.latencyMs}ms)`;
+        const badge = `${providerMeta.name} · ${plan.modelUsed}${plan.usedVision ? ' · Vision' : ''} (${plan.latencyMs}ms)`;
         session.activeModel = plan.modelUsed;
+
+        const detailParts = [plan.evaluation, plan.thought, plan.nextGoal ? `Next: ${plan.nextGoal}` : '']
+          .filter(Boolean)
+          .join(' · ');
 
         if (plan.reply) {
           this.pushMessage(session, {
@@ -2475,13 +2679,13 @@ export class BrowserAgentService {
             kind: plan.actions.length > 0 ? 'action' : 'text',
             providerLabel: badge,
             text: plan.reply,
-            detail: plan.thought,
+            detail: detailParts || undefined,
           });
         }
 
         if (plan.actions.length === 0) break;
 
-        const turnMark = `${session.page.url()}::${controls.length}::${JSON.stringify(plan.actions)}`;
+        const turnMark = `${prevUrl}::${prevControlCount}::${JSON.stringify(plan.actions)}`;
         recentMarks.push(turnMark);
         const repeatCount = recentMarks.filter((m) => m === turnMark).length;
         if (repeatCount >= 3) {
@@ -2495,14 +2699,42 @@ export class BrowserAgentService {
         }
         stuckWarning =
           repeatCount === 2
-            ? 'Previous identical actions did not change the page state. Try a different selector, keyboard navigation, or pause_for_human.'
+            ? 'Previous identical actions did not change the page state. Try a different controlIndex, scroll, keyboard navigation, or pause_for_human.'
             : '';
 
-        const hasNavigationStep = plan.actions.some(
-          (a) => a.type === 'click' || a.type === 'navigate' || a.type === 'scroll' || a.type === 'search_jobs',
-        );
+        const actionSummary = plan.actions
+          .map((a) =>
+            a.type === 'click' || a.type === 'fill' || a.type === 'select_option'
+              ? `${a.type}(ctrl=${a.controlIndex})`
+              : a.type,
+          )
+          .join(', ');
+
+        const hitDoneAction = plan.actions.some((a) => a.type === 'done');
         await this.executeLlmActions(session, controls, resumePath, plan.actions, badge);
-        if (session.pauseReason || session.abortWork || !hasNavigationStep) break;
+
+        const afterUrl = session.page && !session.page.isClosed() ? session.page.url() : prevUrl;
+        const afterCount =
+          session.page && !session.page.isClosed()
+            ? await session.page.locator('input, select, textarea, button, a[href]').count().catch(() => prevControlCount)
+            : prevControlCount;
+        const outcome =
+          session.pauseReason
+            ? `paused:${session.pauseReason}`
+            : afterUrl !== prevUrl
+              ? `navigated->${afterUrl}`
+              : afterCount !== prevControlCount
+                ? `dom_updated(${prevControlCount}->${afterCount})`
+                : 'executed_same_page';
+        actionHistory.push({
+          turn: turn + 1,
+          url: prevUrl,
+          archetype,
+          summary: actionSummary,
+          outcome,
+        });
+
+        if (session.pauseReason || session.abortWork || plan.done || hitDoneAction) break;
       }
       return true;
     } catch (err) {
@@ -2549,11 +2781,34 @@ export class BrowserAgentService {
         return;
       }
 
+      if (step.type === 'done') {
+        if (step.summary) {
+          this.pushMessage(session, {
+            role: 'agent',
+            kind: 'action',
+            providerLabel: badge,
+            text: step.summary,
+          });
+        }
+        break;
+      }
+
       if (step.type === 'navigate') {
         const safeUrl = normalizeTargetUrl(step.url);
         if (safeUrl) {
           await this.navigate(session.user, session.platform, safeUrl);
         }
+        continue;
+      }
+
+      if (step.type === 'go_back') {
+        await this.historyAction(session.user, session.platform, 'back');
+        continue;
+      }
+
+      if (step.type === 'wait') {
+        await session.page.waitForTimeout(Math.max(200, Math.min(4000, step.ms ?? 800))).catch(() => undefined);
+        this.scheduleFallbackFrame(session, 100);
         continue;
       }
 
@@ -2608,6 +2863,25 @@ export class BrowserAgentService {
         };
         this.emitCursor(session);
         await this.typeVerifiedInputValue(session.page, resolved.locator, target, step.value);
+        this.scheduleFallbackFrame(session, 100);
+      } else if (step.type === 'select_option') {
+        const resolved = await this.cursorClickControl(
+          session,
+          target,
+          `Selecting "${step.value}" in ${step.fieldLabel || target.label || 'dropdown'}`,
+        );
+        if (target.tag === 'select' && resolved.locator) {
+          await resolved.locator
+            .selectOption([{ label: step.value }, { value: step.value }])
+            .catch(async () => {
+              const best = matchBestSelectOption(target, step.value, target.label || '');
+              if (best && resolved.locator) {
+                await resolved.locator.selectOption(best.value).catch(() => undefined);
+              }
+            });
+        } else {
+          await this.selectListboxOptionWithFallback(session.page, resolved.locator, target, step.value);
+        }
         this.scheduleFallbackFrame(session, 100);
       } else if (step.type === 'click') {
         if (/\bsubmit\b/i.test(`${target.text} ${target.label}`) && session.requirements.pauseBeforeSubmit) {
@@ -3206,8 +3480,19 @@ export class BrowserAgentService {
     const gated = await this.evaluateGateAfterAction(session);
     if (gated) return;
 
-    const controls = await this.inspectControls(session.page);
+    await this.dismissCookieBannerIfPresent(session.page);
+    const [controls, bodyText] = await Promise.all([
+      this.inspectControls(session.page),
+      session.page.evaluate(() => (document.body?.innerText ?? '').slice(0, 1800)).catch(() => ''),
+    ]);
     session.lastControlsCount = controls.length;
+    const indexed = distillControlsToDomMap(controls, 40);
+    const archetype = detectPageArchetype({
+      url: session.page.url() || session.currentUrl,
+      title: session.pageTitle,
+      bodyText,
+      controls,
+    });
     const inputs = controls.filter((c) => ['input', 'textarea', 'select'].includes(c.tag));
     const buttons = controls.filter((c) => c.tag === 'button' || c.type === 'submit' || /apply|search|login|next|save/i.test(c.text));
 
@@ -3223,12 +3508,11 @@ export class BrowserAgentService {
     this.pushMessage(session, {
       role: 'agent',
       kind: 'action',
-      text: `Scanned ${session.currentUrl}: found ${inputs.length} input/form controls and ${buttons.length} primary buttons.`,
-      detail: inputs
-        .slice(0, 6)
-        .map((c) => c.label || c.placeholder || c.name || c.type)
-        .filter(Boolean)
-        .join(', '),
+      text: `Scanned ${session.currentUrl} (page type: ${archetype.replace(/_/g, ' ')}): ${inputs.length} form controls, ${buttons.length} primary actions, ${indexed.length} indexed marks.`,
+      detail: indexed
+        .slice(0, 8)
+        .map((c) => `[#${c.id}] ${c.label || c.text || c.placeholder || c.type}`)
+        .join(' · '),
     });
     this.emitState(session);
   }
@@ -3247,6 +3531,9 @@ export class BrowserAgentService {
 
     // Avoid typing into account/settings/auth search boxes — jump directly to portal job search URL.
     const onAccountOrAuthPage = isAuthOrAccountSettingsUrl(session.page.url() || session.currentUrl);
+    if (!onAccountOrAuthPage) {
+      await this.dismissCookieBannerIfPresent(session.page);
+    }
     const controls = onAccountOrAuthPage ? [] : await this.inspectControls(session.page);
     const searchInput = controls.find(
       (c) =>
@@ -4772,10 +5059,36 @@ export class BrowserAgentService {
         text: `${summaryParts.join('; ')}.`,
       });
     } else {
+      let emptyMsg = 'No unfilled profile/application inputs were visible on this screen yet. Open an application form or Easy Apply modal on the left, then ask me to "Fill this form" again!';
+      if (session.page && !session.page.isClosed()) {
+        await this.dismissCookieBannerIfPresent(session.page);
+        const [controls, bodyText, gate] = await Promise.all([
+          this.inspectControls(session.page),
+          session.page.evaluate(() => (document.body?.innerText ?? '').slice(0, 1500)).catch(() => ''),
+          detectPortalGate(session.page),
+        ]);
+        const archetype = detectPageArchetype({
+          url: session.page.url() || session.currentUrl,
+          title: session.pageTitle,
+          bodyText,
+          controls,
+          hasLoginGate: gate.kind === 'login',
+          hasCaptchaGate: gate.kind === 'captcha',
+        });
+        if (archetype === 'login') {
+          emptyMsg = 'This screen is a sign-in page — log in on the left or click "Sync Chrome" above before filling an application form.';
+        } else if (archetype === 'job_listing') {
+          emptyMsg = 'This is a job listing page (no open form yet). Click "Apply / Next Step" or tell me "Apply" so I click Apply and open the form first.';
+        } else if (archetype === 'settings_dashboard') {
+          emptyMsg = 'You are on your account/settings dashboard rather than an application form. Say "Find and apply" to search jobs automatically.';
+        } else if (archetype === 'review_submit') {
+          emptyMsg = 'Looks like the final review step is open with no empty fields left. Review the details on the left and submit when ready.';
+        }
+      }
       this.pushMessage(session, {
         role: 'agent',
         kind: 'text',
-        text: 'No unfilled profile/application inputs were visible on this screen yet. Open an application form or Easy Apply modal on the left, then ask me to "Fill this form" again!',
+        text: emptyMsg,
       });
     }
 

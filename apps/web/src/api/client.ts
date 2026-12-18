@@ -286,6 +286,30 @@ export const api = {
       method: 'POST',
     }),
 
+  agentDomMap: (platform: PlatformName) =>
+    request<{
+      url: string;
+      title: string;
+      archetype: string;
+      elements: Array<{
+        id: number;
+        controlIndex: number;
+        ref: string;
+        tag: string;
+        role: string;
+        type: string;
+        text: string;
+        label: string;
+        placeholder: string;
+        value: string;
+        required: boolean;
+        checked?: boolean;
+        inViewport: boolean;
+        isApplyAction: boolean;
+        box: { x: number; y: number; width: number; height: number };
+      }>;
+    }>(`/api/agent/${platform}/dom-map`),
+
   agentApplyJobs: (
     platform: PlatformName,
     payload: { jobIds: string[]; pauseBeforeSubmit?: boolean; delaySeconds?: number },

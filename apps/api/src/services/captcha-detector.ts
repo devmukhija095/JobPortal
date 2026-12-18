@@ -161,18 +161,38 @@ export async function detectPortalGate(page: Page): Promise<PortalGate> {
       );
 
       const activeAppInputs = Array.from(
-        document.querySelectorAll('main input, main select, main textarea, form input, form select, form textarea'),
+        document.querySelectorAll('input, select, textarea, [role="combobox"], [role="radio"], [role="checkbox"]'),
       ).filter((el) => {
-        if (el.closest('header, nav, footer, [role="search"], #jobsearch, [class*="JobAlert" i]')) return false;
+        if (el.closest('header, nav, footer, [role="search"], #jobsearch, [class*="JobAlert" i], .grecaptcha-badge')) {
+          return false;
+        }
         const type = (el.getAttribute('type') || el.tagName).toLowerCase();
         if (type === 'hidden') return false;
+        const style = window.getComputedStyle(el);
+        if (style.display === 'none' || style.visibility === 'hidden') return false;
         const r = el.getBoundingClientRect();
         return r.width > 10 && r.height > 10;
       });
 
+      const hasStepperButton = Array.from(document.querySelectorAll('button, [role="button"], input[type="submit"]')).some(
+        (el) => {
+          if (el.closest('header, nav, footer')) return false;
+          const r = el.getBoundingClientRect();
+          if (r.width < 24 || r.height < 16) return false;
+          const label = `${el.textContent || ''} ${el.getAttribute('aria-label') || ''}`.trim();
+          return /\b(continue|next(?:\s+step)?|review(?:\s+your\s+application)?|submit(?:\s+(?:your\s+)?application)?|save\s*(?:&|and)\s*continue|apply(?:\s+now)?)\b/i.test(
+            label,
+          );
+        },
+      );
+
       const bodyText = (document.body?.innerText ?? '').trim();
       const hasActiveFormOrPortalContent =
-        activeAppInputs.length > 0 || (hasAuthenticatedNav && bodyText.length > 180) || bodyText.length > 350;
+        activeAppInputs.length >= 2 ||
+        (activeAppInputs.length >= 1 && hasStepperButton) ||
+        hasSmartApplyOrAppStep ||
+        (hasAuthenticatedNav && bodyText.length > 180) ||
+        bodyText.length > 350;
 
       if (visiblePwOrOtp) {
         return { hasLoginForm: true, hasActiveFormOrPortalContent };

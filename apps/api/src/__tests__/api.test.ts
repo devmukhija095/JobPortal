@@ -16,6 +16,11 @@ import { sanitizeUntrustedPageText } from '../services/agent-llm.service.js';
 import { classifyPortalSignals } from '../services/captcha-detector.js';
 import { ALL_PLATFORM_ADAPTERS } from '../services/platform-registry.js';
 import { computeResumeExtractionConfidence } from '../services/resume-parser.service.js';
+import {
+  detectPageArchetype,
+  distillControlsToDomMap,
+  formatDomMapForPrompt,
+} from '../services/som-dom-indexer.js';
 import { PLATFORM_IDS } from '../types.js';
 
 test('all genuine job & outreach platforms define valid login and search URLs', () => {
@@ -3423,6 +3428,227 @@ test('AIHawk-inspired ATS playbooks, honeypot guard, resume-first upload, listbo
       chatAll.includes('no longer available') || chatAll.includes('appears to be closed'),
       `Expected early closed-posting skip message, got: ${chatAll}`,
     );
+  } finally {
+    await app.close();
+    await new Promise<void>((resolve) => server.close(() => resolve()));
+    await fs.rm(tmpDir, { recursive: true, force: true });
+  }
+});
+
+test('Set-of-Marks DOM indexer, multimodal Vision ReAct loop, /dom-map endpoint, and smart Built-in commands work cleanly', async () => {
+  const mockControls = [
+    {
+      index: 0,
+      ref: 'e0',
+      tag: 'button',
+      type: 'button',
+      role: 'button',
+      label: 'Easy Apply',
+      name: '',
+      id: 'apply-btn',
+      placeholder: '',
+      required: false,
+      offscreen: false,
+      valuePreview: '',
+      text: 'Easy Apply',
+      inSearchOrNavChrome: false,
+      box: { x: 100, y: 120, width: 140, height: 40 },
+    },
+    {
+      index: 1,
+      ref: 'e1',
+      tag: 'input',
+      type: 'text',
+      role: '',
+      label: 'Postal code',
+      name: 'postalCode',
+      id: 'postal',
+      placeholder: '302017',
+      required: true,
+      offscreen: false,
+      valuePreview: '',
+      text: '',
+      inSearchOrNavChrome: false,
+      box: { x: 100, y: 200, width: 220, height: 36 },
+    },
+  ];
+  const indexed = distillControlsToDomMap(mockControls, 20);
+  assert.equal(indexed.length, 2);
+  assert.equal(indexed[0]!.tag, 'input', 'Required/application inputs should rank first');
+  assert.equal(indexed[1]!.isApplyAction, true);
+  const formatted = formatDomMapForPrompt(indexed);
+  assert.ok(formatted.includes('[1] (ctrl=1) <input:text> "Postal code" (empty) {req}'));
+  assert.ok(formatted.includes('[2] (ctrl=0) <button> "Easy Apply" {cta}'));
+
+  assert.equal(
+    detectPageArchetype({
+      url: 'https://secure.indeed.com/settings/account',
+      title: 'Account',
+      bodyText: 'Manage your account settings',
+      controls: [],
+    }),
+    'settings_dashboard',
+  );
+  assert.equal(
+    detectPageArchetype({
+      url: 'https://smartapply.indeed.com/apply/location',
+      title: 'Add your location',
+      bodyText: 'Postal code City Street address Continue',
+      controls: mockControls,
+    }),
+    'job_listing',
+  );
+  assert.equal(classifyAgentIntent('scroll down').kind, 'scroll');
+  assert.equal(classifyAgentIntent('go back').kind, 'go_back');
+  assert.equal(classifyAgentIntent('click #2').kind, 'click_target');
+
+  const receivedPayloads: Array<Record<string, unknown>> = [];
+  let llmTurn = 0;
+
+  const server = http.createServer((req, res) => {
+    if (req.url === '/location-step') {
+      res.writeHead(200, { 'content-type': 'text/html' });
+      res.end(`
+        <!doctype html><html><head><title>Add your location</title></head><body>
+          <div>
+            <h2>Add your location</h2>
+            <label for="pc">Postal code</label><input id="pc" name="postalCode" type="text" required />
+            <label for="city">City</label><input id="city" name="city" type="text" value="Jaipur" />
+            <button id="cont-btn" type="button" onclick="window.location='/done-step'">Continue</button>
+          </div>
+          <textarea name="g-recaptcha-response" style="display:none"></textarea>
+        </body></html>
+      `);
+      return;
+    }
+    if (req.url === '/done-step') {
+      res.writeHead(200, { 'content-type': 'text/html' });
+      res.end('<html><body><h2>Step 2 Reached</h2></body></html>');
+      return;
+    }
+    if (req.url === '/v1/chat/completions' && req.method === 'POST') {
+      let body = '';
+      req.on('data', (chunk) => {
+        body += chunk;
+      });
+      req.on('end', () => {
+        const parsed = JSON.parse(body) as Record<string, unknown>;
+        receivedPayloads.push(parsed);
+        llmTurn += 1;
+        res.writeHead(200, { 'content-type': 'application/json' });
+        if (llmTurn === 1) {
+          res.end(
+            JSON.stringify({
+              choices: [
+                {
+                  message: {
+                    content: JSON.stringify({
+                      evaluation: 'On location step form.',
+                      thought: 'Fill postal code then continue.',
+                      nextGoal: 'Advance to step 2',
+                      reply: 'Filling postal code and moving forward.',
+                      done: false,
+                      actions: [
+                        { type: 'fill', controlIndex: 0, value: '302017', fieldLabel: 'Postal code' },
+                        { type: 'click', controlIndex: 2, reason: 'Click Continue' },
+                      ],
+                    }),
+                  },
+                },
+              ],
+            }),
+          );
+        } else {
+          res.end(
+            JSON.stringify({
+              choices: [
+                {
+                  message: {
+                    content: JSON.stringify({
+                      evaluation: 'Step 2 reached cleanly.',
+                      thought: 'Task done.',
+                      reply: 'Reached step 2 successfully.',
+                      done: true,
+                      actions: [{ type: 'done', summary: 'Advanced to Step 2.' }],
+                    }),
+                  },
+                },
+              ],
+            }),
+          );
+        }
+      });
+      return;
+    }
+    res.writeHead(404);
+    res.end('Not found');
+  });
+
+  await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', () => resolve()));
+  const addr = server.address();
+  const port = typeof addr === 'object' && addr ? addr.port : 0;
+  const baseUrl = `http://127.0.0.1:${port}`;
+  const tmpDir = await fs.mkdtemp(path.join(os.tmpdir(), 'jobportal-som-test-'));
+  const { app } = await buildApp({ logger: false, dataDir: tmpDir });
+
+  try {
+    const signup = await app.inject({
+      method: 'POST',
+      url: '/api/auth/signup',
+      payload: { email: 'som-tester@example.com', password: 'password123' },
+    });
+    const token = signup.json().user.accessToken as string;
+
+    const cfgRes = await app.inject({
+      method: 'PUT',
+      url: '/api/agent/config',
+      headers: { authorization: `Bearer ${token}` },
+      payload: {
+        provider: 'custom',
+        model: 'vision-mock-v1',
+        baseUrl: `${baseUrl}/v1`,
+        apiKey: 'sk-test-local-mock',
+      },
+    });
+    assert.equal(cfgRes.statusCode, 200);
+
+    const startRes = await app.inject({
+      method: 'POST',
+      url: '/api/agent/indeed/start',
+      headers: { authorization: `Bearer ${token}` },
+      payload: { url: `${baseUrl}/location-step` },
+    });
+    assert.equal(startRes.statusCode, 200);
+    assert.equal(
+      startRes.json().snapshot.status,
+      'ready',
+      'Non-<main> Easy Apply form with Continue button & hidden reCAPTCHA field must stay ready',
+    );
+
+    const mapRes = await app.inject({
+      method: 'GET',
+      url: '/api/agent/indeed/dom-map',
+      headers: { authorization: `Bearer ${token}` },
+    });
+    assert.equal(mapRes.statusCode, 200);
+    const mapBody = mapRes.json() as { elements: Array<{ id: number; label: string; text: string }> };
+    assert.ok(mapBody.elements.length >= 2, 'Expected indexed DOM marks');
+
+    const chatRes = await app.inject({
+      method: 'POST',
+      url: '/api/agent/indeed/chat',
+      headers: { authorization: `Bearer ${token}` },
+      payload: { message: 'Fill postal code and continue to next step' },
+    });
+    assert.equal(chatRes.statusCode, 200);
+    assert.ok(chatRes.json().snapshot.currentUrl.includes('/done-step'), 'Agent should advance to /done-step');
+    assert.ok(receivedPayloads.length >= 2, 'ReAct loop should run Turn 1 and re-observe on Turn 2');
+
+    const turn1Messages = receivedPayloads[0]!.messages as Array<{ content: unknown }>;
+    assert.ok(Array.isArray(turn1Messages[1]!.content), 'Turn 1 must send multimodal content array with screenshot');
+    const turn2Messages = receivedPayloads[1]!.messages as Array<{ content: unknown }>;
+    const turn2Text = JSON.stringify(turn2Messages[1]!.content);
+    assert.ok(turn2Text.includes('actionHistory') && turn2Text.includes('navigated->'), 'Turn 2 must carry navigation actionHistory');
   } finally {
     await app.close();
     await new Promise<void>((resolve) => server.close(() => resolve()));

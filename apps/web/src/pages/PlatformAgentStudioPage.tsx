@@ -1,4 +1,4 @@
-import { Cookie, KeyRound, ListOrdered, RotateCw, Sparkles, X } from 'lucide-react';
+import { Cookie, KeyRound, ListOrdered, RotateCw, ScanSearch, Sparkles, X } from 'lucide-react';
 import { AnimatePresence, motion } from 'motion/react';
 import { useCallback, useEffect, useRef, useState, type KeyboardEvent, type WheelEvent } from 'react';
 import { NavLink } from 'react-router-dom';
@@ -164,6 +164,23 @@ export function PlatformAgentStudioPage({
   const [importingCookies, setImportingCookies] = useState(false);
   const [restartingBrowser, setRestartingBrowser] = useState(false);
   const [slowLoadHint, setSlowLoadHint] = useState(false);
+  const [showDomMarks, setShowDomMarks] = useState(false);
+  const [domMarksLoading, setDomMarksLoading] = useState(false);
+  const [domArchetype, setDomArchetype] = useState('');
+  const [domElements, setDomElements] = useState<
+    Array<{
+      id: number;
+      tag: string;
+      type: string;
+      text: string;
+      label: string;
+      required: boolean;
+      value: string;
+      inViewport: boolean;
+      isApplyAction: boolean;
+      box: { x: number; y: number; width: number; height: number };
+    }>
+  >([]);
 
   const wsRef = useRef<WebSocket | null>(null);
   const viewportRef = useRef<HTMLDivElement | null>(null);
@@ -174,6 +191,8 @@ export function PlatformAgentStudioPage({
   const frameSeqRef = useRef<number>(0);
   const hasFirstFrameRef = useRef<boolean>(false);
   const urlInputFocusedRef = useRef<boolean>(false);
+  const isMouseDownRef = useRef<boolean>(false);
+  const lastMouseMoveSentRef = useRef<number>(0);
   const lastJobsSyncRef = useRef<{ extracted: number; completed: number }>({
     extracted: 0,
     completed: -1,
@@ -183,17 +202,47 @@ export function PlatformAgentStudioPage({
     const canvas = canvasRef.current;
     if (!canvas || !b64) return;
     const seq = ++frameSeqRef.current;
-    const img = new Image();
-    img.onload = () => {
-      if (seq < frameSeqRef.current - 2) return;
-      const target = canvasRef.current;
-      const ctx = target?.getContext('2d');
-      if (!ctx) return;
-      ctx.drawImage(img, 0, 0, VIEWPORT_W, VIEWPORT_H);
+
+    const markFirstFrame = () => {
       if (!hasFirstFrameRef.current) {
         hasFirstFrameRef.current = true;
         setHasFirstFrame(true);
       }
+    };
+
+    if (typeof createImageBitmap === 'function') {
+      try {
+        const raw = window.atob(b64);
+        const bytes = new Uint8Array(raw.length);
+        for (let i = 0; i < raw.length; i++) bytes[i] = raw.charCodeAt(i);
+        const blob = new Blob([bytes], { type: 'image/jpeg' });
+        void createImageBitmap(blob)
+          .then((bmp) => {
+            if (seq < frameSeqRef.current - 2) {
+              bmp.close();
+              return;
+            }
+            const ctx = canvasRef.current?.getContext('2d');
+            if (ctx) {
+              ctx.drawImage(bmp, 0, 0, VIEWPORT_W, VIEWPORT_H);
+              markFirstFrame();
+            }
+            bmp.close();
+          })
+          .catch(() => undefined);
+        return;
+      } catch {
+        // fallback to Image element below
+      }
+    }
+
+    const img = new Image();
+    img.onload = () => {
+      if (seq < frameSeqRef.current - 2) return;
+      const ctx = canvasRef.current?.getContext('2d');
+      if (!ctx) return;
+      ctx.drawImage(img, 0, 0, VIEWPORT_W, VIEWPORT_H);
+      markFirstFrame();
     };
     img.src = `data:image/jpeg;base64,${b64}`;
   }, []);
@@ -248,6 +297,9 @@ export function PlatformAgentStudioPage({
     setCookieModalOpen(false);
     setCookieInput('');
     setRestartingBrowser(false);
+    setShowDomMarks(false);
+    setDomElements([]);
+    setDomArchetype('');
     lastJobsSyncRef.current = { extracted: 0, completed: -1 };
     const timer = window.setTimeout(() => {
       if (!hasFirstFrameRef.current) setSlowLoadHint(true);
@@ -386,18 +438,76 @@ export function PlatformAgentStudioPage({
     return { x, y };
   };
 
-  const handleViewportMouseClick = (e: React.MouseEvent<HTMLDivElement>) => {
+  const handleViewportMouseDown = (e: React.MouseEvent<HTMLDivElement>) => {
     viewportRef.current?.focus();
     setViewportFocused(true);
     const coords = toViewportCoords(e.clientX, e.clientY);
     if (!coords) return;
-    sendWs({ type: 'mouse', action: 'click', x: coords.x, y: coords.y, button: 'left' });
+    isMouseDownRef.current = true;
+    sendWs({
+      type: 'mouse',
+      action: 'down',
+      x: coords.x,
+      y: coords.y,
+      button: e.button === 2 ? 'right' : 'left',
+    });
+  };
+
+  const handleViewportMouseMove = (e: React.MouseEvent<HTMLDivElement>) => {
+    const now = Date.now();
+    if (!isMouseDownRef.current && now - lastMouseMoveSentRef.current < 75) return;
+    if (isMouseDownRef.current && now - lastMouseMoveSentRef.current < 35) return;
+    const coords = toViewportCoords(e.clientX, e.clientY);
+    if (!coords) return;
+    lastMouseMoveSentRef.current = now;
+    sendWs({ type: 'mouse', action: 'move', x: coords.x, y: coords.y });
+  };
+
+  const handleViewportMouseUp = (e: React.MouseEvent<HTMLDivElement>) => {
+    if (!isMouseDownRef.current) return;
+    isMouseDownRef.current = false;
+    const coords = toViewportCoords(e.clientX, e.clientY);
+    if (!coords) return;
+    sendWs({
+      type: 'mouse',
+      action: 'up',
+      x: coords.x,
+      y: coords.y,
+      button: e.button === 2 ? 'right' : 'left',
+    });
+    if (showDomMarks) {
+      window.setTimeout(() => {
+        void refreshDomMarks();
+      }, 450);
+    }
   };
 
   const handleViewportDoubleClick = (e: React.MouseEvent<HTMLDivElement>) => {
     const coords = toViewportCoords(e.clientX, e.clientY);
     if (!coords) return;
     sendWs({ type: 'mouse', action: 'dblclick', x: coords.x, y: coords.y, button: 'left' });
+  };
+
+  const refreshDomMarks = useCallback(async () => {
+    setDomMarksLoading(true);
+    try {
+      const res = await api.agentDomMap(platform);
+      setDomElements(res.elements.filter((el) => el.inViewport));
+      setDomArchetype(res.archetype);
+    } catch {
+      setToastError('Unable to scan element marks on this page.');
+    } finally {
+      setDomMarksLoading(false);
+    }
+  }, [platform]);
+
+  const handleToggleDomMarks = async () => {
+    if (showDomMarks) {
+      setShowDomMarks(false);
+      return;
+    }
+    setShowDomMarks(true);
+    await refreshDomMarks();
   };
 
   const handleViewportPaste = (e: React.ClipboardEvent<HTMLDivElement>) => {
@@ -439,9 +549,23 @@ export function PlatformAgentStudioPage({
       'PageDown',
     ];
 
-    if (e.ctrlKey && e.key.toLowerCase() === 'a') {
+    if (e.ctrlKey) {
+      const k = e.key.toLowerCase();
+      if (['a', 'c', 'x', 'z', 'y'].includes(k)) {
+        e.preventDefault();
+        sendWs({ type: 'key', action: 'press', key: `Control+${k.toUpperCase()}` });
+        return;
+      }
+      if (e.key === 'Backspace') {
+        e.preventDefault();
+        sendWs({ type: 'key', action: 'press', key: 'Control+Backspace' });
+        return;
+      }
+    }
+
+    if (e.shiftKey && e.key === 'Tab') {
       e.preventDefault();
-      sendWs({ type: 'key', action: 'press', key: 'Control+A' });
+      sendWs({ type: 'key', action: 'press', key: 'Shift+Tab' });
       return;
     }
 
@@ -481,8 +605,12 @@ export function PlatformAgentStudioPage({
     const msg = (customText ?? chatInput).trim();
     if (!msg) return;
     if (!customText) setChatInput('');
-    setSendingChat(true);
     setToastError('');
+    // Stream over live WebSocket when connected so thoughts/cursor/actions appear immediately!
+    if (sendWs({ type: 'chat', message: msg })) {
+      return;
+    }
+    setSendingChat(true);
     try {
       const res = await api.agentChat(platform, msg);
       setSnapshot(res.snapshot);
@@ -960,6 +1088,20 @@ export function PlatformAgentStudioPage({
 
               <button
                 type="button"
+                onClick={() => void handleToggleDomMarks()}
+                title="Toggle live Set-of-Marks element overlay (shows what the agent sees)"
+                className={`inline-flex items-center gap-1.5 rounded-full px-3 py-1.5 text-xs font-semibold transition ${
+                  showDomMarks
+                    ? 'bg-[#204887] text-white shadow-2xs'
+                    : 'bg-slate-100 text-slate-700 hover:bg-[#e8effc] hover:text-[#204887]'
+                }`}
+              >
+                <ScanSearch className={`h-3.5 w-3.5 ${domMarksLoading ? 'animate-pulse' : ''}`} />
+                <span>{showDomMarks ? `Marks (${domElements.length})` : 'Marks'}</span>
+              </button>
+
+              <button
+                type="button"
                 onClick={() => setCookieModalOpen(true)}
                 title="Already logged in inside your own Chrome? Paste cookies JSON or Cookie header to bypass cloud login checks."
                 className="inline-flex items-center gap-1.5 rounded-full bg-slate-100 px-3 py-1.5 text-xs font-semibold text-slate-700 transition hover:bg-[#e8effc] hover:text-[#204887]"
@@ -1046,12 +1188,20 @@ export function PlatformAgentStudioPage({
               <div
                 ref={viewportRef}
                 tabIndex={0}
-                onClick={handleViewportMouseClick}
+                onMouseDown={handleViewportMouseDown}
+                onMouseMove={handleViewportMouseMove}
+                onMouseUp={handleViewportMouseUp}
+                onMouseLeave={() => {
+                  isMouseDownRef.current = false;
+                }}
                 onDoubleClick={handleViewportDoubleClick}
                 onWheel={handleViewportWheel}
                 onKeyDown={handleViewportKeyDown}
                 onPaste={handleViewportPaste}
-                onBlur={() => setViewportFocused(false)}
+                onBlur={() => {
+                  isMouseDownRef.current = false;
+                  setViewportFocused(false);
+                }}
                 className={`relative aspect-[16/10] w-full max-w-[1280px] cursor-crosshair select-none overflow-hidden rounded-2xl bg-white shadow-[0_8px_28px_-8px_rgba(15,23,42,0.16)] outline-none transition ${
                   viewportFocused ? 'ring-2 ring-[#204887]' : 'ring-1 ring-slate-900/[0.06]'
                 }`}
@@ -1092,6 +1242,54 @@ export function PlatformAgentStudioPage({
                         </button>
                       </div>
                     )}
+                  </div>
+                )}
+
+                {showDomMarks && domElements.length > 0 && (
+                  <div className="pointer-events-none absolute inset-0 z-10">
+                    {domArchetype && (
+                      <div className="absolute left-2 top-2 rounded-full bg-slate-900/80 px-2.5 py-0.5 text-[10px] font-semibold uppercase tracking-wide text-white backdrop-blur-xs">
+                        Page: {domArchetype.replace(/_/g, ' ')} · click a badge or type &quot;click #N&quot;
+                      </div>
+                    )}
+                    {domElements.slice(0, 40).map((el) => {
+                      const toneBorder = el.isApplyAction
+                        ? 'border-emerald-500 bg-emerald-500/10'
+                        : el.required && !el.value
+                          ? 'border-amber-500 bg-amber-500/10'
+                          : 'border-[#204887]/80 bg-[#204887]/5';
+                      const toneBg = el.isApplyAction
+                        ? 'bg-emerald-600'
+                        : el.required && !el.value
+                          ? 'bg-amber-600'
+                          : 'bg-[#204887]';
+                      return (
+                        <div
+                          key={el.id}
+                          className={`absolute rounded-[3px] border ${toneBorder}`}
+                          style={{
+                            left: `${(el.box.x / VIEWPORT_W) * 100}%`,
+                            top: `${(el.box.y / VIEWPORT_H) * 100}%`,
+                            width: `${Math.max(1.2, (el.box.width / VIEWPORT_W) * 100)}%`,
+                            height: `${Math.max(1.6, (el.box.height / VIEWPORT_H) * 100)}%`,
+                          }}
+                        >
+                          <button
+                            type="button"
+                            onMouseDown={(ev) => ev.stopPropagation()}
+                            onMouseUp={(ev) => ev.stopPropagation()}
+                            onClick={(ev) => {
+                              ev.stopPropagation();
+                              void handleChatSend(`click #${el.id}`);
+                            }}
+                            title={`[#${el.id}] <${el.tag}> ${el.label || el.text || el.type}`}
+                            className={`pointer-events-auto absolute -top-3.5 left-0 rounded px-1 font-mono text-[9px] font-bold leading-[13px] text-white shadow hover:scale-110 ${toneBg}`}
+                          >
+                            {el.id}
+                          </button>
+                        </div>
+                      );
+                    })}
                   </div>
                 )}
 

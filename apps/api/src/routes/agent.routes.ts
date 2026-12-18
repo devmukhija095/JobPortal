@@ -202,7 +202,13 @@ export function registerAgentRoutes(
         } else if (msg.type === 'history' && (msg.dir === 'back' || msg.dir === 'forward' || msg.dir === 'reload')) {
           await agent.historyAction(user, platform, msg.dir);
         } else if (msg.type === 'chat' && typeof msg.message === 'string') {
-          await agent.handleChat(user, platform, msg.message);
+          // Run asynchronously so mouse/key/stop events remain responsive during multi-turn ReAct loops
+          void agent.handleChat(user, platform, msg.message).catch((err) => {
+            sendSafe({
+              type: 'error',
+              error: err instanceof Error ? err.message : 'Agent command failed',
+            });
+          });
         } else if (msg.type === 'update_requirements' && msg.requirements && typeof msg.requirements === 'object') {
           const parsedReq = RequirementsSchema.safeParse(msg.requirements);
           if (parsedReq.success) {
@@ -247,6 +253,15 @@ export function registerAgentRoutes(
     }
     const snapshot = agent.getSnapshot(req.authUser!.id, parsedPlatform.data);
     return { snapshot };
+  });
+
+  app.get('/api/agent/:platform/dom-map', { preHandler: [requireAuth] }, async (req, reply) => {
+    const parsedPlatform = PlatformSchema.safeParse((req.params as { platform: string }).platform);
+    if (!parsedPlatform.success) {
+      return reply.code(400).send({ error: 'Unknown platform' });
+    }
+    const domMap = await agent.getDomMap(req.authUser!, parsedPlatform.data);
+    return domMap;
   });
 
   app.post('/api/agent/:platform/chat', { preHandler: [requireAuth] }, async (req, reply) => {
