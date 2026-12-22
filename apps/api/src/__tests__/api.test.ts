@@ -3873,3 +3873,110 @@ test('Bulk apply-jobs handles Access Denied gates, closed-job skips, generic Rea
     await fs.rm(tmpDir, { recursive: true, force: true });
   }
 });
+
+test('focus-job and continue return promptly without blocking HTTP on slow background workers', async () => {
+  const server = http.createServer((req, res) => {
+    if (req.url === '/fast-form') {
+      res.writeHead(200, { 'Content-Type': 'text/html' });
+      res.end(`<!doctype html><html><body style="font-family:sans-serif;padding:24px;">
+        <h1>Fast Role</h1>
+        <form onsubmit="event.preventDefault();">
+          <label for="f1">Full Name</label><input id="f1" name="name" />
+          <label for="e1">Email</label><input id="e1" name="email" />
+          <button type="submit">Submit Application</button>
+        </form>
+      </body></html>`);
+      return;
+    }
+    if (req.url === '/slow-form') {
+      setTimeout(() => {
+        res.writeHead(200, { 'Content-Type': 'text/html' });
+        res.end(`<!doctype html><html><body style="font-family:sans-serif;padding:24px;">
+          <h1>Slow Role</h1>
+          <form onsubmit="event.preventDefault();">
+            <label for="f2">Full Name</label><input id="f2" name="name" />
+            <label for="e2">Email</label><input id="e2" name="email" />
+            <button type="submit">Submit Application</button>
+          </form>
+        </body></html>`);
+      }, 3000);
+      return;
+    }
+    res.writeHead(404);
+    res.end();
+  });
+
+  await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', () => resolve()));
+  const addr = server.address();
+  assert.ok(addr && typeof addr !== 'string');
+  const baseUrl = `http://127.0.0.1:${addr.port}`;
+
+  const tmpDir = await fs.mkdtemp(path.join(os.tmpdir(), 'jobportal-nonblocking-test-'));
+  const { app } = await buildApp({ logger: false, dataDir: tmpDir });
+
+  try {
+    const signup = await app.inject({
+      method: 'POST',
+      url: '/api/auth/signup',
+      payload: { email: 'nonblock@example.com', password: 'password123' },
+    });
+    const token = signup.json().user.accessToken as string;
+
+    const addJob = async (title: string, jobUrl: string) => {
+      const r = await app.inject({
+        method: 'POST',
+        url: '/api/jobs',
+        headers: { authorization: `Bearer ${token}` },
+        payload: { platform: 'wellfound', title, company: 'Startup', jobUrl },
+      });
+      assert.equal(r.statusCode, 201);
+      return r.json().job.id as string;
+    };
+
+    const fastId = await addJob('Fast Role', `${baseUrl}/fast-form`);
+    const slowId = await addJob('Slow Role', `${baseUrl}/slow-form`);
+
+    await app.inject({
+      method: 'POST',
+      url: '/api/agent/wellfound/apply-jobs',
+      headers: { authorization: `Bearer ${token}` },
+      payload: { jobIds: [fastId, slowId], pauseBeforeSubmit: true },
+    });
+
+    const deadline = Date.now() + 15_000;
+    while (Date.now() < deadline) {
+      const st = await app.inject({
+        method: 'GET',
+        url: '/api/agent/wellfound/status',
+        headers: { authorization: `Bearer ${token}` },
+      });
+      if (st.json().snapshot?.status === 'waiting_review') break;
+      await new Promise((r) => setTimeout(r, 120));
+    }
+
+    const focusStart = Date.now();
+    const focusRes = await app.inject({
+      method: 'POST',
+      url: '/api/agent/wellfound/focus-job',
+      headers: { authorization: `Bearer ${token}` },
+      payload: { jobId: slowId },
+    });
+    const focusElapsed = Date.now() - focusStart;
+    assert.equal(focusRes.statusCode, 200);
+    assert.ok(focusElapsed < 2200, `focus-job should return immediately while slow tab loads (took ${focusElapsed}ms)`);
+
+    const contStart = Date.now();
+    const contRes = await app.inject({
+      method: 'POST',
+      url: '/api/agent/wellfound/continue',
+      headers: { authorization: `Bearer ${token}` },
+    });
+    const contElapsed = Date.now() - contStart;
+    assert.equal(contRes.statusCode, 200);
+    assert.ok(contElapsed < 2200, `continue should return immediately without blocking HTTP (took ${contElapsed}ms)`);
+  } finally {
+    await app.close();
+    await new Promise<void>((resolve) => server.close(() => resolve()));
+    await fs.rm(tmpDir, { recursive: true, force: true });
+  }
+});

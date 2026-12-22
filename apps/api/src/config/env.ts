@@ -27,6 +27,9 @@ export const ALLOWED_WEB_ORIGINS = new Set<string>(
   ],
 );
 
+const rawMaxParallel = Number(process.env.MAX_PARALLEL_JOBS ?? '');
+const defaultMaxParallel = hasDesktopDisplay() ? 10 : 3;
+
 export const env = {
   PORT: Number(process.env.PORT ?? 4000),
   WEB_URL: resolvedWebUrl,
@@ -41,6 +44,10 @@ export const env = {
   BROWSER_CHANNEL: (process.env.BROWSER_CHANNEL ?? 'chrome').trim(),
   HUMAN_WAIT_SECONDS: Number(process.env.HUMAN_WAIT_SECONDS ?? 300),
   DEFAULT_APPLY_DELAY_SECONDS: Number(process.env.DEFAULT_APPLY_DELAY_SECONDS ?? 10),
+  MAX_PARALLEL_JOBS:
+    Number.isFinite(rawMaxParallel) && rawMaxParallel >= 1
+      ? Math.min(Math.round(rawMaxParallel), 10)
+      : defaultMaxParallel,
   LOCAL_DATA_DIR: resolvedLocalDataDir,
 };
 

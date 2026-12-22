@@ -1,6 +1,10 @@
 import { buildApp } from './app.js';
 import { env } from './config/env.js';
 
+process.on('unhandledRejection', (reason) => {
+  console.error('[ApplyPilot unhandledRejection]', reason);
+});
+
 async function main() {
   const { app, store } = await buildApp();
   await app.listen({ port: env.PORT, host: '0.0.0.0' });

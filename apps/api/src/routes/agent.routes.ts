@@ -372,8 +372,15 @@ export function registerAgentRoutes(
     if (!parsedPlatform.success) {
       return reply.code(400).send({ error: 'Unknown platform' });
     }
-    const snapshot = await agent.restartSession(req.authUser!, parsedPlatform.data);
-    return { snapshot };
+    try {
+      const snapshot = await agent.restartSession(req.authUser!, parsedPlatform.data);
+      return { snapshot };
+    } catch (err) {
+      req.log.error(err, 'Failed to restart agent session');
+      return reply.code(503).send({
+        error: err instanceof Error ? err.message : 'Unable to restart browser session',
+      });
+    }
   });
 
   app.post('/api/agent/:platform/apply-jobs', { preHandler: [requireAuth] }, async (req, reply) => {
@@ -400,8 +407,15 @@ export function registerAgentRoutes(
     if (!parsedPlatform.success) {
       return reply.code(400).send({ error: 'Unknown platform' });
     }
-    const snapshot = await agent.continueAfterGate(req.authUser!, parsedPlatform.data);
-    return { snapshot };
+    try {
+      const snapshot = await agent.continueAfterGate(req.authUser!, parsedPlatform.data);
+      return { snapshot };
+    } catch (err) {
+      req.log.error(err, 'Failed to continue agent session');
+      return reply.code(503).send({
+        error: err instanceof Error ? err.message : 'Unable to continue agent session',
+      });
+    }
   });
 
   app.post('/api/agent/:platform/skip', { preHandler: [requireAuth] }, async (req, reply) => {
@@ -409,8 +423,15 @@ export function registerAgentRoutes(
     if (!parsedPlatform.success) {
       return reply.code(400).send({ error: 'Unknown platform' });
     }
-    const snapshot = await agent.skipQueuedJob(req.authUser!, parsedPlatform.data);
-    return { snapshot };
+    try {
+      const snapshot = await agent.skipQueuedJob(req.authUser!, parsedPlatform.data);
+      return { snapshot };
+    } catch (err) {
+      req.log.error(err, 'Failed to skip queued job');
+      return reply.code(503).send({
+        error: err instanceof Error ? err.message : 'Unable to skip queued job',
+      });
+    }
   });
 
   app.post('/api/agent/:platform/focus-job', { preHandler: [requireAuth] }, async (req, reply) => {
@@ -422,8 +443,15 @@ export function registerAgentRoutes(
     if (!parsed.success) {
       return reply.code(400).send({ error: 'Valid jobId is required.' });
     }
-    const snapshot = await agent.focusQueuedJob(req.authUser!, parsedPlatform.data, parsed.data.jobId);
-    return { snapshot };
+    try {
+      const snapshot = await agent.focusQueuedJob(req.authUser!, parsedPlatform.data, parsed.data.jobId);
+      return { snapshot };
+    } catch (err) {
+      req.log.error(err, 'Failed to focus queued job tab');
+      return reply.code(503).send({
+        error: err instanceof Error ? err.message : 'Unable to switch to selected job tab',
+      });
+    }
   });
 
   app.post('/api/agent/:platform/stop', { preHandler: [requireAuth] }, async (req, reply) => {
@@ -431,8 +459,15 @@ export function registerAgentRoutes(
     if (!parsedPlatform.success) {
       return reply.code(400).send({ error: 'Unknown platform' });
     }
-    const snapshot = await agent.stopAgentWork(req.authUser!, parsedPlatform.data);
-    return { snapshot };
+    try {
+      const snapshot = await agent.stopAgentWork(req.authUser!, parsedPlatform.data);
+      return { snapshot };
+    } catch (err) {
+      req.log.error(err, 'Failed to stop agent work');
+      return reply.code(503).send({
+        error: err instanceof Error ? err.message : 'Unable to stop agent session',
+      });
+    }
   });
 
   app.post('/api/agent/:platform/popout', { preHandler: [requireAuth] }, async (req, reply) => {

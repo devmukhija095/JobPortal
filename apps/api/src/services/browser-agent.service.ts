@@ -224,7 +224,20 @@ export type AgentIntent =
 
 const VIEWPORT_WIDTH = 1280;
 const VIEWPORT_HEIGHT = 800;
-const MAX_PARALLEL_JOBS = 10;
+
+async function withTimeout<T>(promise: Promise<T>, timeoutMs: number): Promise<T> {
+  let timer: NodeJS.Timeout | undefined;
+  try {
+    return await Promise.race([
+      promise,
+      new Promise<T>((_, reject) => {
+        timer = setTimeout(() => reject(new Error(`Timed out after ${timeoutMs}ms`)), timeoutMs);
+      }),
+    ]);
+  } finally {
+    if (timer) clearTimeout(timer);
+  }
+}
 
 interface ParallelWorkerRecord {
   job: JobOpening;
@@ -1259,54 +1272,73 @@ export class BrowserAgentService {
   }
 
   private async attachPageListeners(session: ManagedSession, page: Page): Promise<void> {
+    if (!session.context || page.isClosed()) return;
     session.page = page;
     if (session.cdp) {
-      try {
-        await session.cdp.send('Page.stopScreencast');
-      } catch {
-        // ignore previous session cleanup
-      }
+      const prevCdp = session.cdp;
       session.cdp = null;
+      await withTimeout(prevCdp.send('Page.stopScreencast'), 1500).catch(() => undefined);
+      await withTimeout(prevCdp.detach(), 1500).catch(() => undefined);
     }
 
-    const context = session.context!;
-    const cdp = await context.newCDPSession(page);
-    session.cdp = cdp;
-    await this.applyDynamicUserAgentOverride(cdp);
+    let cdp: CDPSession | null = null;
+    try {
+      cdp = await withTimeout(session.context.newCDPSession(page), 4000);
+      session.cdp = cdp;
+      await withTimeout(this.applyDynamicUserAgentOverride(cdp), 2000).catch(() => undefined);
 
-    cdp.on('Page.screencastFrame', (params) => {
-      void cdp.send('Page.screencastFrameAck', { sessionId: params.sessionId }).catch(() => undefined);
-      if (session.page !== page) return;
-      const now = Date.now();
-      session.latestFrame = params.data;
-      session.lastFrameAt = now;
-      session.currentUrl = page.url() || session.currentUrl;
-      if (session.lastScreencastEmitAt && now - session.lastScreencastEmitAt < 50) {
-        return;
+      cdp.on('Page.screencastFrame', (params) => {
+        void cdp!.send('Page.screencastFrameAck', { sessionId: params.sessionId }).catch(() => undefined);
+        if (session.page !== page) return;
+        const now = Date.now();
+        session.latestFrame = params.data;
+        session.lastFrameAt = now;
+        try {
+          session.currentUrl = page.url() || session.currentUrl;
+        } catch {
+          // ignore closed page url read
+        }
+        if (session.lastScreencastEmitAt && now - session.lastScreencastEmitAt < 50) {
+          return;
+        }
+        session.lastScreencastEmitAt = now;
+        const frameEvent: AgentStreamEvent = {
+          type: 'frame',
+          data: params.data,
+          width: VIEWPORT_WIDTH,
+          height: VIEWPORT_HEIGHT,
+          url: session.currentUrl,
+          title: session.pageTitle,
+        };
+        session.emitter.emit('event', frameEvent);
+      });
+
+      await withTimeout(
+        cdp.send('Page.startScreencast', {
+          format: 'jpeg',
+          quality: 64,
+          maxWidth: VIEWPORT_WIDTH,
+          maxHeight: VIEWPORT_HEIGHT,
+          everyNthFrame: 1,
+        }),
+        4000,
+      );
+    } catch {
+      if (cdp && session.cdp === cdp) {
+        session.cdp = null;
       }
-      session.lastScreencastEmitAt = now;
-      const frameEvent: AgentStreamEvent = {
-        type: 'frame',
-        data: params.data,
-        width: VIEWPORT_WIDTH,
-        height: VIEWPORT_HEIGHT,
-        url: session.currentUrl,
-        title: session.pageTitle,
-      };
-      session.emitter.emit('event', frameEvent);
-    });
-
-    await cdp.send('Page.startScreencast', {
-      format: 'jpeg',
-      quality: 64,
-      maxWidth: VIEWPORT_WIDTH,
-      maxHeight: VIEWPORT_HEIGHT,
-      everyNthFrame: 1,
-    });
+      if (cdp) {
+        await withTimeout(cdp.detach(), 1000).catch(() => undefined);
+      }
+    }
 
     if (this.attachedPageListenersSet.has(page)) {
-      session.currentUrl = page.url() || session.currentUrl;
-      session.pageTitle = await page.title().catch(() => session.pageTitle);
+      try {
+        session.currentUrl = page.url() || session.currentUrl;
+      } catch {
+        // ignore
+      }
+      session.pageTitle = await withTimeout(page.title(), 2000).catch(() => session.pageTitle);
       return;
     }
     this.attachedPageListenersSet.add(page);
@@ -1325,37 +1357,37 @@ export class BrowserAgentService {
     });
 
     page.on('framenavigated', async (frame) => {
-      if (frame !== page.mainFrame() || session.page !== page) return;
-      const url = page.url();
-      if (url && url !== 'about:blank' && url !== session.currentUrl) {
-        if (session.currentUrl && session.currentUrl !== 'about:blank') {
-          session.historyBackStack.push(session.currentUrl);
-          if (session.historyBackStack.length > 30) session.historyBackStack.shift();
+      try {
+        if (frame !== page.mainFrame() || session.page !== page || page.isClosed()) return;
+        const url = page.url();
+        if (url && url !== 'about:blank' && url !== session.currentUrl) {
+          if (session.currentUrl && session.currentUrl !== 'about:blank') {
+            session.historyBackStack.push(session.currentUrl);
+            if (session.historyBackStack.length > 30) session.historyBackStack.shift();
+          }
+          session.currentUrl = url;
+          session.pageTitle = await withTimeout(page.title(), 2000).catch(() => session.pageTitle);
+          this.emitState(session);
+          await this.captureFallbackFrame(session);
         }
-        session.currentUrl = url;
-        try {
-          session.pageTitle = await page.title();
-        } catch {
-          // ignore mid-navigation title fetch
-        }
-        this.emitState(session);
-        await this.captureFallbackFrame(session);
+      } catch {
+        // ignore detached frame/navigation races
       }
     });
 
     page.on('load', async () => {
-      if (session.page !== page) return;
       try {
-        session.currentUrl = page.url();
-        session.pageTitle = await page.title();
+        if (session.page !== page || page.isClosed()) return;
+        session.currentUrl = page.url() || session.currentUrl;
+        session.pageTitle = await withTimeout(page.title(), 2000).catch(() => session.pageTitle);
+        if (session.status === 'connecting') {
+          session.status = 'ready';
+        }
+        this.emitState(session);
+        await this.captureFallbackFrame(session);
       } catch {
-        // ignore
+        // ignore detached load races
       }
-      if (session.status === 'connecting') {
-        session.status = 'ready';
-      }
-      this.emitState(session);
-      await this.captureFallbackFrame(session);
     });
   }
 
@@ -1365,7 +1397,7 @@ export class BrowserAgentService {
     if (Date.now() - session.lastFrameAt < 180 && session.latestFrame) return;
     session.fallbackInFlight = true;
     try {
-      const buf = await session.page.screenshot({ type: 'jpeg', quality: 75 });
+      const buf = await session.page.screenshot({ type: 'jpeg', quality: 75, timeout: 5000 });
       const b64 = buf.toString('base64');
       session.latestFrame = b64;
       session.lastFrameAt = Date.now();
@@ -1579,13 +1611,17 @@ export class BrowserAgentService {
       session.parallelWorkers = new Map<string, ParallelWorkerRecord>();
 
       context.on('page', async (newPage) => {
-        if ((session.pendingBackgroundPages ?? 0) > 0) return;
-        const opener = await newPage.opener().catch(() => null);
-        if (opener && session.workerOwnedPages?.has(opener)) {
-          session.workerOwnedPages.add(newPage);
-          return;
+        try {
+          if ((session.pendingBackgroundPages ?? 0) > 0) return;
+          const opener = await newPage.opener().catch(() => null);
+          if (opener && session.workerOwnedPages?.has(opener)) {
+            session.workerOwnedPages.add(newPage);
+            return;
+          }
+          await this.attachPageListeners(session, newPage).catch(() => undefined);
+        } catch {
+          // ignore detached popup race
         }
-        await this.attachPageListeners(session, newPage).catch(() => undefined);
       });
 
       const page = context.pages()[0] ?? (await context.newPage());
@@ -2100,8 +2136,18 @@ export class BrowserAgentService {
     const previousReason = session.pauseReason;
 
     if (previousReason === 'captcha') {
-      const gate = await detectPortalGate(session.page);
-      const cleared = await checkManualCaptchaCleared(session.page, session.currentUrl);
+      let gate: Awaited<ReturnType<typeof detectPortalGate>>;
+      try {
+        gate = await withTimeout(detectPortalGate(session.page), 4000);
+      } catch {
+        this.pushMessage(session, {
+          role: 'agent',
+          kind: 'gate',
+          text: 'The left browser page is still loading or unresponsive. Wait a moment for it to finish loading, then click Continue again.',
+        });
+        return this.toSnapshot(session, true);
+      }
+      const cleared = await withTimeout(checkManualCaptchaCleared(session.page, session.currentUrl), 2000).catch(() => false);
       if (gate.kind === 'captcha' && !cleared) {
         this.pushMessage(session, {
           role: 'agent',
@@ -2114,7 +2160,7 @@ export class BrowserAgentService {
     }
 
     if (previousReason === 'login') {
-      await this.saveSession(user, platform);
+      await withTimeout(this.saveSession(user, platform), 4000).catch(() => undefined);
     }
 
     if (previousReason === 'review' || previousReason === 'captcha') {
@@ -2123,36 +2169,54 @@ export class BrowserAgentService {
 
     if (session.batchQueue && !session.abortWork) {
       const activeId = session.batchQueue.activeJobId;
-      const currentLiveUrl = session.page.url() || session.currentUrl;
-      const gateOnResume = await detectPortalGate(session.page);
-      const stuckOnLogin = gateOnResume.kind === 'login' || isStrictAuthUrl(currentLiveUrl);
-      if (previousReason === 'review' && stuckOnLogin) {
-        session.status = 'waiting_login';
-        session.pauseReason = 'login';
-        session.pauseMessage = `Still on a sign-in page — log in to ${getPlatformAdapter(platform).name} on the left first, then click Save Session.`;
-        this.pushMessage(session, {
-          role: 'agent',
-          kind: 'gate',
-          text: `Did not mark this job as applied because the left browser is still on a sign-in page (${currentLiveUrl}). Sign in or click "Sync Chrome Session" first.`,
-        });
-        this.emitState(session);
-        return this.toSnapshot(session, true);
+      let currentLiveUrl = session.currentUrl;
+      try {
+        currentLiveUrl = session.page.url() || session.currentUrl;
+      } catch {
+        currentLiveUrl = session.currentUrl;
       }
-      if (previousReason === 'review' && gateOnResume.kind === 'captcha') {
-        session.status = 'waiting_captcha';
-        session.pauseReason = 'captcha';
-        session.pauseMessage = isAccessDeniedGateReason(gateOnResume.reason)
-          ? gateOnResume.reason
-          : `${gateOnResume.reason} Solve it directly inside the left browser pane, then click Continue.`;
-        this.pushMessage(session, {
-          role: 'agent',
-          kind: 'gate',
-          text: isAccessDeniedGateReason(gateOnResume.reason)
-            ? `Did not mark this job as applied because ${getPlatformAdapter(platform).name} returned Access Denied (${currentLiveUrl}). Skip this job or open the external URL directly.`
-            : `Did not mark this job as applied because a verification check is still visible (${currentLiveUrl}). Complete it manually first.`,
-        });
-        this.emitState(session);
-        return this.toSnapshot(session, true);
+      if (previousReason === 'review') {
+        let gateOnResume: Awaited<ReturnType<typeof detectPortalGate>>;
+        try {
+          gateOnResume = await withTimeout(detectPortalGate(session.page), 4000);
+        } catch {
+          this.pushMessage(session, {
+            role: 'agent',
+            kind: 'gate',
+            text: 'Did not mark this job as applied because the page is still loading or unresponsive. Wait a moment or click Skip Job.',
+          });
+          this.emitState(session);
+          return this.toSnapshot(session, true);
+        }
+        const stuckOnLogin = gateOnResume.kind === 'login' || isStrictAuthUrl(currentLiveUrl);
+        if (stuckOnLogin) {
+          session.status = 'waiting_login';
+          session.pauseReason = 'login';
+          session.pauseMessage = `Still on a sign-in page — log in to ${getPlatformAdapter(platform).name} on the left first, then click Save Session.`;
+          this.pushMessage(session, {
+            role: 'agent',
+            kind: 'gate',
+            text: `Did not mark this job as applied because the left browser is still on a sign-in page (${currentLiveUrl}). Sign in or click "Sync Chrome Session" first.`,
+          });
+          this.emitState(session);
+          return this.toSnapshot(session, true);
+        }
+        if (gateOnResume.kind === 'captcha') {
+          session.status = 'waiting_captcha';
+          session.pauseReason = 'captcha';
+          session.pauseMessage = isAccessDeniedGateReason(gateOnResume.reason)
+            ? gateOnResume.reason
+            : `${gateOnResume.reason} Solve it directly inside the left browser pane, then click Continue.`;
+          this.pushMessage(session, {
+            role: 'agent',
+            kind: 'gate',
+            text: isAccessDeniedGateReason(gateOnResume.reason)
+              ? `Did not mark this job as applied because ${getPlatformAdapter(platform).name} returned Access Denied (${currentLiveUrl}). Skip this job or open the external URL directly.`
+              : `Did not mark this job as applied because a verification check is still visible (${currentLiveUrl}). Complete it manually first.`,
+          });
+          this.emitState(session);
+          return this.toSnapshot(session, true);
+        }
       }
       if (previousReason === 'review' && activeId) {
         const activeRec = session.parallelWorkers?.get(activeId);
@@ -2168,7 +2232,7 @@ export class BrowserAgentService {
             notes: 'Confirmed and submitted via Live Agent Studio.',
           })
           .catch(() => undefined);
-        await this.saveSession(user, platform).catch(() => undefined);
+        void this.saveSession(user, platform).catch(() => undefined);
         session.batchQueue.pendingJobIds = session.batchQueue.pendingJobIds.filter((id) => id !== activeId);
         session.batchQueue.completed += 1;
         session.batchQueue.activeJobId = session.batchQueue.pendingJobIds[0] ?? null;
@@ -2195,7 +2259,13 @@ export class BrowserAgentService {
         });
         this.emitCursor(session);
         this.emitState(session);
-        await this.advanceOrResumeBatchQueue(session, epoch);
+        void this.advanceOrResumeBatchQueue(session, epoch).catch((err) => {
+          console.error('[ApplyPilot advanceOrResumeBatchQueue]', err);
+          if (session.queueRunEpoch === epoch) {
+            session.status = 'ready';
+            this.emitState(session);
+          }
+        });
         return this.toSnapshot(session, true);
       }
 
@@ -2300,7 +2370,13 @@ export class BrowserAgentService {
         text: `Skipped opening. Moving to next queued job (${session.batchQueue.completed + 1}/${session.batchQueue.total})…`,
       });
       this.emitState(session);
-      await this.advanceOrResumeBatchQueue(session, epoch);
+      void this.advanceOrResumeBatchQueue(session, epoch).catch((err) => {
+        console.error('[ApplyPilot advanceOrResumeBatchQueue]', err);
+        if (session.queueRunEpoch === epoch) {
+          session.status = 'ready';
+          this.emitState(session);
+        }
+      });
     } else {
       await this.cleanupParallelWorkers(session, false);
       session.batchQueue = null;
@@ -2327,16 +2403,19 @@ export class BrowserAgentService {
     }
     this.snapshotActiveJobIntoWorker(session);
     if (!rec.settled && rec.promise) {
-      await this.attachWorkerPageOnly(session, rec.workerSession.page);
-      session.batchQueue.activeJobId = rec.job.id;
-      session.batchQueue.activeJobTitle = rec.job.title;
+      if (session.batchQueue) {
+        session.batchQueue.activeJobId = rec.job.id;
+        session.batchQueue.activeJobTitle = rec.job.title;
+      }
+      session.pauseReason = null;
+      session.pauseMessage = null;
       session.status = 'working';
+      void this.attachWorkerPageOnly(session, rec.workerSession.page);
+      this.publishParallelWorkerList(session);
       this.emitState(session);
-      await rec.promise;
+      return this.toSnapshot(session, true);
     }
-    if (rec.settled) {
-      await this.switchViewportToWorker(session, rec);
-    }
+    await this.switchViewportToWorker(session, rec);
     return this.toSnapshot(session, true);
   }
 
@@ -5251,8 +5330,8 @@ export class BrowserAgentService {
         jobId: j.id,
         jobTitle: j.title,
         company: j.company,
-        status: i < MAX_PARALLEL_JOBS ? 'applying' : 'queued',
-        detail: i < MAX_PARALLEL_JOBS ? 'Launching in parallel…' : 'Queued for next wave',
+        status: i < env.MAX_PARALLEL_JOBS ? 'applying' : 'queued',
+        detail: i < env.MAX_PARALLEL_JOBS ? 'Launching in parallel…' : 'Queued for next wave',
         currentUrl: j.jobUrl,
       })),
     };
@@ -5261,7 +5340,7 @@ export class BrowserAgentService {
     this.resetPlanForJobRun(session);
     this.clearCursor(session, `Starting ${orderedJobs[0].title}`);
     this.updatePlanStep(session, 'search', 'done', `${orderedJobs.length} queued job(s) ready`);
-    const parallelCount = Math.min(orderedJobs.length, MAX_PARALLEL_JOBS);
+    const parallelCount = Math.min(orderedJobs.length, env.MAX_PARALLEL_JOBS);
     this.pushMessage(session, {
       role: 'agent',
       kind: 'action',
@@ -5934,20 +6013,25 @@ export class BrowserAgentService {
 
   private async attachWorkerPageOnly(session: ManagedSession, targetPage: Page | null): Promise<void> {
     if (!targetPage || targetPage.isClosed() || session.page === targetPage) return;
-    await this.attachPageListeners(session, targetPage).catch(() => undefined);
-    await this.captureFallbackFrame(session);
+    await withTimeout(this.attachPageListeners(session, targetPage), 2500).catch(() => undefined);
+    this.scheduleFallbackFrame(session, 120);
   }
 
   private async switchViewportToWorker(
     session: ManagedSession,
     rec: ParallelWorkerRecord,
   ): Promise<void> {
+    if (!session.batchQueue) return;
     const targetPage = rec.workerSession.page;
     await this.attachWorkerPageOnly(session, targetPage);
 
-    session.batchQueue!.activeJobId = rec.job.id;
-    session.batchQueue!.activeJobTitle = rec.job.title;
-    session.currentUrl = rec.workerSession.page?.url() || rec.workerSession.currentUrl;
+    session.batchQueue.activeJobId = rec.job.id;
+    session.batchQueue.activeJobTitle = rec.job.title;
+    try {
+      session.currentUrl = rec.workerSession.page?.url() || rec.workerSession.currentUrl;
+    } catch {
+      session.currentUrl = rec.workerSession.currentUrl;
+    }
     session.pageTitle = rec.workerSession.pageTitle || rec.job.title;
     session.cursor = { ...rec.workerSession.cursor };
     session.plan = rec.workerSession.plan.map((p) => ({ ...p }));
@@ -6042,6 +6126,9 @@ export class BrowserAgentService {
           notes: ws.pauseMessage ?? 'Waiting for human verification in Live Agent Studio.',
         });
         this.syncWorkerStatusIntoRoot(ws);
+        if (rootSession.batchQueue?.activeJobId === job.id && rootSession.queueRunEpoch === epoch && !rootSession.abortWork) {
+          await this.switchViewportToWorker(rootSession, rec).catch(() => undefined);
+        }
         return;
       }
 
@@ -6053,6 +6140,9 @@ export class BrowserAgentService {
           notes: ws.pauseMessage ?? 'Ready in Agent Studio — review & submit on left.',
         });
         this.syncWorkerStatusIntoRoot(ws);
+        if (rootSession.batchQueue?.activeJobId === job.id && rootSession.queueRunEpoch === epoch && !rootSession.abortWork) {
+          await this.switchViewportToWorker(rootSession, rec).catch(() => undefined);
+        }
         return;
       }
 
@@ -6112,60 +6202,66 @@ export class BrowserAgentService {
     const isStale = () =>
       session.abortWork ||
       session.queueRunEpoch !== epoch ||
-      !session.page ||
-      session.page.isClosed() ||
       !session.batchQueue;
 
     if (isStale() || !session.batchQueue) return;
 
-    while (!isStale() && session.batchQueue && session.batchQueue.pendingJobIds.length > 0) {
-      const nextId = session.batchQueue.pendingJobIds[0]!;
-      const existingRec = session.parallelWorkers?.get(nextId);
-      if (!existingRec) {
-        await this.runBatchQueueLoop(session, epoch);
-        return;
+    try {
+      while (!isStale() && session.batchQueue && session.batchQueue.pendingJobIds.length > 0) {
+        const nextId = session.batchQueue.pendingJobIds[0]!;
+        const existingRec = session.parallelWorkers?.get(nextId);
+        if (!existingRec) {
+          await this.runBatchQueueLoop(session, epoch);
+          return;
+        }
+
+        if (!existingRec.settled && existingRec.promise) {
+          await this.attachWorkerPageOnly(session, existingRec.workerSession.page);
+          session.batchQueue.activeJobId = existingRec.job.id;
+          session.batchQueue.activeJobTitle = existingRec.job.title;
+          this.emitState(session);
+          await existingRec.promise;
+          if (isStale()) return;
+        }
+
+        if (existingRec.outcome === 'review' || existingRec.outcome === 'gated') {
+          await this.switchViewportToWorker(session, existingRec);
+          return;
+        }
+
+        // Already completed/failed in background while focusing earlier jobs
+        session.batchQueue.pendingJobIds = session.batchQueue.pendingJobIds.filter((id) => id !== nextId);
+        this.publishParallelWorkerList(session);
       }
 
-      if (!existingRec.settled && existingRec.promise) {
-        await this.attachWorkerPageOnly(session, existingRec.workerSession.page);
-        session.batchQueue.activeJobId = existingRec.job.id;
-        session.batchQueue.activeJobTitle = existingRec.job.title;
+      if (!isStale() && session.batchQueue && session.batchQueue.pendingJobIds.length === 0) {
+        const doneCount = session.batchQueue.completed;
+        await this.saveSession(session.user, session.platform).catch(() => undefined);
+        await this.cleanupParallelWorkers(session, false);
+        session.batchQueue = null;
+        session.status = 'ready';
+        session.cursor = {
+          ...session.cursor,
+          visible: false,
+          mode: 'idle',
+          label: `Finished ${doneCount} queued job(s)`,
+          highlightBox: null,
+        };
+        this.updatePlanStep(session, 'review', 'done', `Completed ${doneCount} queued application(s)`);
+        this.pushMessage(session, {
+          role: 'agent',
+          kind: 'action',
+          text: `Finished applying to all ${doneCount} queued job opening(s) in parallel.`,
+        });
+        this.emitCursor(session);
         this.emitState(session);
-        await existingRec.promise;
-        if (isStale()) return;
       }
-
-      if (existingRec.outcome === 'review' || existingRec.outcome === 'gated') {
-        await this.switchViewportToWorker(session, existingRec);
-        return;
+    } catch (err) {
+      console.error('[ApplyPilot advanceOrResumeBatchQueue]', err);
+      if (!isStale()) {
+        session.status = 'ready';
+        this.emitState(session);
       }
-
-      // Already completed/failed in background while focusing earlier jobs
-      session.batchQueue.pendingJobIds = session.batchQueue.pendingJobIds.filter((id) => id !== nextId);
-      this.publishParallelWorkerList(session);
-    }
-
-    if (!isStale() && session.batchQueue && session.batchQueue.pendingJobIds.length === 0) {
-      const doneCount = session.batchQueue.completed;
-      await this.saveSession(session.user, session.platform).catch(() => undefined);
-      await this.cleanupParallelWorkers(session, false);
-      session.batchQueue = null;
-      session.status = 'ready';
-      session.cursor = {
-        ...session.cursor,
-        visible: false,
-        mode: 'idle',
-        label: `Finished ${doneCount} queued job(s)`,
-        highlightBox: null,
-      };
-      this.updatePlanStep(session, 'review', 'done', `Completed ${doneCount} queued application(s)`);
-      this.pushMessage(session, {
-        role: 'agent',
-        kind: 'action',
-        text: `Finished applying to all ${doneCount} queued job opening(s) in parallel.`,
-      });
-      this.emitCursor(session);
-      this.emitState(session);
     }
   }
 
@@ -6179,7 +6275,7 @@ export class BrowserAgentService {
 
     try {
       while (!isStale() && session.batchQueue && session.batchQueue.pendingJobIds.length > 0) {
-        const waveIds = session.batchQueue.pendingJobIds.slice(0, MAX_PARALLEL_JOBS);
+        const waveIds = session.batchQueue.pendingJobIds.slice(0, env.MAX_PARALLEL_JOBS);
         const jobs = await this.store.listJobs(session.user, { platform: session.platform });
         const jobMap = new Map(jobs.map((j) => [j.id, j]));
         const waveJobs = waveIds
@@ -6216,10 +6312,20 @@ export class BrowserAgentService {
         if (bgJobs.length > 0 && session.context) {
           session.pendingBackgroundPages = (session.pendingBackgroundPages ?? 0) + bgJobs.length;
           try {
-            const bgPages = await Promise.all(bgJobs.map(() => session.context!.newPage()));
+            const pageResults = await Promise.allSettled(bgJobs.map(() => session.context!.newPage()));
             for (let i = 0; i < bgJobs.length; i++) {
               const bgJob = bgJobs[i]!;
-              const bgPage = bgPages[i]!;
+              const settled = pageResults[i]!;
+              if (settled.status !== 'fulfilled') {
+                await this.store
+                  .updateJob(session.user, bgJob.id, {
+                    status: 'queued',
+                    notes: 'Tab creation deferred under browser memory pressure; retry next wave.',
+                  })
+                  .catch(() => undefined);
+                continue;
+              }
+              const bgPage = settled.value;
               session.workerOwnedPages?.add(bgPage);
               const ws = this.createWorkerSession(session, bgJob, bgPage);
               const rec: ParallelWorkerRecord = {
@@ -6523,7 +6629,10 @@ export class BrowserAgentService {
     this.sessions.delete(key);
 
     if (session.cdp) {
-      await session.cdp.send('Page.stopScreencast').catch(() => undefined);
+      const prevCdp = session.cdp;
+      session.cdp = null;
+      await withTimeout(prevCdp.send('Page.stopScreencast'), 1500).catch(() => undefined);
+      await withTimeout(prevCdp.detach(), 1500).catch(() => undefined);
     }
     if (session.context) {
       if (session.sessionSaved) {
