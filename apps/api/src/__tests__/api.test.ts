@@ -3980,3 +3980,98 @@ test('focus-job and continue return promptly without blocking HTTP on slow backg
     await fs.rm(tmpDir, { recursive: true, force: true });
   }
 });
+
+test('Apply / Next Step on search listing with filter sidebar & Got it cookie banner never throws reading text of undefined and opens queued job', async () => {
+  let cookieDismissed = false;
+  let queuedJobVisited = false;
+
+  const server = http.createServer((req, res) => {
+    if (req.url === '/search-results') {
+      res.writeHead(200, { 'Content-Type': 'text/html' });
+      res.end(`<!doctype html><html><body style="font-family:sans-serif;padding:24px;">
+        <div class="filters-container">
+          <label><input type="checkbox" name="workmode" /> Work from office</label>
+          <label><input type="checkbox" name="workmode" /> Hybrid</label>
+          <input type="text" id="experienceDD" role="combobox" placeholder="Select experience" />
+          <input type="text" id="locInput" placeholder="Enter location" />
+        </div>
+        <div class="srp-jobtuple-wrapper">
+          <a class="title" href="/queued-naukri-job">Full-Stack Developer</a>
+        </div>
+        <div style="position:fixed;bottom:0;left:0;right:0;padding:12px;background:#1e293b;color:#fff;">
+          We use cookies to improve your experience.
+          <button type="button" onclick="fetch('/cookie-dismissed'); this.parentElement.remove();">Got it</button>
+        </div>
+      </body></html>`);
+      return;
+    }
+    if (req.url === '/cookie-dismissed') {
+      cookieDismissed = true;
+      res.writeHead(200, { 'Content-Type': 'application/json' });
+      res.end('{"ok":true}');
+      return;
+    }
+    if (req.url === '/queued-naukri-job') {
+      queuedJobVisited = true;
+      res.writeHead(200, { 'Content-Type': 'text/html' });
+      res.end(`<!doctype html><html><body style="font-family:sans-serif;padding:24px;">
+        <h1>Full-Stack Developer</h1>
+        <button id="apply-button" type="button">Apply</button>
+      </body></html>`);
+      return;
+    }
+    res.writeHead(404);
+    res.end();
+  });
+
+  await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', () => resolve()));
+  const addr = server.address();
+  assert.ok(addr && typeof addr !== 'string');
+  const baseUrl = `http://127.0.0.1:${addr.port}`;
+
+  const tmpDir = await fs.mkdtemp(path.join(os.tmpdir(), 'jobportal-naukri-apply-test-'));
+  const { app } = await buildApp({ logger: false, dataDir: tmpDir });
+
+  try {
+    const signup = await app.inject({
+      method: 'POST',
+      url: '/api/auth/signup',
+      payload: { email: 'naukri.fix@example.com', password: 'password123' },
+    });
+    const token = signup.json().user.accessToken as string;
+
+    await app.inject({
+      method: 'POST',
+      url: '/api/jobs',
+      headers: { authorization: `Bearer ${token}` },
+      payload: {
+        platform: 'naukri',
+        title: 'Full-Stack Developer',
+        company: 'Acme Tech',
+        location: 'Jaipur',
+        jobUrl: `${baseUrl}/queued-naukri-job`,
+      },
+    });
+
+    await app.inject({
+      method: 'POST',
+      url: '/api/agent/naukri/start',
+      headers: { authorization: `Bearer ${token}` },
+      payload: { url: `${baseUrl}/search-results` },
+    });
+
+    const chatRes = await app.inject({
+      method: 'POST',
+      url: '/api/agent/naukri/chat',
+      headers: { authorization: `Bearer ${token}` },
+      payload: { message: 'Apply / Next Step' },
+    });
+    assert.equal(chatRes.statusCode, 200);
+    assert.equal(cookieDismissed, true, 'Got it cookie banner should be dismissed automatically');
+    assert.equal(queuedJobVisited, true, 'Should fall through cleanly and open the queued job instead of throwing');
+  } finally {
+    await app.close();
+    await new Promise<void>((resolve) => server.close(() => resolve()));
+    await fs.rm(tmpDir, { recursive: true, force: true });
+  }
+});

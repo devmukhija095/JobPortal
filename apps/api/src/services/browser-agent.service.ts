@@ -3397,14 +3397,15 @@ export class BrowserAgentService {
               const maxAttr = el.getAttribute('max') || '';
               const inSearchOrNavChrome = Boolean(
                 el.closest(
-                  'header, nav, footer, aside, [role="search"], form[role="search"], #jobsearch, [id*="search-form" i], [class*="SearchForm" i], [class*="WhatWhere" i], [class*="search-bar" i], .icl-SearchBar, [class*="JobAlert" i], [id*="jobAlert" i], [data-testid*="alert" i], [class*="newsletter" i]',
+                  'header, nav, footer, aside, [role="search"], form[role="search"], #jobsearch, [id*="search-form" i], [class*="SearchForm" i], [class*="WhatWhere" i], [class*="search-bar" i], .icl-SearchBar, [class*="nI-gNb-sb" i], [class*="qsb-" i], [class*="styles_filter" i], [class*="filter-section" i], [class*="filters-container" i], #filter-container, [data-ga-track*="Filter" i], [class*="JobAlert" i], [id*="jobAlert" i], [data-testid*="alert" i], [class*="newsletter" i]',
                 ) ||
-                  /^(q|l|k|what|where|text-input-what|text-input-where|qsb-keyword-sugg|qsb-location-sugg)$/i.test(
+                  /^(q|l|k|what|where|text-input-what|text-input-where|qsb-keyword-sugg|qsb-location-sugg|experienceDD)$/i.test(
                     `${id}`.trim(),
                   ) ||
                   /^(q|l)$/i.test(`${name}`.trim()) ||
                   type === 'search' ||
-                  (roleAttr === 'combobox' && /city, state|job title, keywords/i.test(placeholder)) ||
+                  (roleAttr === 'combobox' &&
+                    /city, state|job title, keywords|select experience|enter location|enter skills/i.test(placeholder)) ||
                   (type === 'email' &&
                     Boolean(
                       el.parentElement?.closest('form, section, div') &&
@@ -5364,13 +5365,26 @@ export class BrowserAgentService {
           return;
         }
         const candidates = Array.from(
-          document.querySelectorAll('#onetrust-banner-sdk button, [id*="cookie" i] button, [class*="cookie" i] button'),
+          document.querySelectorAll(
+            '#onetrust-banner-sdk button, [id*="cookie" i] button, [class*="cookie" i] button, [class*="privacy" i] button',
+          ),
         ) as HTMLElement[];
         for (const btn of candidates) {
           const rect = btn.getBoundingClientRect();
           if (rect.width < 12 || rect.height < 12) continue;
-          if (/\b(accept\s*all|accept\s*cookies|^accept$|allow\s*all)\b/i.test(btn.innerText || '')) {
+          if (/\b(accept\s*all|accept\s*cookies|^accept$|allow\s*all|^got\s*it$)\b/i.test((btn.innerText || '').trim())) {
             btn.click();
+            return;
+          }
+        }
+        const fixedBars = Array.from(document.querySelectorAll('div, section')) as HTMLElement[];
+        for (const bar of fixedBars) {
+          if (!/we\s+use\s+cookies\s+to\s+improve/i.test((bar.innerText || '').slice(0, 220))) continue;
+          const gotItBtn = Array.from(bar.querySelectorAll('button, a, [role="button"]')).find((el) =>
+            /^(got\s*it|accept|accept\s*all|ok)$/i.test(((el as HTMLElement).innerText || '').trim()),
+          ) as HTMLElement | undefined;
+          if (gotItBtn && gotItBtn.getBoundingClientRect().width >= 12) {
+            gotItBtn.click();
             return;
           }
         }
@@ -6546,8 +6560,9 @@ export class BrowserAgentService {
     }
 
     // 2. If already inside a real application form, fill application fields & chain Next/Review
+    let filledCount = 0;
     if (hasForm || this.findNextStepControl(freshControls)) {
-      await this.runFillForm(session);
+      filledCount = (await this.runFillForm(session)).length;
       if (session.pauseReason || session.abortWork) return;
     }
 
@@ -6559,7 +6574,7 @@ export class BrowserAgentService {
 
     const applyBtn = submitBtn;
 
-    if (!applyBtn && !hasForm) {
+    if (!applyBtn && filledCount === 0) {
       // Fallback: check queued jobs for this platform; if empty on a dashboard/settings page, discover jobs automatically!
       let queued = await this.store.listJobs(session.user, { platform: session.platform, status: 'queued' });
       if (queued.length === 0 && adapter.supportsSearch) {
@@ -6597,7 +6612,15 @@ export class BrowserAgentService {
       return;
     }
 
-    const targetBtn = applyBtn ?? submitBtn!;
+    const targetBtn = applyBtn ?? submitBtn;
+    if (!targetBtn) {
+      this.pushMessage(session, {
+        role: 'agent',
+        kind: 'text',
+        text: `No Submit or Apply button was visible yet on ${session.currentUrl}. Review the open page on the left and click Apply or Next manually if needed.`,
+      });
+      return;
+    }
     await this.cursorClickControl(session, targetBtn, `Clicking "${targetBtn.text || 'Apply'}"`);
     await session.page.waitForTimeout(1000);
     await this.captureFallbackFrame(session);
