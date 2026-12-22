@@ -42,3 +42,10 @@ test('supported platforms, human pause statuses, and ApplyPilot UI components ex
     assert.ok(fs.existsSync(path.join(srcRoot, rel)), `Missing ${rel}`);
   }
 });
+
+test('PlatformAgentStudioPage binds viewport wheel listener with passive: false', () => {
+  const studioPath = path.resolve(import.meta.dirname, '..', 'pages', 'PlatformAgentStudioPage.tsx');
+  const source = fs.readFileSync(studioPath, 'utf8');
+  assert.doesNotMatch(source, /onWheel=\{handleViewportWheel\}/);
+  assert.match(source, /addEventListener\(\s*'wheel'[\s\S]{0,160}passive:\s*false/);
+});

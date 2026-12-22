@@ -3655,3 +3655,221 @@ test('Set-of-Marks DOM indexer, multimodal Vision ReAct loop, /dom-map endpoint,
     await fs.rm(tmpDir, { recursive: true, force: true });
   }
 });
+
+test('classifyPortalSignals detects Akamai EdgeSuite Access Denied blocks without flagging normal job pages', () => {
+  const blocked = classifyPortalSignals({
+    url: 'https://www.naukri.com/full-stack-developer-jobs',
+    title: 'Access Denied',
+    bodyTextSample:
+      'Access Denied You don\'t have permission to access "http://www.naukri.com/full-stack-developer-jobs" on this server. Reference #18.da5ec817.1797944004.390d9bfd https://errors.edgesuite.net/18.da5ec817.1797944004.390d9bfd',
+    hasVisibleCaptchaIframe: false,
+    hasAnyCaptchaIframe: false,
+    hasCaptchaTokenField: false,
+    hasLoginForm: false,
+    hasActiveFormOrPortalContent: true,
+  });
+  assert.equal(blocked.kind, 'captcha');
+  if (blocked.kind === 'captcha') {
+    assert.equal(blocked.captchaType, 'challenge_page');
+    assert.match(blocked.reason, /Access Denied/i);
+  }
+
+  const normal = classifyPortalSignals({
+    url: 'https://careers.example.com/jobs/backend',
+    title: 'Backend Engineer',
+    bodyTextSample:
+      'Build role-based access control systems and reference numbers for invoices. Apply now to join our platform team.',
+    hasVisibleCaptchaIframe: false,
+    hasAnyCaptchaIframe: false,
+    hasCaptchaTokenField: false,
+    hasLoginForm: false,
+    hasActiveFormOrPortalContent: true,
+  });
+  assert.equal(normal.kind, 'none');
+});
+
+test('Bulk apply-jobs handles Access Denied gates, closed-job skips, generic Read more links, and external popup redirects', async () => {
+  let filledExternalName = '';
+
+  const server = http.createServer((req, res) => {
+    if (req.url === '/akamai-denied') {
+      res.writeHead(403, { 'Content-Type': 'text/html' });
+      res.end(`<!doctype html><html><head><title>Access Denied</title></head><body>
+        <h1>Access Denied</h1>
+        <p>You don't have permission to access "http://www.naukri.com/full-stack-developer-jobs" on this server.</p>
+        <p>Reference #18.da5ec817.1797944004.390d9bfd</p>
+        <p>https://errors.edgesuite.net/18.da5ec817.1797944004.390d9bfd</p>
+      </body></html>`);
+      return;
+    }
+    if (req.url === '/closed-posting') {
+      res.writeHead(200, { 'Content-Type': 'text/html' });
+      res.end(`<!doctype html><html><body><h1>Old Role</h1><p>Sorry, this job is no longer available.</p></body></html>`);
+      return;
+    }
+    if (req.url === '/read-more-listing') {
+      res.writeHead(200, { 'Content-Type': 'text/html' });
+      res.end(`<!doctype html><html><body style="font-family:sans-serif;padding:24px;">
+        <div class="job-card" style="width:400px;height:120px;">
+          <a href="/read-more-listing">Read more</a>
+        </div>
+      </body></html>`);
+      return;
+    }
+    if (req.url === '/external-apply-host') {
+      res.writeHead(200, { 'Content-Type': 'text/html' });
+      res.end(`<!doctype html><html><body style="font-family:sans-serif;padding:24px;">
+        <h1>Full-Stack Developer</h1>
+        <button id="ext_btn" type="button" onclick="const w = window.open('about:blank', '_blank'); setTimeout(() => { if (w) w.location.href = '/external-ats-form'; }, 250);">Apply Externally</button>
+      </body></html>`);
+      return;
+    }
+    if (req.url === '/external-ats-form') {
+      res.writeHead(200, { 'Content-Type': 'text/html' });
+      res.end(`<!doctype html><html><body style="font-family:sans-serif;padding:24px;">
+        <h1>External ATS Application</h1>
+        <form onsubmit="event.preventDefault(); fetch('/external-submitted?name=' + encodeURIComponent(document.getElementById('fn').value));">
+          <label for="fn">Full Name</label><input id="fn" name="fullName" />
+          <label for="em">Email</label><input id="em" name="email" type="email" />
+          <button type="submit">Submit Application</button>
+        </form>
+      </body></html>`);
+      return;
+    }
+    if (req.url?.startsWith('/external-submitted')) {
+      const parsed = new URL(req.url, 'http://127.0.0.1');
+      filledExternalName = parsed.searchParams.get('name') ?? '';
+      res.writeHead(200, { 'Content-Type': 'application/json' });
+      res.end('{"ok":true}');
+      return;
+    }
+    res.writeHead(404);
+    res.end();
+  });
+
+  await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', () => resolve()));
+  const addr = server.address();
+  assert.ok(addr && typeof addr !== 'string');
+  const baseUrl = `http://127.0.0.1:${addr.port}`;
+
+  const tmpDir = await fs.mkdtemp(path.join(os.tmpdir(), 'jobportal-ext-apply-test-'));
+  const { app } = await buildApp({ logger: false, dataDir: tmpDir });
+
+  try {
+    const signup = await app.inject({
+      method: 'POST',
+      url: '/api/auth/signup',
+      payload: { email: 'ext.apply@example.com', password: 'password123' },
+    });
+    const token = signup.json().user.accessToken as string;
+
+    await app.inject({
+      method: 'PUT',
+      url: '/api/profile',
+      headers: { authorization: `Bearer ${token}` },
+      payload: {
+        fullName: 'Dev Mukhija',
+        email: 'dev@example.com',
+        phone: '+91 9811112222',
+        preferredRoles: ['Full-Stack Developer'],
+        preferredLocations: ['Jaipur'],
+      },
+    });
+
+    const addJob = async (title: string, jobUrl: string) => {
+      const r = await app.inject({
+        method: 'POST',
+        url: '/api/jobs',
+        headers: { authorization: `Bearer ${token}` },
+        payload: { platform: 'company_ats', title, company: 'Test Co', jobUrl },
+      });
+      assert.equal(r.statusCode, 201);
+      return r.json().job.id as string;
+    };
+
+    const getJob = async (jobId: string) => {
+      const r = await app.inject({
+        method: 'GET',
+        url: '/api/jobs?platform=company_ats',
+        headers: { authorization: `Bearer ${token}` },
+      });
+      const jobs = r.json().jobs as Array<{ id: string; status: string; notes: string }>;
+      return jobs.find((j) => j.id === jobId)!;
+    };
+
+    const waitForSnap = async (predicate: (s: { status: string; pauseMessage?: string | null; currentUrl?: string; batchQueue?: unknown }) => boolean) => {
+      const deadline = Date.now() + 15_000;
+      let last: { status: string; pauseMessage?: string | null; currentUrl?: string; batchQueue?: unknown } | null = null;
+      while (Date.now() < deadline) {
+        const st = await app.inject({
+          method: 'GET',
+          url: '/api/agent/company_ats/status',
+          headers: { authorization: `Bearer ${token}` },
+        });
+        last = st.json().snapshot;
+        if (last && predicate(last)) return last;
+        await new Promise((r) => setTimeout(r, 150));
+      }
+      throw new Error(`Timed out waiting for snapshot condition; last=${JSON.stringify(last)}`);
+    };
+
+    // 1) Access Denied pauses as waiting_captcha with explicit block reason and continue refuses to mark applied
+    const deniedJobId = await addJob('Blocked Role', `${baseUrl}/akamai-denied`);
+    await app.inject({
+      method: 'POST',
+      url: '/api/agent/company_ats/apply-jobs',
+      headers: { authorization: `Bearer ${token}` },
+      payload: { jobIds: [deniedJobId], pauseBeforeSubmit: true },
+    });
+    const deniedSnap = await waitForSnap((s) => s.status === 'waiting_captcha');
+    assert.match(deniedSnap.pauseMessage ?? '', /Access Denied/i);
+    assert.doesNotMatch(deniedSnap.pauseMessage ?? '', /Solve it directly/i);
+    await app.inject({
+      method: 'POST',
+      url: '/api/agent/company_ats/continue',
+      headers: { authorization: `Bearer ${token}` },
+    });
+    const deniedJobAfter = await getJob(deniedJobId);
+    assert.notEqual(deniedJobAfter.status, 'applied');
+    await app.inject({ method: 'POST', url: '/api/agent/company_ats/skip', headers: { authorization: `Bearer ${token}` } });
+
+    // 2) Closed job is recorded as skipped, never applied
+    const closedJobId = await addJob('Closed Role', `${baseUrl}/closed-posting`);
+    await app.inject({
+      method: 'POST',
+      url: '/api/agent/company_ats/apply-jobs',
+      headers: { authorization: `Bearer ${token}` },
+      payload: { jobIds: [closedJobId], pauseBeforeSubmit: true },
+    });
+    await waitForSnap((s) => !s.batchQueue && s.status === 'ready');
+    assert.equal((await getJob(closedJobId)).status, 'skipped');
+
+    // 3) Generic "Read more" link is NOT surfaced as a visible job role title
+    const readMoreJobId = await addJob('Platform Engineer', `${baseUrl}/read-more-listing`);
+    await app.inject({
+      method: 'POST',
+      url: '/api/agent/company_ats/apply-jobs',
+      headers: { authorization: `Bearer ${token}` },
+      payload: { jobIds: [readMoreJobId], pauseBeforeSubmit: true },
+    });
+    const readMoreSnap = await waitForSnap((s) => s.status === 'waiting_review');
+    assert.doesNotMatch(readMoreSnap.pauseMessage ?? '', /visible roles|Read more/i);
+    await app.inject({ method: 'POST', url: '/api/agent/company_ats/skip', headers: { authorization: `Bearer ${token}` } });
+
+    // 4) "Apply Externally" opening an about:blank popup that redirects to an external ATS form is followed & filled
+    const extJobId = await addJob('Full-Stack Developer', `${baseUrl}/external-apply-host`);
+    await app.inject({
+      method: 'POST',
+      url: '/api/agent/company_ats/apply-jobs',
+      headers: { authorization: `Bearer ${token}` },
+      payload: { jobIds: [extJobId], pauseBeforeSubmit: false },
+    });
+    await waitForSnap((s) => !s.batchQueue && s.status === 'ready');
+    assert.equal((await getJob(extJobId)).status, 'applied');
+    assert.equal(filledExternalName, 'Dev Mukhija');
+  } finally {
+    await app.close();
+    await new Promise<void>((resolve) => server.close(() => resolve()));
+    await fs.rm(tmpDir, { recursive: true, force: true });
+  }
+});

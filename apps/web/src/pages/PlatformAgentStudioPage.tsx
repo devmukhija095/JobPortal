@@ -1,6 +1,6 @@
 import { Cookie, KeyRound, ListOrdered, RotateCw, ScanSearch, Sparkles, X } from 'lucide-react';
 import { AnimatePresence, motion } from 'motion/react';
-import { useCallback, useEffect, useRef, useState, type KeyboardEvent, type WheelEvent } from 'react';
+import { useCallback, useEffect, useRef, useState, type KeyboardEvent } from 'react';
 import { NavLink } from 'react-router-dom';
 import { api } from '../api/client';
 import { AgentConfigModal } from '../components/AgentConfigModal';
@@ -518,7 +518,8 @@ export function PlatformAgentStudioPage({
     }
   };
 
-  const handleViewportWheel = (e: WheelEvent<HTMLDivElement>) => {
+  const handleViewportWheelRef = useRef<(e: WheelEvent) => void>(() => {});
+  handleViewportWheelRef.current = (e: WheelEvent) => {
     e.preventDefault();
     const coords = toViewportCoords(e.clientX, e.clientY);
     sendWs({
@@ -529,6 +530,16 @@ export function PlatformAgentStudioPage({
       y: coords?.y,
     });
   };
+
+  useEffect(() => {
+    const el = viewportRef.current;
+    if (!el) return;
+    const onWheel = (e: WheelEvent) => handleViewportWheelRef.current(e);
+    el.addEventListener('wheel', onWheel, { passive: false });
+    return () => {
+      el.removeEventListener('wheel', onWheel);
+    };
+  }, []);
 
   const handleViewportKeyDown = (e: KeyboardEvent<HTMLDivElement>) => {
     if (e.metaKey || (e.ctrlKey && e.key.toLowerCase() === 'r')) return;
@@ -1195,7 +1206,6 @@ export function PlatformAgentStudioPage({
                   isMouseDownRef.current = false;
                 }}
                 onDoubleClick={handleViewportDoubleClick}
-                onWheel={handleViewportWheel}
                 onKeyDown={handleViewportKeyDown}
                 onPaste={handleViewportPaste}
                 onBlur={() => {

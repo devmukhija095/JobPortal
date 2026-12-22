@@ -24,7 +24,11 @@ import {
   type LlmActionStep,
 } from './agent-llm.service.js';
 import { detectClosedPostingText, isHoneypotControl, matchAtsPlaybook } from './ats-playbooks.js';
-import { checkManualCaptchaCleared, detectPortalGate } from './captcha-detector.js';
+import {
+  checkManualCaptchaCleared,
+  detectPortalGate,
+  isAccessDeniedGateReason,
+} from './captcha-detector.js';
 import type { DataStoreService, PortalStorageState } from './data-store.service.js';
 import { getPlatformAdapter } from './platform-registry.js';
 import {
@@ -225,7 +229,7 @@ const MAX_PARALLEL_JOBS = 10;
 interface ParallelWorkerRecord {
   job: JobOpening;
   workerSession: ManagedSession;
-  outcome: 'gated' | 'review' | 'applied' | 'aborted' | 'done' | 'failed' | null;
+  outcome: 'gated' | 'review' | 'applied' | 'skipped' | 'aborted' | 'done' | 'failed' | null;
   status: AgentBatchWorkerStatus['status'];
   detail: string;
   settled: boolean;
@@ -2134,6 +2138,22 @@ export class BrowserAgentService {
         this.emitState(session);
         return this.toSnapshot(session, true);
       }
+      if (previousReason === 'review' && gateOnResume.kind === 'captcha') {
+        session.status = 'waiting_captcha';
+        session.pauseReason = 'captcha';
+        session.pauseMessage = isAccessDeniedGateReason(gateOnResume.reason)
+          ? gateOnResume.reason
+          : `${gateOnResume.reason} Solve it directly inside the left browser pane, then click Continue.`;
+        this.pushMessage(session, {
+          role: 'agent',
+          kind: 'gate',
+          text: isAccessDeniedGateReason(gateOnResume.reason)
+            ? `Did not mark this job as applied because ${getPlatformAdapter(platform).name} returned Access Denied (${currentLiveUrl}). Skip this job or open the external URL directly.`
+            : `Did not mark this job as applied because a verification check is still visible (${currentLiveUrl}). Complete it manually first.`,
+        });
+        this.emitState(session);
+        return this.toSnapshot(session, true);
+      }
       if (previousReason === 'review' && activeId) {
         const activeRec = session.parallelWorkers?.get(activeId);
         if (activeRec) {
@@ -3099,21 +3119,26 @@ export class BrowserAgentService {
     if (!session.page || session.page.isClosed()) return false;
     const gate = await detectPortalGate(session.page);
     if (gate.kind === 'captcha') {
+      const accessDenied = isAccessDeniedGateReason(gate.reason);
       session.status = 'waiting_captcha';
       session.pauseReason = 'captcha';
-      session.pauseMessage = `${gate.reason} Solve it directly inside the left browser pane, then click Continue.`;
+      session.pauseMessage = accessDenied
+        ? gate.reason
+        : `${gate.reason} Solve it directly inside the left browser pane, then click Continue.`;
       session.cursor = {
         ...session.cursor,
-        visible: true,
+        visible: !accessDenied,
         mode: 'paused',
-        label: 'Paused: Solve CAPTCHA on left',
+        label: accessDenied ? 'Blocked: Access Denied by site' : 'Paused: Solve CAPTCHA on left',
         highlightBox: null,
       };
-      this.updatePlanStep(session, 'review', 'paused', gate.captchaType);
+      this.updatePlanStep(session, 'review', 'paused', accessDenied ? 'access_denied' : gate.captchaType);
       this.pushMessage(session, {
         role: 'agent',
         kind: 'gate',
-        text: `Verification check (${gate.captchaType}) appeared on ${getPlatformAdapter(session.platform).name}. Please complete it manually in the left browser screen, then click "Continue After Verification" or type "done".`,
+        text: accessDenied
+          ? `${getPlatformAdapter(session.platform).name} blocked this browser/IP with Access Denied. Skip this job, open the external application URL directly, or run ApplyPilot locally.`
+          : `Verification check (${gate.captchaType}) appeared on ${getPlatformAdapter(session.platform).name}. Please complete it manually in the left browser screen, then click "Continue After Verification" or type "done".`,
         detail: gate.reason,
       });
       this.emitCursor(session);
@@ -5333,7 +5358,11 @@ export class BrowserAgentService {
                 score = 120;
               } else if (testId.includes('applybutton') || testId.includes('indeed-apply') || el.closest('#applyButtonLinkContainer')) {
                 score = 105;
-              } else if (/\bapply\s+with\s+indeed\b|\bapply\s+on\s+company\s+site\b|\beasy\s*apply\b|\bquick\s*apply\b/i.test(lower)) {
+              } else if (
+                /\bapply\s+with\s+indeed\b|\bapply\s+on\s+(?:company|employer(?:'s)?|career|external)\s+(?:site|website|portal|page)\b|\bapply\s+externally\b|\bexternal\s+apply\b|\bcontinue\s+to\s+(?:company|employer)\s+site\b|\beasy\s*apply\b|\bquick\s*apply\b/i.test(
+                  lower,
+                )
+              ) {
                 score = 95;
               } else if (/\bapply\s*now\b|\bcontinue\s+applying\b|\bapply\s+for\s+this\s+job\b|^apply$/i.test(lower)) {
                 score = 85;
@@ -5443,15 +5472,29 @@ export class BrowserAgentService {
             if (actionEls.length === 0 || actionEls.length > 6) continue;
 
             const lower = text.toLowerCase();
-            const headingEl = card.querySelector('h1, h2, h3, h4, h5, strong, a');
-            const headingText = (headingEl?.textContent || text.slice(0, 70)).replace(/\s+/g, ' ').trim();
+            if (/access\s+denied|errors\.edgesuite\.net/i.test(lower)) continue;
+            const genericCtaRe =
+              /^(apply|apply\s*now|view\s*more|view\s*details|details|read\s*more|see\s*more|learn\s*more|open|more|show\s*more|openings?|click\s*here)$/i;
+            const headingEl = card.querySelector('h1, h2, h3, h4, h5, strong');
+            const fallbackAnchor = Array.from(card.querySelectorAll('a')).find(
+              (a) => !genericCtaRe.test((a.textContent || '').replace(/\s+/g, ' ').trim()),
+            );
+            const headingText = (headingEl?.textContent || fallbackAnchor?.textContent || '')
+              .replace(/\s+/g, ' ')
+              .trim();
 
             const hasJobAction = actionEls.some((a) =>
               /\b(apply|view\s*more|view\s*details|details|read\s*more|see\s*more|openings?)\b/i.test(
                 (a.innerText || a.getAttribute('aria-label') || '').trim(),
               ),
             );
-            if (hasJobAction && headingText.length >= 3 && headingText.length <= 90 && !seenTitles.has(headingText.toLowerCase())) {
+            if (
+              hasJobAction &&
+              headingText.length >= 4 &&
+              headingText.length <= 90 &&
+              !genericCtaRe.test(headingText) &&
+              !seenTitles.has(headingText.toLowerCase())
+            ) {
               seenTitles.add(headingText.toLowerCase());
               if (visibleOpenings.length < 6) visibleOpenings.push(headingText);
             }
@@ -5515,13 +5558,67 @@ export class BrowserAgentService {
     return analysis;
   }
 
+  private async followPopupOrNavigation(
+    session: ManagedSession,
+    prevUrl: string,
+    popupPromise: Promise<Page | null>,
+  ): Promise<void> {
+    const popupPage = await popupPromise;
+    if (popupPage) {
+      const waitForExternalPopupReady = async (target: Page) => {
+        if (target.isClosed()) return;
+        const cur = target.url();
+        if (!cur || cur === 'about:blank') {
+          await target
+            .waitForURL(
+              (u) => {
+                const s = u.toString();
+                return Boolean(s && s !== 'about:blank');
+              },
+              { timeout: 6000 },
+            )
+            .catch(() => undefined);
+        }
+        await target.waitForLoadState('domcontentloaded', { timeout: 10_000 }).catch(() => undefined);
+        await this.waitForSpaFormReady(target, 4000);
+      };
+
+      if (session.isBackgroundWorker && session.parentSession) {
+        session.parentSession.workerOwnedPages?.add(popupPage);
+        const oldBgPage = session.page;
+        await waitForExternalPopupReady(popupPage);
+        session.page = popupPage;
+        session.currentUrl = popupPage.url() || prevUrl;
+        if (oldBgPage && !oldBgPage.isClosed()) {
+          session.parentSession.workerOwnedPages?.delete(oldBgPage);
+          await oldBgPage.close().catch(() => undefined);
+        }
+      } else {
+        if (session.page !== popupPage) {
+          await this.attachPageListeners(session, popupPage).catch(() => undefined);
+        }
+        await popupPage.bringToFront().catch(() => undefined);
+        await waitForExternalPopupReady(popupPage);
+        session.currentUrl = popupPage.url() || session.currentUrl;
+      }
+      return;
+    }
+
+    if (session.page && !session.page.isClosed()) {
+      await Promise.race([
+        session.page.waitForURL((u) => u.toString() !== prevUrl, { timeout: 3500 }),
+        this.waitForSpaFormReady(session.page, 2500),
+      ]).catch(() => undefined);
+    }
+  }
+
   private async clickPortalApplyTarget(
     session: ManagedSession,
     applyTarget: { label: string; ref?: string; frameUrl?: string; box: AgentCursorBox },
   ): Promise<boolean> {
     if (!session.page || session.page.isClosed()) return false;
     const prevUrl = session.page.url();
-    const popupPromise = session.page.waitForEvent('popup', { timeout: 2500 }).catch(() => null);
+    const popupPromise = session.page.waitForEvent('popup', { timeout: 3500 }).catch(() => null);
 
     if (applyTarget.ref) {
       const fakeControl: AgentDomControl = {
@@ -5547,32 +5644,7 @@ export class BrowserAgentService {
       await this.cursorClickBox(session, applyTarget.box, `Clicking "${applyTarget.label}"`);
     }
 
-    const popupPage = await popupPromise;
-    if (popupPage) {
-      if (session.isBackgroundWorker && session.parentSession) {
-        session.parentSession.workerOwnedPages?.add(popupPage);
-        const oldBgPage = session.page;
-        session.page = popupPage;
-        session.currentUrl = popupPage.url() || prevUrl;
-        if (oldBgPage && !oldBgPage.isClosed()) {
-          await oldBgPage.close().catch(() => undefined);
-        }
-      } else {
-        if (session.page !== popupPage) {
-          await this.attachPageListeners(session, popupPage).catch(() => undefined);
-        }
-        await popupPage.bringToFront().catch(() => undefined);
-      }
-      await popupPage.waitForLoadState('domcontentloaded', { timeout: 10_000 }).catch(() => undefined);
-      await this.waitForSpaFormReady(popupPage, 4000);
-    } else if (session.page && !session.page.isClosed()) {
-      await Promise.race([
-        session.page.waitForURL((u) => u.toString() !== prevUrl, { timeout: 3500 }),
-        session.page.waitForLoadState('domcontentloaded', { timeout: 3500 }),
-        session.page.waitForTimeout(450),
-      ]).catch(() => undefined);
-      await this.waitForSpaFormReady(session.page, 2500);
-    }
+    await this.followPopupOrNavigation(session, prevUrl, popupPromise);
     this.clearCursor(session, 'Analyzing next screen…');
     await this.captureFallbackFrame(session);
     if (session.abortWork) return false;
@@ -5582,7 +5654,7 @@ export class BrowserAgentService {
   private async applyOpenJobPage(
     session: ManagedSession,
     options: { pauseBeforeSubmit: boolean; jobTitle?: string; company?: string; fromBatchQueue: boolean },
-  ): Promise<'gated' | 'review' | 'applied' | 'aborted' | 'done'> {
+  ): Promise<'gated' | 'review' | 'applied' | 'skipped' | 'aborted' | 'done'> {
     if (!session.page || session.page.isClosed()) return 'aborted';
     this.clearCursor(session, 'Scanning page…');
     if (await this.evaluateGateAfterAction(session)) return 'gated';
@@ -5593,6 +5665,7 @@ export class BrowserAgentService {
     let clickedApply = false;
     let scrollAttempts = 0;
     let latestVisibleOpenings: string[] = [];
+    let lastAnalyzedUrl = '';
 
     for (let hop = 0; hop < 6; hop++) {
       if (!session.page || session.page.isClosed() || session.abortWork) return 'aborted';
@@ -5600,6 +5673,10 @@ export class BrowserAgentService {
 
       await this.dismissCookieBannerIfPresent(session.page);
       const currentUrl = session.page.url() || session.currentUrl;
+      if (currentUrl !== lastAnalyzedUrl) {
+        latestVisibleOpenings = [];
+        lastAnalyzedUrl = currentUrl;
+      }
       if (isAuthOrAccountSettingsUrl(currentUrl)) break;
 
       const controls = await this.inspectControls(session.page);
@@ -5607,7 +5684,7 @@ export class BrowserAgentService {
       const formOpen =
         hasRealApplicationForm(controls) || Boolean(this.findNextStepControl(controls));
       if (hop === 0 && !formOpen && (await this.checkClosedPostingGate(session, options.jobTitle))) {
-        return 'done';
+        return 'skipped';
       }
 
       // Let BYOK external AI agent assist cleanly on career portal pages (not needed inside form fill loop where runFillFormDetailed invokes it directly per step)
@@ -5652,9 +5729,7 @@ export class BrowserAgentService {
         options.jobTitle || session.requirements.targetRole,
         session.requirements.targetRole,
       );
-      if (overview.visibleOpenings.length > 0) {
-        latestVisibleOpenings = overview.visibleOpenings;
-      }
+      latestVisibleOpenings = overview.visibleOpenings;
 
       if (overview.matchedCta) {
         const careerSig = `${currentUrl}::career::${overview.matchedCta.matchedHeading}::${overview.matchedCta.label}`;
@@ -5666,6 +5741,7 @@ export class BrowserAgentService {
             text: `Found matching opening "${overview.matchedCta.matchedHeading}" — clicking "${overview.matchedCta.label}"…`,
           });
           const prevUrl = session.page.url();
+          const popupPromise = session.page.waitForEvent('popup', { timeout: 3500 }).catch(() => null);
           await this.cursorClickControl(
             session,
             {
@@ -5687,10 +5763,7 @@ export class BrowserAgentService {
             },
             `Opening "${overview.matchedCta.matchedHeading}"`,
           );
-          await Promise.race([
-            session.page.waitForURL((u) => u.toString() !== prevUrl, { timeout: 3500 }),
-            this.waitForSpaFormReady(session.page, 2500),
-          ]).catch(() => undefined);
+          await this.followPopupOrNavigation(session, prevUrl, popupPromise);
           this.clearCursor(session, 'Inspecting opened role…');
           await this.captureFallbackFrame(session);
           clickedApply = true;
@@ -5983,12 +6056,28 @@ export class BrowserAgentService {
         return;
       }
 
-      rec.status = 'applied';
-      rec.detail = 'Applied cleanly in parallel';
-      await this.store.updateJob(rootSession.user, job.id, {
-        status: 'applied',
-        notes: 'Applied in parallel via Live Browser + Agent Studio.',
-      });
+      if (outcome === 'skipped') {
+        rec.status = 'skipped';
+        rec.detail = 'Posting closed or expired';
+        await this.store.updateJob(rootSession.user, job.id, {
+          status: 'skipped',
+          notes: 'Skipped automatically because this posting appears closed or expired.',
+        });
+      } else if (outcome === 'done') {
+        rec.status = 'failed';
+        rec.detail = 'No matching application form or Apply CTA found';
+        await this.store.updateJob(rootSession.user, job.id, {
+          status: 'failed',
+          notes: 'Opened page in Live Agent Studio, but no matching application form or Apply button was found.',
+        });
+      } else {
+        rec.status = 'applied';
+        rec.detail = 'Applied cleanly in parallel';
+        await this.store.updateJob(rootSession.user, job.id, {
+          status: 'applied',
+          notes: 'Applied in parallel via Live Browser + Agent Studio.',
+        });
+      }
       if (rootSession.batchQueue && rootSession.queueRunEpoch === epoch) {
         rootSession.batchQueue.pendingJobIds = rootSession.batchQueue.pendingJobIds.filter((id) => id !== job.id);
         rootSession.batchQueue.completed += 1;
@@ -6225,12 +6314,28 @@ export class BrowserAgentService {
             return;
           }
 
-          primaryRec.status = 'applied';
-          primaryRec.detail = 'Applied cleanly';
-          await this.store.updateJob(session.user, primaryJob.id, {
-            status: 'applied',
-            notes: 'Applied via Live Browser + Agent Studio.',
-          });
+          if (outcome === 'skipped') {
+            primaryRec.status = 'skipped';
+            primaryRec.detail = 'Posting closed or expired';
+            await this.store.updateJob(session.user, primaryJob.id, {
+              status: 'skipped',
+              notes: 'Skipped automatically because this posting appears closed or expired.',
+            });
+          } else if (outcome === 'done') {
+            primaryRec.status = 'failed';
+            primaryRec.detail = 'No matching application form or Apply CTA found';
+            await this.store.updateJob(session.user, primaryJob.id, {
+              status: 'failed',
+              notes: 'Opened page in Live Agent Studio, but no matching application form or Apply button was found.',
+            });
+          } else {
+            primaryRec.status = 'applied';
+            primaryRec.detail = 'Applied cleanly';
+            await this.store.updateJob(session.user, primaryJob.id, {
+              status: 'applied',
+              notes: 'Applied via Live Browser + Agent Studio.',
+            });
+          }
           session.batchQueue.pendingJobIds = session.batchQueue.pendingJobIds.filter((id) => id !== primaryJob.id);
           session.batchQueue.completed += 1;
           session.queueNavigatedJobId = null;
@@ -6238,7 +6343,12 @@ export class BrowserAgentService {
           this.pushMessage(session, {
             role: 'agent',
             kind: 'action',
-            text: `Completed "${primaryJob.title}" (${session.batchQueue.completed}/${session.batchQueue.total}).`,
+            text:
+              outcome === 'skipped'
+                ? `Skipped closed posting "${primaryJob.title}" (${session.batchQueue.completed}/${session.batchQueue.total}).`
+                : outcome === 'done'
+                  ? `Could not find an application form for "${primaryJob.title}" (${session.batchQueue.completed}/${session.batchQueue.total}).`
+                  : `Completed "${primaryJob.title}" (${session.batchQueue.completed}/${session.batchQueue.total}).`,
           });
           this.emitState(session);
         } catch (err) {

@@ -43,6 +43,17 @@ const CHALLENGE_TEXT_PATTERNS = [
   /i'm not a robot/i,
 ];
 
+const ACCESS_DENIED_TEXT_PATTERNS = [
+  /errors\.edgesuite\.net/i,
+  /access\s+denied[\s\S]{0,240}you\s+don['’]t\s+have\s+permission\s+to\s+access/i,
+  /you\s+don['’]t\s+have\s+permission\s+to\s+access\s+["']?https?:\/\//i,
+  /access\s+denied[\s\S]{0,240}reference\s*#\s*[a-z0-9.]+/i,
+];
+
+export function isAccessDeniedGateReason(reason: string | null | undefined): boolean {
+  return typeof reason === 'string' && /^access denied\b/i.test(reason.trim());
+}
+
 const LOGIN_URL_PATTERNS = [
   /naukri\.com\/nlogin/i,
   /secure\.indeed\.com\/auth/i,
@@ -71,6 +82,14 @@ export function classifyPortalSignals(signals: PageSignals): PortalGate {
   }
 
   const combinedText = `${signals.title}\n${signals.bodyTextSample}`;
+  if (ACCESS_DENIED_TEXT_PATTERNS.some((rx) => rx.test(combinedText))) {
+    return {
+      kind: 'captcha',
+      captchaType: 'challenge_page',
+      reason:
+        'Access Denied / anti-bot block page detected (the site blocked this browser or server IP, e.g. Akamai EdgeSuite). Skip this job, open the external application URL directly, or run ApplyPilot locally.',
+    };
+  }
   if (CHALLENGE_TEXT_PATTERNS.some((rx) => rx.test(combinedText))) {
     return {
       kind: 'captcha',
