@@ -1,40 +1,59 @@
-# JobPortal
+# JobPortal (ApplyPilot)
 
-Full-stack job application workspace with **Supabase Auth + PostgreSQL** (and automatic Local Dev fallback), **Candidate Profile & Resume management**, **14 Genuine Job, Recruiter Outreach & Company ATS Platforms**, and a **Visible Playwright Assistant** that pre-fills applications and pauses cleanly whenever a CAPTCHA or portal login appears.
+Full-stack job application workspace built with **React 19 + Vite 6 + Tailwind v4** (`apps/web`), **Fastify 5 + Playwright** (`apps/api`), **Supabase / PostgreSQL / Local Dev** persistence, **14 verified job & ATS platforms**, and a **Set-of-Marks Vision ReAct Browser Agent** that pre-fills applications and pauses cleanly whenever a CAPTCHA, login/OTP gate, or review checkpoint appears.
 
-## Supported Genuine Platforms
+For architecture details, routes, invariants, and coding-agent instructions, see **[AGENTS.md](./AGENTS.md)**.
 
-- **Direct Recruiter & Employee Outreach:** LinkedIn (`linkedin.com`), YC Work at a Startup (`workatastartup.com`), Instahyre (`instahyre.com`), Wellfound (`wellfound.com`), Cutshort (`cutshort.io`), Weekday (`weekday.works`), Internshala (`internshala.com`)
-- **Verified Job Portals:** Naukri (`naukri.com`), Indeed (`in.indeed.com`), IIMJobs (`iimjobs.com`), Foundit (`foundit.in`), Hirist (`hirist.tech`), Glassdoor (`glassdoor.co.in`)
+## Supported Platforms (14)
+
+- **Direct Recruiter & Startup Outreach:** LinkedIn (`linkedin.com`), YC Work at a Startup (`workatastartup.com`), Instahyre (`instahyre.com`), Wellfound (`wellfound.com`), Cutshort (`cutshort.io`), Weekday (`weekday.works`), Internshala (`internshala.com`)
+- **Job Portals:** Naukri (`naukri.com`), Indeed (`in.indeed.com`), IIMJobs (`iimjobs.com`), Foundit (`foundit.in`), Hirist (`hirist.tech`), Glassdoor (`glassdoor.co.in`)
 - **Direct Company Career ATS:** Company Career ATS (`boards.greenhouse.io`, `jobs.lever.co`, `jobs.ashbyhq.com`, `myworkdayjobs.com`)
 
-## Workflow
+## Workflow & Routes
 
-1. **Login / Sign Up** — Sign in with email & password (Supabase Auth when configured, or Local Dev Mode out of the box).
-2. **Profile & Resume** — Save contact details, experience, skills, target roles, and upload your resume (`.pdf`, `.doc`, `.docx`, `.txt`).
-3. **Select Platform** — Choose from 14 verified platforms (**LinkedIn**, **YC Work at a Startup**, **Instahyre**, **Wellfound**, **Cutshort**, **Weekday**, **Internshala**, **Naukri**, **Indeed**, **IIMJobs**, **Foundit**, **Hirist**, **Glassdoor**, **Company Career ATS**), optionally open the portal login window to save browser cookies, and enter the platform workspace.
-4. **Queue & Apply** — Search visible openings, add job URLs, or import CSV rows, then launch the visible browser runner. Whenever a CAPTCHA, login/OTP gate, or pre-submit review pause appears, the runner stops and waits for you to complete it manually in the browser.
+1. **Login / Sign Up** (`/login`) — Email & password authentication (Supabase Auth, PostgreSQL, or Local Dev Mode).
+2. **Profile & Resume** (`/profile`) — Save contact details, work history, education, links, skills, target roles, and upload your resume (`.pdf`, `.doc`, `.docx`, `.txt`) with automatic parsing (`pdf-parse`, `mammoth`, optional BYOK LLM fallback).
+3. **Select Platform** (`/platforms`) — Pick any of the 14 platforms, optionally sync/save browser login cookies, and launch its workspace.
+4. **Agent Studio** (`/platform/:platform`) — Interactive live browser cockpit over WebSocket (`/api/agent/:platform/ws`) with Set-of-Marks Vision ReAct loop, ATS playbooks, honeypot guards, and BYOK provider configuration (`builtin`, `claude`, `antigravity`, `cursor`, `openai`, `custom`).
+5. **Queue & Runner** (`/platform/:platform/queue`) — Search openings, add job URLs, or import CSV rows, then run the Playwright assistant with human-in-the-loop pauses (`waiting_captcha`, `waiting_login`, `waiting_review`).
 
-## Supabase Setup (Optional for Local Dev, Required for Cloud Persistence)
+## Storage Modes
 
-1. Create a Supabase project and run [0001_initial_schema.sql](supabase/migrations/0001_initial_schema.sql) (or [0003_compulsory_platforms.sql](supabase/migrations/0003_compulsory_platforms.sql) if upgrading an existing database) inside the Supabase SQL Editor.
-2. Copy `.env.example` to `.env` (already initialized for local dev) and set:
-   - `SUPABASE_URL`
-   - `SUPABASE_ANON_KEY`
-   - `SUPABASE_SERVICE_ROLE_KEY` (optional)
-   - `DATABASE_URL` (optional)
+`DataStoreService` chooses its backend automatically in this order:
 
-When `SUPABASE_URL` and `SUPABASE_ANON_KEY` are empty, the backend runs in **Local Dev Mode** using `apps/api/.local-data/`.
+1. **Supabase** — when `SUPABASE_URL` and `SUPABASE_ANON_KEY` are set.
+2. **PostgreSQL** — when `DATABASE_URL` is set (Railway PostgreSQL / Neon / Postgres). Tables are auto-created on startup.
+3. **Local Dev Mode** — file-based storage in `LOCAL_DATA_DIR`, `RAILWAY_VOLUME_MOUNT_PATH`, or `apps/api/.local-data/`.
+
+SQL migrations for Supabase/PostgreSQL live in `supabase/migrations/`:
+- `0001_initial_schema.sql`
+- `0002_all_genuine_platforms.sql`
+- `0003_compulsory_platforms.sql`
+- `0004_extended_profile_fields.sql`
+- `0005_agent_and_sessions.sql`
+
+## Prerequisites
+
+- **Node.js `>= 20.19.0`**
+- **Playwright Chromium** (for local browser automation): `npx playwright install chromium`
 
 ## Running Locally
 
 ```powershell
+Copy-Item .env.example .env
 npm install
+npx playwright install chromium
 npm run dev
 ```
 
 - Web UI: `http://localhost:5173`
 - API Server: `http://localhost:4000`
+- Health Check: `http://localhost:4000/api/health`
+
+## Deployment (Docker / Railway)
+
+The repo includes a `Dockerfile` (Node 22 + Playwright Chromium, serving the built `apps/web/dist` bundle from Fastify on `PORT=4000`) and `railway.json` (healthcheck `/api/health`). Set a strong `LOCAL_AUTH_SECRET` in production because it also derives the AES-256-GCM key used to encrypt stored BYOK LLM API keys.
 
 ## Verification
 
@@ -43,3 +62,8 @@ npm run typecheck
 npm run build
 npm run test
 ```
+
+## AI Coding Agent Harness
+
+- **[AGENTS.md](./AGENTS.md)** is the canonical context file (imported by **`CLAUDE.md`** for Claude Code and read natively by Antigravity and Cursor).
+- **`.agents/`** contains a trimmed ECC (`ecc-universal`) rules, skills, agents, and workflows setup tailored to TypeScript, React, Node, PostgreSQL, and Playwright.

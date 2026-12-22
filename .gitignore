@@ -6,5 +6,7 @@ dist/
 apps/api/.local-data/
 apps/web/dist/
 apps/api/dist/
+*.tsbuildinfo
+.agents/ecc-install-state.json
 .DS_Store
 Thumbs.db

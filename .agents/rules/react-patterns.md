@@ -1,11 +1,6 @@
 ---
-paths:
-  - "**/*.tsx"
-  - "**/*.jsx"
-  - "**/components/**/*.ts"
-  - "**/components/**/*.js"
-  - "**/app/**/*.tsx"
-  - "**/pages/**/*.tsx"
+trigger: glob
+globs: "**/*.tsx,**/*.jsx,**/components/**/*.ts,**/components/**/*.js,**/app/**/*.tsx,**/pages/**/*.tsx"
 ---
 # React Patterns
 

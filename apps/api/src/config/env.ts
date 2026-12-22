@@ -5,7 +5,7 @@ import { fileURLToPath } from 'node:url';
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
 
-// Load root D:\JobPortal\.env when running from apps/api or root
+// Load repository root .env when running from apps/api or root
 export const REPO_ROOT = path.resolve(__dirname, '..', '..', '..', '..');
 dotenv.config({ path: path.join(REPO_ROOT, '.env') });
 

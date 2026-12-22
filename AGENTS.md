@@ -1,0 +1,89 @@
+# AGENTS.md
+
+Canonical project instructions for coding agents (Antigravity, Cursor, Claude Code). `CLAUDE.md` imports this file.
+
+## 1. Project Overview
+
+**JobPortal (ApplyPilot)** is a full-stack npm workspaces monorepo (`Node >= 20.19.0`) for job search, resume parsing, portal session management, and human-in-the-loop automated job applications across 14 verified platforms.
+
+- **Web (`apps/web`, `@jobportal/web`)**: React 19, Vite 6, TypeScript, Tailwind CSS v4, `react-router-dom` v7, `motion`, `lucide-react`.
+- **API (`apps/api`, `@jobportal/api`)**: Fastify 5, TypeScript (ESM), Zod, Playwright, `pg`, `@supabase/supabase-js`, `@fastify/websocket`, `@fastify/multipart`, `@fastify/static`, `pdf-parse`, `mammoth`.
+- **Database (`supabase/migrations/`)**: 5 SQL migrations (`0001_initial_schema.sql` through `0005_agent_and_sessions.sql`). PostgreSQL mode also auto-creates/updates schema on startup via `postgres-store.service.ts`.
+- **Deploy**: `Dockerfile` (Node 22 + Playwright Chromium, serves built `apps/web/dist` from Fastify on `PORT=4000`) and `railway.json` (healthcheck `/api/health`).
+
+## 2. Repository Map
+
+### Backend (`apps/api/src/`)
+- Entry & server: `app.ts` (`buildApp`), `server.ts`, `config/env.ts`, `types.ts`, `middleware/auth.middleware.ts`.
+- Routes (`routes/`):
+  - `health.routes.ts` — `GET /api/health`
+  - `auth.routes.ts` — `POST /api/auth/signup`, `/login`, `GET /api/auth/me`
+  - `profile.routes.ts` — `GET/PUT /api/profile`, `POST /api/profile/resume`, `/resume/analyze`, `GET /api/profile/resume/download`
+  - `platforms.routes.ts` — `GET /api/platforms`, `POST /api/platforms/:platform/{select,open-login,save-session,search-jobs}`
+  - `jobs.routes.ts` — `GET/POST /api/jobs`, `POST /api/jobs/import-csv`, `PATCH/DELETE /api/jobs/:id`
+  - `runner.routes.ts` — `GET /api/runner/{status,events}`, `POST /api/runner/{start,resume,skip,stop}`
+  - `agent.routes.ts` — `GET/PUT /api/agent/config`, `POST /api/agent/config/test`, `GET/POST /api/agent/training`, `DELETE /api/agent/training/:id`, `GET /api/agent/:platform/ws` (WebSocket), `POST/GET/PATCH/DELETE /api/agent/:platform/...`
+- Core services (`services/`):
+  - `data-store.service.ts`, `postgres-store.service.ts`, `data-store.helpers.ts`
+  - `platform-registry.ts` (14 platform definitions: `linkedin`, `workatastartup`, `instahyre`, `wellfound`, `cutshort`, `weekday`, `naukri`, `indeed`, `iimjobs`, `internshala`, `foundit`, `hirist`, `glassdoor`, `company_ats`)
+  - `browser-agent.service.ts` (large monolith — 6,400+ lines; edit surgically)
+  - `playwright-runner.service.ts`
+  - `agent-llm.service.ts` (providers: `builtin`, `claude`, `antigravity`, `cursor`, `openai`, `custom`)
+  - `som-dom-indexer.ts` (Set-of-Marks DOM indexer for Vision ReAct loop)
+  - `ats-playbooks.ts` (ATS playbooks + honeypot guards)
+  - `captcha-detector.ts`
+  - `resume-parser.service.ts`
+- Tests: `apps/api/src/__tests__/api.test.ts` (Node built-in test runner via `tsx --test`).
+
+### Frontend (`apps/web/src/`)
+- Routes (`App.tsx`):
+  - `/login` → `LoginPage`
+  - `/profile` → `ProfilePage`
+  - `/platforms` → `PlatformSelectPage`
+  - `/platform/:platform` → `PlatformAgentStudioPage` (`mode="studio"`)
+  - `/platform/:platform/queue` → `WorkspacePage` (`mode="queue"`)
+- Shared components (`components/`): `SplashScreen`, `BrandMark`, `AgentConfigModal`, `AgentTrainingModal`, `PlatformBadge`, `StepHeader`.
+- API client & types: `api/client.ts`, `types.ts`, `lib/motion-tokens.ts`.
+- Tests: `apps/web/src/__tests__/client.test.ts`, `apps/web/src/__tests__/smoke.test.ts`.
+
+## 3. Commands
+
+Run from repository root:
+
+```bash
+npm install
+npx playwright install chromium   # Required locally for Playwright features
+npm run dev                       # API (:4000) + Web (:5173)
+npm run typecheck                 # Type-checks @jobportal/api and @jobportal/web
+npm run build                     # Builds API dist + Web dist
+npm run test                      # Runs node:test suites via tsx in both workspaces
+```
+
+Single workspace commands: `npm --workspace=@jobportal/api run <script>` or `npm --workspace=@jobportal/web run <script>`.
+
+## 4. Storage Mode Resolution
+
+`DataStoreService.mode` in `apps/api/src/services/data-store.service.ts` resolves in this exact order:
+
+1. **`supabase`** — when both `SUPABASE_URL` and `SUPABASE_ANON_KEY` are set.
+2. **`postgres`** — when `DATABASE_URL` is set (or a `pgPool` is injected in tests).
+3. **`local`** — file-based fallback in `LOCAL_DATA_DIR` / `RAILWAY_VOLUME_MOUNT_PATH` / `apps/api/.local-data/`.
+
+When changing schema or persistence logic, keep parity across all three modes and update `supabase/migrations/` alongside `SCHEMA_STATEMENTS` in `postgres-store.service.ts`.
+
+## 5. Critical Invariants & Pitfalls
+
+- **Human-in-the-loop pauses:** Never bypass `waiting_captcha`, `waiting_login`, or `waiting_review` states, `captcha-detector.ts`, or honeypot guards (`isHoneypotControl` in `ats-playbooks.ts`).
+- **Secrets & BYOK API keys:** `env.LOCAL_AUTH_SECRET` signs local auth tokens **and** derives the AES-256-GCM key (`encryptSecret`/`decryptSecret` in `data-store.helpers.ts`) for users' stored LLM API keys. Never log API keys, auth tokens, cookies, or `storageState` payloads, and always set a strong `LOCAL_AUTH_SECRET` in deployed environments.
+- **No machine-local paths or secrets in Git:** Never commit `.env`, `.local-data/`, `*.tsbuildinfo`, `.agents/ecc-install-state.json`, or hardcoded paths like `D:\JobPortal`.
+- **Docker native deps:** `Dockerfile` removes `package-lock.json` before `npm install --include=dev` specifically so Linux optional native binaries (`esbuild`, `lightningcss`, Tailwind oxide, canvas) resolve inside Railway containers. Do not change that without testing a Linux Docker build.
+- **Headless Pop Out:** Linux containers without `DISPLAY`/`WAYLAND_DISPLAY` cannot open desktop browser windows; check `hasDesktopDisplay()` (`config/env.ts`) and keep `/api/health` `capabilities.externalPopout` accurate.
+- **Large files:** `browser-agent.service.ts`, `api.test.ts`, `PlatformAgentStudioPage.tsx`, `data-store.service.ts`, and `ProfilePage.tsx` are large. Read targeted line ranges and search callers before editing.
+- **Verification before finishing:** Run `npm run typecheck`, `npm run build`, and `npm run test` after code changes and report clearly if any check was skipped.
+
+## 6. `.agents/` Harness Layout
+
+This repo ships a trimmed **ECC (`ecc-universal`)** setup under `.agents/` (`rules/`, `skills/`, `agents/`, `workflows/`, `plugins/ecc/`).
+- Rules in `.agents/rules/` provide general TypeScript, React, testing, security, and web design standards.
+- Skills in `.agents/skills/*/SKILL.md` load on demand for multi-step workflows (`browser-qa`, `click-path-audit`, `e2e-testing`, `verification-loop`, `agent-security-hardening`, etc.).
+- Local MCP config (`.agents/mcp_config.json`) was intentionally removed because it had a hardcoded Windows path and required `ajv` (not installed in root `node_modules`). If you want `ecc-memory` locally, install `ajv` and configure a relative path in your local MCP config.
