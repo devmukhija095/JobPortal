@@ -18,6 +18,7 @@
     "@supabase/supabase-js": "^2.49.1",
     "dotenv": "^16.4.7",
     "fastify": "^5.2.1",
+    "imapflow": "^2.15.1",
     "mammoth": "^1.13.1",
     "nodemailer": "^11.1.0",
     "pdf-parse": "^2.4.5",

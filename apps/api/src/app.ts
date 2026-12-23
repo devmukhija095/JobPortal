@@ -19,6 +19,7 @@ import { AutomationSchedulerService } from './services/automation-scheduler.serv
 import { BrowserAgentService } from './services/browser-agent.service.js';
 import { DataStoreService } from './services/data-store.service.js';
 import type { MailTransportFactory } from './services/email-outreach.service.js';
+import type { ImapClientFactory } from './services/imap-sync.service.js';
 import type { PgPoolLike } from './services/postgres-store.service.js';
 import { PlaywrightRunnerService } from './services/playwright-runner.service.js';
 
@@ -54,6 +55,7 @@ export interface BuildAppOptions {
   pgPool?: PgPoolLike;
   webDistDir?: string;
   mailTransportFactory?: MailTransportFactory;
+  imapClientFactory?: ImapClientFactory;
   enableScheduler?: boolean;
 }
 
@@ -75,6 +77,7 @@ export async function buildApp(options: BuildAppOptions = {}): Promise<{
   const agent = new BrowserAgentService(store);
   const scheduler = new AutomationSchedulerService(store, agent, {
     mailTransportFactory: options.mailTransportFactory,
+    imapClientFactory: options.imapClientFactory,
   });
 
   await app.register(websocket);
@@ -108,6 +111,7 @@ export async function buildApp(options: BuildAppOptions = {}): Promise<{
   registerAgentRoutes(app, store, agent);
   registerOutreachRoutes(app, store, agent, {
     mailTransportFactory: options.mailTransportFactory,
+    imapClientFactory: options.imapClientFactory,
   });
   registerDashboardRoutes(app, store, scheduler);
 

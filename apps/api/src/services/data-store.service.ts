@@ -57,6 +57,7 @@ import {
   normalizeEmailSendMode,
   normalizePlatform,
   normalizePlatformsArray,
+  normalizeReplyStatus,
   normalizeStringArray,
   signAuthToken,
   toIsoString,
@@ -76,6 +77,12 @@ interface LocalUserRecord {
   createdAt: string;
 }
 
+interface LocalSchedulerLock {
+  lockKey: string;
+  ownerId: string;
+  expiresAt: string;
+}
+
 interface LocalDbSchema {
   users: LocalUserRecord[];
   profiles: CandidateProfile[];
@@ -89,6 +96,7 @@ interface LocalDbSchema {
   emailOutreachItems?: EmailOutreachItem[];
   phoneOutreachLeads?: PhoneOutreachLead[];
   automationRunReports?: AutomationRunReport[];
+  schedulerLocks?: LocalSchedulerLock[];
 }
 
 const EMPTY_DB: LocalDbSchema = {
@@ -104,6 +112,7 @@ const EMPTY_DB: LocalDbSchema = {
   emailOutreachItems: [],
   phoneOutreachLeads: [],
   automationRunReports: [],
+  schedulerLocks: [],
 };
 
 export class DataStoreService {
@@ -204,6 +213,7 @@ export class DataStoreService {
         emailOutreachItems: parsed.emailOutreachItems ?? [],
         phoneOutreachLeads: parsed.phoneOutreachLeads ?? [],
         automationRunReports: parsed.automationRunReports ?? [],
+        schedulerLocks: parsed.schedulerLocks ?? [],
       };
     } catch {
       return structuredClone(EMPTY_DB);
@@ -1520,6 +1530,14 @@ export class DataStoreService {
       lastApplyDate: entry.lastApplyDate ?? '',
       automationPhase: normalizeAutomationPhase(entry.automationPhase),
       automationStatusMessage: entry.automationStatusMessage ?? '',
+      digestEmailEnabled: Boolean(entry.digestEmailEnabled),
+      digestRecipientEmail: entry.digestRecipientEmail ?? '',
+      imapSyncEnabled: Boolean(entry.imapSyncEnabled),
+      imapHost: entry.imapHost ?? '',
+      imapPort: Math.max(1, Math.min(65535, entry.imapPort ?? 993)),
+      imapSecure: entry.imapSecure !== undefined ? Boolean(entry.imapSecure) : true,
+      lastImapSyncAt: entry.lastImapSyncAt ?? null,
+      minMatchScore: Math.max(0, Math.min(100, entry.minMatchScore ?? 0)),
       isConfigured: Boolean(entry.smtpHost && entry.smtpUser && plainPass && fromEmail),
       updatedAt: entry.updatedAt,
     };
@@ -1610,6 +1628,14 @@ export class DataStoreService {
       lastApplyDate?: string;
       automationPhase?: AutomationPhase;
       automationStatusMessage?: string;
+      digestEmailEnabled?: boolean;
+      digestRecipientEmail?: string;
+      imapSyncEnabled?: boolean;
+      imapHost?: string;
+      imapPort?: number;
+      imapSecure?: boolean;
+      lastImapSyncAt?: string | null;
+      minMatchScore?: number;
     },
     fallbackEmail = '',
   ): Promise<EmailOutreachSettingsView> {
@@ -1740,6 +1766,40 @@ export class DataStoreService {
           input.automationStatusMessage !== undefined
             ? input.automationStatusMessage
             : String(existing?.automation_status_message ?? ''),
+        digest_email_enabled:
+          input.digestEmailEnabled !== undefined
+            ? input.digestEmailEnabled
+            : Boolean(existing?.digest_email_enabled),
+        digest_recipient_email:
+          input.digestRecipientEmail !== undefined
+            ? input.digestRecipientEmail.trim()
+            : String(existing?.digest_recipient_email ?? ''),
+        imap_sync_enabled:
+          input.imapSyncEnabled !== undefined
+            ? input.imapSyncEnabled
+            : Boolean(existing?.imap_sync_enabled),
+        imap_host:
+          input.imapHost !== undefined
+            ? input.imapHost.trim()
+            : String(existing?.imap_host ?? ''),
+        imap_port: Math.max(
+          1,
+          Math.min(65535, input.imapPort ?? (Number(existing?.imap_port ?? 993) || 993)),
+        ),
+        imap_secure:
+          input.imapSecure !== undefined
+            ? input.imapSecure
+            : existing
+              ? Boolean(existing.imap_secure)
+              : true,
+        last_imap_sync_at:
+          input.lastImapSyncAt !== undefined
+            ? input.lastImapSyncAt
+            : existing?.last_imap_sync_at ?? null,
+        min_match_score: Math.max(
+          0,
+          Math.min(100, input.minMatchScore ?? (Number(existing?.min_match_score ?? 0) || 0)),
+        ),
         updated_at: now,
       };
       const { error } = await sb.from('email_outreach_settings').upsert(payload);
@@ -1786,6 +1846,14 @@ export class DataStoreService {
           lastApplyDate: input.lastApplyDate ?? '',
           automationPhase: normalizeAutomationPhase(input.automationPhase),
           automationStatusMessage: input.automationStatusMessage ?? '',
+          digestEmailEnabled: input.digestEmailEnabled ?? false,
+          digestRecipientEmail: input.digestRecipientEmail?.trim() ?? '',
+          imapSyncEnabled: input.imapSyncEnabled ?? false,
+          imapHost: input.imapHost?.trim() ?? '',
+          imapPort: Math.max(1, Math.min(65535, input.imapPort ?? 993)),
+          imapSecure: input.imapSecure ?? true,
+          lastImapSyncAt: input.lastImapSyncAt ?? null,
+          minMatchScore: Math.max(0, Math.min(100, input.minMatchScore ?? 0)),
           updatedAt: now,
         };
         list.push(entry);
@@ -1842,6 +1910,30 @@ export class DataStoreService {
         }
         if (input.automationStatusMessage !== undefined) {
           entry.automationStatusMessage = input.automationStatusMessage;
+        }
+        if (input.digestEmailEnabled !== undefined) {
+          entry.digestEmailEnabled = input.digestEmailEnabled;
+        }
+        if (input.digestRecipientEmail !== undefined) {
+          entry.digestRecipientEmail = input.digestRecipientEmail.trim();
+        }
+        if (input.imapSyncEnabled !== undefined) {
+          entry.imapSyncEnabled = input.imapSyncEnabled;
+        }
+        if (input.imapHost !== undefined) {
+          entry.imapHost = input.imapHost.trim();
+        }
+        if (input.imapPort !== undefined) {
+          entry.imapPort = Math.max(1, Math.min(65535, input.imapPort));
+        }
+        if (input.imapSecure !== undefined) {
+          entry.imapSecure = input.imapSecure;
+        }
+        if (input.lastImapSyncAt !== undefined) {
+          entry.lastImapSyncAt = input.lastImapSyncAt;
+        }
+        if (input.minMatchScore !== undefined) {
+          entry.minMatchScore = Math.max(0, Math.min(100, input.minMatchScore));
         }
         entry.updatedAt = now;
       }
@@ -1911,6 +2003,8 @@ export class DataStoreService {
       body: string;
       status?: EmailOutreachStatus;
       usedLlm: boolean;
+      matchScore?: number;
+      matchReasons?: string[];
     }>,
   ): Promise<{ added: EmailOutreachItem[]; skippedDuplicates: string[] }> {
     if (this.mode === 'postgres') {
@@ -1961,6 +2055,12 @@ export class DataStoreService {
             used_llm: item.usedLlm,
             attached_resume_name: '',
             error_message: '',
+            message_id: '',
+            reply_status: 'none',
+            reply_snippet: '',
+            replied_at: null,
+            match_score: Math.max(0, Math.min(100, Math.round(item.matchScore ?? 0))),
+            match_reasons: normalizeStringArray(item.matchReasons),
             sent_at: null,
             created_at: now,
             updated_at: now,
@@ -2013,6 +2113,12 @@ export class DataStoreService {
           usedLlm: item.usedLlm,
           attachedResumeName: '',
           errorMessage: '',
+          messageId: '',
+          replyStatus: 'none',
+          replySnippet: '',
+          repliedAt: null,
+          matchScore: Math.max(0, Math.min(100, Math.round(item.matchScore ?? 0))),
+          matchReasons: normalizeStringArray(item.matchReasons),
           sentAt: null,
           createdAt: now,
           updatedAt: now,
@@ -2042,6 +2148,12 @@ export class DataStoreService {
         | 'usedLlm'
         | 'attachedResumeName'
         | 'errorMessage'
+        | 'messageId'
+        | 'replyStatus'
+        | 'replySnippet'
+        | 'repliedAt'
+        | 'matchScore'
+        | 'matchReasons'
         | 'sentAt'
       >
     >,
@@ -2067,6 +2179,16 @@ export class DataStoreService {
         updates.attached_resume_name = patch.attachedResumeName;
       }
       if (patch.errorMessage !== undefined) updates.error_message = patch.errorMessage;
+      if (patch.messageId !== undefined) updates.message_id = patch.messageId;
+      if (patch.replyStatus !== undefined) updates.reply_status = normalizeReplyStatus(patch.replyStatus);
+      if (patch.replySnippet !== undefined) updates.reply_snippet = patch.replySnippet;
+      if (patch.repliedAt !== undefined) updates.replied_at = patch.repliedAt;
+      if (patch.matchScore !== undefined) {
+        updates.match_score = Math.max(0, Math.min(100, Math.round(patch.matchScore)));
+      }
+      if (patch.matchReasons !== undefined) {
+        updates.match_reasons = normalizeStringArray(patch.matchReasons);
+      }
       if (patch.sentAt !== undefined) updates.sent_at = patch.sentAt;
       const { data } = await sb
         .from('email_outreach_items')
@@ -2094,6 +2216,16 @@ export class DataStoreService {
         item.attachedResumeName = patch.attachedResumeName;
       }
       if (patch.errorMessage !== undefined) item.errorMessage = patch.errorMessage;
+      if (patch.messageId !== undefined) item.messageId = patch.messageId;
+      if (patch.replyStatus !== undefined) item.replyStatus = normalizeReplyStatus(patch.replyStatus);
+      if (patch.replySnippet !== undefined) item.replySnippet = patch.replySnippet;
+      if (patch.repliedAt !== undefined) item.repliedAt = patch.repliedAt;
+      if (patch.matchScore !== undefined) {
+        item.matchScore = Math.max(0, Math.min(100, Math.round(patch.matchScore)));
+      }
+      if (patch.matchReasons !== undefined) {
+        item.matchReasons = normalizeStringArray(patch.matchReasons);
+      }
       if (patch.sentAt !== undefined) item.sentAt = patch.sentAt;
       item.updatedAt = now;
       return item;
@@ -2508,5 +2640,76 @@ export class DataStoreService {
         email: userMap.get(s.userId) ?? s.fromEmail ?? s.smtpUser ?? '',
       }))
       .filter((u) => Boolean(u.id));
+  }
+
+  // ---- Distributed Scheduler Lease Locks ----
+
+  async acquireSchedulerLease(
+    lockKey: string,
+    ownerId: string,
+    ttlSeconds = 900,
+  ): Promise<boolean> {
+    if (this.mode === 'postgres') {
+      return this.postgres!.acquireSchedulerLease(lockKey, ownerId, ttlSeconds);
+    }
+    const nowMs = Date.now();
+    const expiresAt = new Date(nowMs + Math.max(30, ttlSeconds) * 1000).toISOString();
+
+    if (this.mode === 'supabase') {
+      const sb = this.createServiceSupabase();
+      const { data: existing } = await sb
+        .from('automation_scheduler_locks')
+        .select('owner_id, expires_at')
+        .eq('lock_key', lockKey)
+        .maybeSingle();
+      const existingExp = existing?.expires_at ? new Date(String(existing.expires_at)).getTime() : 0;
+      if (existing && existing.owner_id !== ownerId && existingExp > nowMs) {
+        return false;
+      }
+      const { error } = await sb.from('automation_scheduler_locks').upsert({
+        lock_key: lockKey,
+        owner_id: ownerId,
+        expires_at: expiresAt,
+        updated_at: new Date(nowMs).toISOString(),
+      });
+      return !error;
+    }
+
+    return this.mutateLocalDb((db) => {
+      const locks = db.schedulerLocks ?? (db.schedulerLocks = []);
+      const idx = locks.findIndex((l) => l.lockKey === lockKey);
+      if (idx >= 0) {
+        const existing = locks[idx]!;
+        const existingExp = new Date(existing.expiresAt).getTime();
+        if (existing.ownerId !== ownerId && existingExp > nowMs) {
+          return false;
+        }
+        existing.ownerId = ownerId;
+        existing.expiresAt = expiresAt;
+        return true;
+      }
+      locks.push({ lockKey, ownerId, expiresAt });
+      return true;
+    });
+  }
+
+  async releaseSchedulerLease(lockKey: string, ownerId: string): Promise<void> {
+    if (this.mode === 'postgres') {
+      await this.postgres!.releaseSchedulerLease(lockKey, ownerId);
+      return;
+    }
+    if (this.mode === 'supabase') {
+      const sb = this.createServiceSupabase();
+      await sb
+        .from('automation_scheduler_locks')
+        .delete()
+        .eq('lock_key', lockKey)
+        .eq('owner_id', ownerId);
+      return;
+    }
+    await this.mutateLocalDb((db) => {
+      const locks = db.schedulerLocks ?? [];
+      db.schedulerLocks = locks.filter((l) => !(l.lockKey === lockKey && l.ownerId === ownerId));
+    });
   }
 }

@@ -7,6 +7,8 @@ import {
 } from '../services/automation-scheduler.service.js';
 import type { DataStoreService } from '../services/data-store.service.js';
 import { getStartOfUtcDayIso } from '../services/email-outreach.service.js';
+import { inferImapFromSmtpHost } from '../services/imap-sync.service.js';
+import { computeJobMatchScore } from '../services/match-score.service.js';
 import {
   RunAutomationSchema,
   UpdateAutomationConfigSchema,
@@ -30,6 +32,11 @@ export interface DashboardApplicationEntry {
   body: string;
   attachedResumeName: string;
   errorMessage: string;
+  matchScore: number;
+  matchReasons: string[];
+  replyStatus: 'none' | 'replied' | 'bounced';
+  replySnippet: string;
+  repliedAt: string | null;
   timestamp: string;
 }
 
@@ -104,6 +111,10 @@ async function buildDashboardSummary(
   let emailQueuedTotal = 0;
   let emailFailedTotal = 0;
   let emailSkippedTotal = 0;
+  let repliedTotal = 0;
+  let bouncedTotal = 0;
+  let matchScoreSum = 0;
+  let matchScoreCount = 0;
 
   for (const item of outreachItems) {
     const ts = item.status === 'sent' && item.sentAt ? item.sentAt : item.createdAt;
@@ -126,6 +137,13 @@ async function buildDashboardSummary(
       bucket.emailQueued++;
     }
 
+    if (item.replyStatus === 'replied') repliedTotal++;
+    if (item.replyStatus === 'bounced') bouncedTotal++;
+    if ((item.matchScore ?? 0) > 0) {
+      matchScoreSum += item.matchScore;
+      matchScoreCount++;
+    }
+
     bucket.applications.push({
       id: item.id,
       channel: 'email',
@@ -143,6 +161,11 @@ async function buildDashboardSummary(
       body: item.body,
       attachedResumeName: item.attachedResumeName,
       errorMessage: item.errorMessage,
+      matchScore: item.matchScore ?? 0,
+      matchReasons: item.matchReasons ?? [],
+      replyStatus: item.replyStatus ?? 'none',
+      replySnippet: item.replySnippet ?? '',
+      repliedAt: item.repliedAt ?? null,
       timestamp: ts,
     });
   }
@@ -160,6 +183,15 @@ async function buildDashboardSummary(
 
     const contact = (job.recruiterContact ?? '').trim();
     const isEmail = contact.includes('@');
+    const portalMatch = computeJobMatchScore({
+      profile,
+      role: job.title,
+      company: job.company,
+      location: job.location,
+      snippet: job.description || job.notes,
+    });
+    matchScoreSum += portalMatch.score;
+    matchScoreCount++;
     bucket.applications.push({
       id: job.id,
       channel: 'portal',
@@ -177,6 +209,11 @@ async function buildDashboardSummary(
       body: job.description || job.notes,
       attachedResumeName: profile.resumeFilename,
       errorMessage: '',
+      matchScore: portalMatch.score,
+      matchReasons: portalMatch.reasons,
+      replyStatus: 'none',
+      replySnippet: '',
+      repliedAt: null,
       timestamp: ts,
     });
   }
@@ -215,6 +252,9 @@ async function buildDashboardSummary(
       emailQueued: emailQueuedTotal,
       emailFailed: emailFailedTotal,
       emailSkipped: emailSkippedTotal,
+      repliedCount: repliedTotal,
+      bouncedCount: bouncedTotal,
+      avgMatchScore: matchScoreCount > 0 ? Math.round(matchScoreSum / matchScoreCount) : 0,
       phoneLeadsCount: phoneLeads.length,
       phoneLeadsNew: phoneLeads.filter((l) => l.status === 'new').length,
       sentToday,
@@ -235,6 +275,14 @@ async function buildDashboardSummary(
       lastApplyDate: settings.lastApplyDate,
       automationPhase: settings.automationPhase,
       automationStatusMessage: settings.automationStatusMessage,
+      digestEmailEnabled: settings.digestEmailEnabled,
+      digestRecipientEmail: settings.digestRecipientEmail,
+      imapSyncEnabled: settings.imapSyncEnabled,
+      imapHost: settings.imapHost || inferImapFromSmtpHost(settings.smtpHost).host,
+      imapPort: settings.imapPort,
+      imapSecure: settings.imapSecure,
+      lastImapSyncAt: settings.lastImapSyncAt,
+      minMatchScore: settings.minMatchScore,
       isRunningNow: scheduler.isUserRunning(user.id),
       smtpConfigured: settings.isConfigured,
       hasResume: Boolean(profile.resumeFilename),

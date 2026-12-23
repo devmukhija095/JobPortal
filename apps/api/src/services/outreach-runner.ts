@@ -46,6 +46,7 @@ export async function draftAndStoreLeads(params: {
       profile,
       role: lead.role,
       company: lead.company,
+      location: lead.location,
       recipientName: lead.recipientName,
       sourceSnippet: lead.sourceSnippet,
       forceLlm: params.useLlm,
@@ -57,6 +58,8 @@ export async function draftAndStoreLeads(params: {
       subject: result.subject,
       body: result.body,
       usedLlm: result.usedLlm,
+      matchScore: result.matchScore,
+      matchReasons: result.matchReasons,
       status: params.approveNow ? ('approved' as const) : ('draft' as const),
     });
   }
@@ -84,6 +87,7 @@ export async function sendOutreachBatch(params: {
   itemIds?: string[];
   allowAutoDrafts?: boolean;
   forceIncludeDrafts?: boolean;
+  minMatchScore?: number;
   skipDelay?: boolean;
 }): Promise<SendOutreachBatchResult> {
   const settings = await params.store.getDecryptedEmailOutreachSettings(
@@ -163,6 +167,11 @@ export async function sendOutreachBatch(params: {
   const appliedCompanies: ReportAppliedCompany[] = [];
   const notAppliedItems: ReportNotAppliedItem[] = [];
 
+  const minScore =
+    typeof params.minMatchScore === 'number' && params.minMatchScore > 0
+      ? params.minMatchScore
+      : 0;
+
   try {
     for (let i = 0; i < candidates.length; i++) {
       const item = candidates[i]!;
@@ -181,6 +190,25 @@ export async function sendOutreachBatch(params: {
           email: item.recipientEmail,
           phone: item.contactPhone ?? '',
           status: 'skipped',
+          reason,
+        });
+        continue;
+      }
+
+      if (minScore > 0 && (item.matchScore ?? 0) > 0 && (item.matchScore ?? 0) < minScore) {
+        const reason = `Skipped by min match filter (${item.matchScore}% < ${minScore}%).`;
+        await params.store.updateEmailOutreachItem(params.user.id, item.id, {
+          status: 'skipped',
+          errorMessage: reason,
+        });
+        skipped++;
+        notAppliedItems.push({
+          company: item.company || 'Unknown',
+          role: item.role,
+          location: item.location ?? '',
+          email: item.recipientEmail,
+          phone: item.contactPhone ?? '',
+          status: 'low_match',
           reason,
         });
         continue;
@@ -209,7 +237,7 @@ export async function sendOutreachBatch(params: {
       });
 
       try {
-        await sendSingleOutreachEmail({
+        const sendInfo = await sendSingleOutreachEmail({
           settings,
           to: item.recipientEmail,
           subject: item.subject,
@@ -231,6 +259,7 @@ export async function sendOutreachBatch(params: {
         await params.store.updateEmailOutreachItem(params.user.id, item.id, {
           status: 'sent',
           sentAt,
+          messageId: String(sendInfo?.messageId ?? ''),
           attachedResumeName: resume?.filename ?? '',
           errorMessage: '',
         });

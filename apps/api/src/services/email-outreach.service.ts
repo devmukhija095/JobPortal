@@ -9,6 +9,7 @@ import type {
 } from '../types.js';
 import { personalizeOutreachEmailWithExternalAgent } from './agent-llm.service.js';
 import { DEFAULT_OUTREACH_BODY, DEFAULT_OUTREACH_SUBJECT } from './data-store.helpers.js';
+import { computeJobMatchScore, orderTailoredSkills } from './match-score.service.js';
 
 export const SMTP_PRESETS: SmtpPreset[] = [
   {
@@ -692,9 +693,10 @@ export function renderOutreachTemplate(params: {
   profile: CandidateProfile;
   role: string;
   company: string;
+  location?: string;
   recipientName: string;
   sourceSnippet?: string;
-}): { subject: string; body: string } {
+}): { subject: string; body: string; matchScore: number; matchReasons: string[] } {
   const role = params.role.trim() || 'this opportunity';
   const company = params.company.trim();
   const atCompany = company ? ` at ${company}` : '';
@@ -703,8 +705,17 @@ export function renderOutreachTemplate(params: {
   const candidateName = params.profile.fullName.trim() || 'Candidate';
   const experience =
     params.profile.yearsExperience > 0 ? `${params.profile.yearsExperience}+ years` : 'hands-on';
+  const match = computeJobMatchScore({
+    profile: params.profile,
+    role: params.role,
+    company: params.company,
+    location: params.location,
+    snippet: params.sourceSnippet,
+  });
+  const orderedSkills = orderTailoredSkills(params.profile.skills, match.matchedSkills, 6);
   const skills =
-    params.profile.skills.slice(0, 6).join(', ') || 'relevant software engineering technologies';
+    orderedSkills.join(', ') || 'relevant software engineering technologies';
+  const matchedSkills = match.matchedSkills.slice(0, 6).join(', ');
 
   const links: string[] = [];
   if (params.profile.linkedinUrl.trim()) links.push(`LinkedIn: ${params.profile.linkedinUrl.trim()}`);
@@ -728,6 +739,8 @@ export function renderOutreachTemplate(params: {
     candidateName,
     experience,
     skills,
+    matchedSkills: matchedSkills || skills,
+    matchScore: `${match.score}%`,
     location: params.profile.location.trim(),
     noticePeriod: params.profile.noticePeriod.trim(),
     phone: params.profile.phone.trim(),
@@ -752,7 +765,7 @@ export function renderOutreachTemplate(params: {
     .trim()
     .slice(0, 6000);
 
-  return { subject, body };
+  return { subject, body, matchScore: match.score, matchReasons: match.reasons };
 }
 
 export async function draftOutreachEmail(params: {
@@ -770,16 +783,18 @@ export async function draftOutreachEmail(params: {
   profile: CandidateProfile;
   role: string;
   company: string;
+  location?: string;
   recipientName: string;
   sourceSnippet: string;
   forceLlm?: boolean;
-}): Promise<{ subject: string; body: string; usedLlm: boolean }> {
+}): Promise<{ subject: string; body: string; usedLlm: boolean; matchScore: number; matchReasons: string[] }> {
   const base = renderOutreachTemplate({
     templateSubject: params.settings.templateSubject,
     templateBody: params.settings.templateBody,
     profile: params.profile,
     role: params.role,
     company: params.company,
+    location: params.location,
     recipientName: params.recipientName,
     sourceSnippet: params.sourceSnippet,
   });
@@ -810,7 +825,7 @@ export async function draftOutreachEmail(params: {
   if (!tailored) {
     return { ...base, usedLlm: false };
   }
-  return { ...tailored, usedLlm: true };
+  return { ...tailored, usedLlm: true, matchScore: base.matchScore, matchReasons: base.matchReasons };
 }
 
 export async function verifySmtpSettings(

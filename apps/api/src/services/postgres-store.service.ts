@@ -51,6 +51,7 @@ import {
   normalizeEmailSendMode,
   normalizePlatform,
   normalizePlatformsArray,
+  normalizeReplyStatus,
   normalizeStringArray,
   signAuthToken,
   toIsoString,
@@ -309,6 +310,30 @@ const SCHEMA_STATEMENTS = [
     not_applied_items jsonb NOT NULL DEFAULT '[]'::jsonb,
     gate_notes jsonb NOT NULL DEFAULT '[]'::jsonb,
     summary text NOT NULL DEFAULT ''
+  )`,
+  `ALTER TABLE public.email_outreach_settings
+     ADD COLUMN IF NOT EXISTS digest_email_enabled boolean NOT NULL DEFAULT false,
+     ADD COLUMN IF NOT EXISTS digest_recipient_email text NOT NULL DEFAULT '',
+     ADD COLUMN IF NOT EXISTS imap_sync_enabled boolean NOT NULL DEFAULT false,
+     ADD COLUMN IF NOT EXISTS imap_host text NOT NULL DEFAULT '',
+     ADD COLUMN IF NOT EXISTS imap_port integer NOT NULL DEFAULT 993,
+     ADD COLUMN IF NOT EXISTS imap_secure boolean NOT NULL DEFAULT true,
+     ADD COLUMN IF NOT EXISTS last_imap_sync_at timestamptz,
+     ADD COLUMN IF NOT EXISTS min_match_score integer NOT NULL DEFAULT 0`,
+  `ALTER TABLE public.email_outreach_items
+     ADD COLUMN IF NOT EXISTS message_id text NOT NULL DEFAULT '',
+     ADD COLUMN IF NOT EXISTS reply_status text NOT NULL DEFAULT 'none',
+     ADD COLUMN IF NOT EXISTS reply_snippet text NOT NULL DEFAULT '',
+     ADD COLUMN IF NOT EXISTS replied_at timestamptz,
+     ADD COLUMN IF NOT EXISTS match_score integer NOT NULL DEFAULT 0,
+     ADD COLUMN IF NOT EXISTS match_reasons text[] NOT NULL DEFAULT '{}'`,
+  `CREATE INDEX IF NOT EXISTS email_outreach_items_user_reply_idx
+   ON public.email_outreach_items (user_id, reply_status)`,
+  `CREATE TABLE IF NOT EXISTS public.automation_scheduler_locks (
+    lock_key text PRIMARY KEY,
+    owner_id text NOT NULL,
+    expires_at timestamptz NOT NULL,
+    updated_at timestamptz NOT NULL DEFAULT now()
   )`,
 ];
 
@@ -1209,6 +1234,14 @@ export class PostgresStoreService {
       lastApplyDate?: string;
       automationPhase?: AutomationPhase;
       automationStatusMessage?: string;
+      digestEmailEnabled?: boolean;
+      digestRecipientEmail?: string;
+      imapSyncEnabled?: boolean;
+      imapHost?: string;
+      imapPort?: number;
+      imapSecure?: boolean;
+      lastImapSyncAt?: string | null;
+      minMatchScore?: number;
     },
     fallbackEmail = '',
   ): Promise<EmailOutreachSettingsView> {
@@ -1320,6 +1353,40 @@ export class PostgresStoreService {
       input.automationStatusMessage !== undefined
         ? input.automationStatusMessage
         : String(existing?.automation_status_message ?? '');
+    const digestEmailEnabled =
+      input.digestEmailEnabled !== undefined
+        ? input.digestEmailEnabled
+        : Boolean(existing?.digest_email_enabled);
+    const digestRecipientEmail =
+      input.digestRecipientEmail !== undefined
+        ? input.digestRecipientEmail.trim()
+        : String(existing?.digest_recipient_email ?? '');
+    const imapSyncEnabled =
+      input.imapSyncEnabled !== undefined
+        ? input.imapSyncEnabled
+        : Boolean(existing?.imap_sync_enabled);
+    const imapHost =
+      input.imapHost !== undefined
+        ? input.imapHost.trim()
+        : String(existing?.imap_host ?? '');
+    const imapPort = Math.max(
+      1,
+      Math.min(65535, input.imapPort ?? (Number(existing?.imap_port ?? 993) || 993)),
+    );
+    const imapSecure =
+      input.imapSecure !== undefined
+        ? input.imapSecure
+        : existing
+          ? Boolean(existing.imap_secure)
+          : true;
+    const lastImapSyncAt =
+      input.lastImapSyncAt !== undefined
+        ? input.lastImapSyncAt
+        : (existing?.last_imap_sync_at ? toIsoString(existing.last_imap_sync_at) : null);
+    const minMatchScore = Math.max(
+      0,
+      Math.min(100, input.minMatchScore ?? (Number(existing?.min_match_score ?? 0) || 0)),
+    );
     const now = new Date().toISOString();
 
     const saved = await this.pool.query(
@@ -1329,8 +1396,10 @@ export class PostgresStoreService {
         daily_limit, min_delay_seconds, use_llm_personalize, attach_resume,
         automation_enabled, automation_timezone, scan_start_hour, scan_end_hour,
         automation_platforms, automation_keywords, automation_max_scrolls,
-        last_scan_date, last_apply_date, automation_phase, automation_status_message, updated_at
-      ) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20,$21,$22,$23,$24,$25,$26,$27)
+        last_scan_date, last_apply_date, automation_phase, automation_status_message,
+        digest_email_enabled, digest_recipient_email, imap_sync_enabled, imap_host,
+        imap_port, imap_secure, last_imap_sync_at, min_match_score, updated_at
+      ) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20,$21,$22,$23,$24,$25,$26,$27,$28,$29,$30,$31,$32,$33,$34,$35)
       ON CONFLICT (user_id) DO UPDATE SET
         smtp_host = EXCLUDED.smtp_host,
         smtp_port = EXCLUDED.smtp_port,
@@ -1357,6 +1426,14 @@ export class PostgresStoreService {
         last_apply_date = EXCLUDED.last_apply_date,
         automation_phase = EXCLUDED.automation_phase,
         automation_status_message = EXCLUDED.automation_status_message,
+        digest_email_enabled = EXCLUDED.digest_email_enabled,
+        digest_recipient_email = EXCLUDED.digest_recipient_email,
+        imap_sync_enabled = EXCLUDED.imap_sync_enabled,
+        imap_host = EXCLUDED.imap_host,
+        imap_port = EXCLUDED.imap_port,
+        imap_secure = EXCLUDED.imap_secure,
+        last_imap_sync_at = EXCLUDED.last_imap_sync_at,
+        min_match_score = EXCLUDED.min_match_score,
         updated_at = EXCLUDED.updated_at
       RETURNING *`,
       [
@@ -1386,6 +1463,14 @@ export class PostgresStoreService {
         lastApplyDate,
         automationPhase,
         automationStatusMessage,
+        digestEmailEnabled,
+        digestRecipientEmail,
+        imapSyncEnabled,
+        imapHost,
+        imapPort,
+        imapSecure,
+        lastImapSyncAt,
+        minMatchScore,
         now,
       ],
     );
@@ -1435,6 +1520,8 @@ export class PostgresStoreService {
       body: string;
       status?: EmailOutreachStatus;
       usedLlm: boolean;
+      matchScore?: number;
+      matchReasons?: string[];
     }>,
   ): Promise<{ added: EmailOutreachItem[]; skippedDuplicates: string[] }> {
     await this.ensureReady();
@@ -1461,8 +1548,10 @@ export class PostgresStoreService {
         `INSERT INTO public.email_outreach_items (
           id, user_id, platform, source_type, source_url, source_snippet,
           recipient_email, recipient_name, company, role, location, contact_phone,
-          subject, body, status, used_llm, attached_resume_name, error_message, sent_at, created_at, updated_at
-        ) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,'','',NULL,$17,$17)
+          subject, body, status, used_llm, attached_resume_name, error_message,
+          message_id, reply_status, reply_snippet, replied_at, match_score, match_reasons,
+          sent_at, created_at, updated_at
+        ) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,'','','','none','',NULL,$17,$18,NULL,$19,$19)
         ON CONFLICT (user_id, lower(recipient_email)) DO NOTHING
         RETURNING *`,
         [
@@ -1482,6 +1571,8 @@ export class PostgresStoreService {
           item.body,
           item.status ?? 'draft',
           item.usedLlm,
+          Math.max(0, Math.min(100, Math.round(item.matchScore ?? 0))),
+          normalizeStringArray(item.matchReasons),
           now,
         ],
       );
@@ -1512,6 +1603,12 @@ export class PostgresStoreService {
         | 'usedLlm'
         | 'attachedResumeName'
         | 'errorMessage'
+        | 'messageId'
+        | 'replyStatus'
+        | 'replySnippet'
+        | 'repliedAt'
+        | 'matchScore'
+        | 'matchReasons'
         | 'sentAt'
       >
     >,
@@ -1536,6 +1633,18 @@ export class PostgresStoreService {
     add('used_llm', patch.usedLlm);
     add('attached_resume_name', patch.attachedResumeName);
     add('error_message', patch.errorMessage);
+    add('message_id', patch.messageId);
+    add('reply_status', patch.replyStatus !== undefined ? normalizeReplyStatus(patch.replyStatus) : undefined);
+    add('reply_snippet', patch.replySnippet);
+    add('replied_at', patch.repliedAt);
+    add(
+      'match_score',
+      patch.matchScore !== undefined ? Math.max(0, Math.min(100, Math.round(patch.matchScore))) : undefined,
+    );
+    add(
+      'match_reasons',
+      patch.matchReasons !== undefined ? normalizeStringArray(patch.matchReasons) : undefined,
+    );
     add('sent_at', patch.sentAt);
     values.push(new Date().toISOString());
     sets.push(`updated_at = $${values.length}`);
@@ -1774,5 +1883,38 @@ export class PostgresStoreService {
        WHERE s.automation_enabled = true`,
     );
     return res.rows.map((r) => ({ id: String(r.user_id), email: String(r.email ?? '') }));
+  }
+
+  // ---- Distributed Scheduler Lease Locks ----
+
+  async acquireSchedulerLease(
+    lockKey: string,
+    ownerId: string,
+    ttlSeconds = 900,
+  ): Promise<boolean> {
+    await this.ensureReady();
+    const now = new Date();
+    const expiresAt = new Date(now.getTime() + Math.max(30, ttlSeconds) * 1000).toISOString();
+    const res = await this.pool.query<{ lock_key: string }>(
+      `INSERT INTO public.automation_scheduler_locks (lock_key, owner_id, expires_at, updated_at)
+       VALUES ($1, $2, $3, $4)
+       ON CONFLICT (lock_key) DO UPDATE SET
+         owner_id = EXCLUDED.owner_id,
+         expires_at = EXCLUDED.expires_at,
+         updated_at = EXCLUDED.updated_at
+       WHERE public.automation_scheduler_locks.expires_at < $4
+          OR public.automation_scheduler_locks.owner_id = $2
+       RETURNING lock_key`,
+      [lockKey, ownerId, expiresAt, now.toISOString()],
+    );
+    return Boolean(res.rows[0]);
+  }
+
+  async releaseSchedulerLease(lockKey: string, ownerId: string): Promise<void> {
+    await this.ensureReady();
+    await this.pool.query(
+      'DELETE FROM public.automation_scheduler_locks WHERE lock_key = $1 AND owner_id = $2',
+      [lockKey, ownerId],
+    );
   }
 }

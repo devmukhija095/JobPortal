@@ -343,6 +343,7 @@ export type EmailOutreachSourceType = 'linkedin_post' | 'page_scan' | 'paste' | 
 export type AutomationPhase = 'idle' | 'scanning' | 'applying' | 'completed' | 'paused';
 export type PhoneLeadStatus = 'new' | 'contacted' | 'skipped';
 export type AutomationTriggerType = 'scheduled' | 'manual_scan' | 'manual_apply' | 'manual_full';
+export type EmailReplyStatus = 'none' | 'replied' | 'bounced';
 
 export interface SmtpPreset {
   id: 'gmail' | 'outlook' | 'zoho' | 'yahoo' | 'custom';
@@ -380,6 +381,14 @@ export interface EmailOutreachSettingsView {
   lastApplyDate: string;
   automationPhase: AutomationPhase;
   automationStatusMessage: string;
+  digestEmailEnabled: boolean;
+  digestRecipientEmail: string;
+  imapSyncEnabled: boolean;
+  imapHost: string;
+  imapPort: number;
+  imapSecure: boolean;
+  lastImapSyncAt: string | null;
+  minMatchScore: number;
   isConfigured: boolean;
   updatedAt: string;
 }
@@ -403,6 +412,12 @@ export interface EmailOutreachItem {
   usedLlm: boolean;
   attachedResumeName: string;
   errorMessage: string;
+  messageId: string;
+  replyStatus: EmailReplyStatus;
+  replySnippet: string;
+  repliedAt: string | null;
+  matchScore: number;
+  matchReasons: string[];
   sentAt: string | null;
   createdAt: string;
   updatedAt: string;
@@ -489,6 +504,11 @@ export interface DashboardApplicationEntry {
   body: string;
   attachedResumeName: string;
   errorMessage: string;
+  matchScore: number;
+  matchReasons: string[];
+  replyStatus: EmailReplyStatus;
+  replySnippet: string;
+  repliedAt: string | null;
   timestamp: string;
 }
 
@@ -516,6 +536,14 @@ export interface DashboardAutomationState {
   lastApplyDate: string;
   automationPhase: AutomationPhase;
   automationStatusMessage: string;
+  digestEmailEnabled: boolean;
+  digestRecipientEmail: string;
+  imapSyncEnabled: boolean;
+  imapHost: string;
+  imapPort: number;
+  imapSecure: boolean;
+  lastImapSyncAt: string | null;
+  minMatchScore: number;
   isRunningNow: boolean;
   smtpConfigured: boolean;
   hasResume: boolean;
@@ -539,6 +567,9 @@ export interface DashboardSummaryResponse {
     emailQueued: number;
     emailFailed: number;
     emailSkipped: number;
+    repliedCount: number;
+    bouncedCount: number;
+    avgMatchScore: number;
     phoneLeadsCount: number;
     phoneLeadsNew: number;
     sentToday: number;

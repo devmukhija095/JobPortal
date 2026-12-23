@@ -14,6 +14,7 @@ import {
   type EmailOutreachSettingsView,
   type EmailOutreachSourceType,
   type EmailOutreachStatus,
+  type EmailReplyStatus,
   type EmailSendMode,
   type JobOpening,
   type JobStatus,
@@ -336,6 +337,10 @@ export const DEFAULT_OUTREACH_BODY = [
   '{{contactLine}}',
 ].join('\n');
 
+export function normalizeReplyStatus(value: unknown): EmailReplyStatus {
+  return value === 'replied' || value === 'bounced' ? value : 'none';
+}
+
 export function normalizeEmailSendMode(value: unknown): EmailSendMode {
   return value === 'auto' ? 'auto' : 'review';
 }
@@ -436,6 +441,14 @@ export function defaultEmailOutreachSettingsView(fallbackEmail = ''): EmailOutre
     lastApplyDate: '',
     automationPhase: 'idle',
     automationStatusMessage: '',
+    digestEmailEnabled: false,
+    digestRecipientEmail: '',
+    imapSyncEnabled: false,
+    imapHost: '',
+    imapPort: 993,
+    imapSecure: true,
+    lastImapSyncAt: null,
+    minMatchScore: 0,
     isConfigured: false,
     updatedAt: new Date().toISOString(),
   };
@@ -478,6 +491,14 @@ export function mapEmailOutreachSettingsView(
     lastApplyDate: String(row.last_apply_date ?? ''),
     automationPhase: normalizeAutomationPhase(row.automation_phase),
     automationStatusMessage: String(row.automation_status_message ?? ''),
+    digestEmailEnabled: Boolean(row.digest_email_enabled),
+    digestRecipientEmail: String(row.digest_recipient_email ?? ''),
+    imapSyncEnabled: Boolean(row.imap_sync_enabled),
+    imapHost: String(row.imap_host ?? ''),
+    imapPort: Math.max(1, Math.min(65535, Number(row.imap_port ?? 993) || 993)),
+    imapSecure: row.imap_secure !== undefined ? Boolean(row.imap_secure) : true,
+    lastImapSyncAt: row.last_imap_sync_at ? toIsoString(row.last_imap_sync_at) : null,
+    minMatchScore: Math.max(0, Math.min(100, Number(row.min_match_score ?? 0) || 0)),
     isConfigured: Boolean(smtpHost && smtpUser && plainPass && fromEmail),
     updatedAt: toIsoString(row.updated_at),
   };
@@ -503,6 +524,12 @@ export function mapEmailOutreachItemRow(row: Record<string, unknown>): EmailOutr
     usedLlm: Boolean(row.used_llm),
     attachedResumeName: String(row.attached_resume_name ?? ''),
     errorMessage: String(row.error_message ?? ''),
+    messageId: String(row.message_id ?? ''),
+    replyStatus: normalizeReplyStatus(row.reply_status),
+    replySnippet: String(row.reply_snippet ?? ''),
+    repliedAt: row.replied_at ? toIsoString(row.replied_at) : null,
+    matchScore: Math.max(0, Math.min(100, Number(row.match_score ?? 0) || 0)),
+    matchReasons: normalizeStringArray(row.match_reasons),
     sentAt: row.sent_at ? toIsoString(row.sent_at) : null,
     createdAt: toIsoString(row.created_at),
     updatedAt: toIsoString(row.updated_at),

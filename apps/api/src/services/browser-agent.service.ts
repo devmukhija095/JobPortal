@@ -6820,11 +6820,12 @@ export class BrowserAgentService {
     }
     if (session.context) {
       if (session.sessionSaved) {
-        await this.persistContextStorageState(session.user, platform, session.context, false).catch(
-          () => undefined,
-        );
+        await withTimeout(
+          this.persistContextStorageState(session.user, platform, session.context, false),
+          4000,
+        ).catch(() => undefined);
       }
-      await session.context.close().catch(() => undefined);
+      await withTimeout(session.context.close(), 5000).catch(() => undefined);
     }
   }
 

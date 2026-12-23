@@ -451,7 +451,8 @@ test('Postgres storage mode persists automation config, phone leads, reports, an
           'automation_enabled', 'automation_timezone', 'scan_start_hour', 'scan_end_hour',
           'automation_platforms', 'automation_keywords', 'automation_max_scrolls',
           'last_scan_date', 'last_apply_date', 'automation_phase', 'automation_status_message',
-          'updated_at',
+          'digest_email_enabled', 'digest_recipient_email', 'imap_sync_enabled', 'imap_host',
+          'imap_port', 'imap_secure', 'last_imap_sync_at', 'min_match_score', 'updated_at',
         ];
         const row: Record<string, unknown> = {};
         cols.forEach((c, i) => { row[c] = values[i]; });

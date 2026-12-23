@@ -117,24 +117,18 @@ function createInMemoryOutreachPgPool(): PgPoolLike {
         return { rows: row ? ([row] as never[]) : [], rowCount: row ? 1 : 0 };
       }
       if (sql.startsWith('INSERT INTO public.email_outreach_settings')) {
-        const row = {
-          user_id: values[0],
-          smtp_host: values[1],
-          smtp_port: values[2],
-          smtp_secure: values[3],
-          smtp_user: values[4],
-          encrypted_smtp_pass: values[5],
-          from_name: values[6],
-          from_email: values[7],
-          template_subject: values[8],
-          template_body: values[9],
-          send_mode: values[10],
-          daily_limit: values[11],
-          min_delay_seconds: values[12],
-          use_llm_personalize: values[13],
-          attach_resume: values[14],
-          updated_at: values[15],
-        };
+        const cols = [
+          'user_id', 'smtp_host', 'smtp_port', 'smtp_secure', 'smtp_user', 'encrypted_smtp_pass',
+          'from_name', 'from_email', 'template_subject', 'template_body', 'send_mode',
+          'daily_limit', 'min_delay_seconds', 'use_llm_personalize', 'attach_resume',
+          'automation_enabled', 'automation_timezone', 'scan_start_hour', 'scan_end_hour',
+          'automation_platforms', 'automation_keywords', 'automation_max_scrolls',
+          'last_scan_date', 'last_apply_date', 'automation_phase', 'automation_status_message',
+          'digest_email_enabled', 'digest_recipient_email', 'imap_sync_enabled', 'imap_host',
+          'imap_port', 'imap_secure', 'last_imap_sync_at', 'min_match_score', 'updated_at',
+        ];
+        const row: Record<string, unknown> = {};
+        cols.forEach((c, i) => { row[c] = values[i]; });
         settings.set(String(values[0]), row);
         return { rows: [row] as never[], rowCount: 1 };
       }
@@ -164,15 +158,23 @@ function createInMemoryOutreachPgPool(): PgPoolLike {
           recipient_name: values[7],
           company: values[8],
           role: values[9],
-          subject: values[10],
-          body: values[11],
-          status: values[12],
-          used_llm: values[13],
+          location: values[10],
+          contact_phone: values[11],
+          subject: values[12],
+          body: values[13],
+          status: values[14],
+          used_llm: values[15],
           attached_resume_name: '',
           error_message: '',
+          message_id: '',
+          reply_status: 'none',
+          reply_snippet: '',
+          replied_at: null,
+          match_score: values[16],
+          match_reasons: values[17],
           sent_at: null,
-          created_at: values[14],
-          updated_at: values[14],
+          created_at: values[18],
+          updated_at: values[18],
         };
         items.set(String(values[0]), row);
         return { rows: [row] as never[], rowCount: 1 };
@@ -289,7 +291,8 @@ test('splitPostsText, extractOutreachLeadsFromPosts, parseOutreachCsv, and templ
   assert.ok(!rendered.subject.includes('\n') && !rendered.subject.includes('\r'));
   assert.equal(sanitizeHeaderValue('Hello\r\nInjected: yes'), 'Hello Injected: yes');
   assert.ok(rendered.body.includes('Hi Priya,'));
-  assert.ok(rendered.body.includes('TypeScript, React, Node.js, PostgreSQL'));
+  // Tailored skill ordering puts the JD-matching skill ("React") first.
+  assert.ok(rendered.body.includes('React, TypeScript, Node.js, PostgreSQL'));
 });
 
 test('Email outreach API flow: encrypted SMTP, import, dedupe, resume attachment, daily cap, and auto-send', async () => {

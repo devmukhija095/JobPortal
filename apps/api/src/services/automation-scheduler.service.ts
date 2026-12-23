@@ -1,10 +1,14 @@
+import crypto from 'node:crypto';
+import os from 'node:os';
 import type { BrowserAgentService } from './browser-agent.service.js';
 import { DEFAULT_AUTOMATION_TIMEZONE } from './data-store.helpers.js';
 import type { DataStoreService } from './data-store.service.js';
+import { sendDigestAlertEmail } from './digest-alert.service.js';
 import {
   createNodemailerTransport,
   type MailTransportFactory,
 } from './email-outreach.service.js';
+import { syncUserImapReplies, type ImapClientFactory } from './imap-sync.service.js';
 import {
   buildAutomationRunReportPayload,
   draftAndStoreLeads,
@@ -145,15 +149,31 @@ export class AutomationSchedulerService {
   private tickInProgress = false;
   private readonly inFlightUsers = new Set<string>();
   private readonly transportFactory: MailTransportFactory;
+  private readonly imapClientFactory?: ImapClientFactory;
   private readonly nowFn: () => Date;
+  readonly instanceId: string;
 
   constructor(
     private readonly store: DataStoreService,
     private readonly agent: BrowserAgentService,
-    options: { mailTransportFactory?: MailTransportFactory; now?: () => Date } = {},
+    options: {
+      mailTransportFactory?: MailTransportFactory;
+      imapClientFactory?: ImapClientFactory;
+      now?: () => Date;
+    } = {},
   ) {
     this.transportFactory = options.mailTransportFactory ?? createNodemailerTransport;
+    this.imapClientFactory = options.imapClientFactory;
     this.nowFn = options.now ?? (() => new Date());
+    this.instanceId = `${os.hostname()}-${process.pid}-${crypto.randomUUID().slice(0, 8)}`;
+  }
+
+  getImapClientFactory(): ImapClientFactory | undefined {
+    return this.imapClientFactory;
+  }
+
+  getMailTransportFactory(): MailTransportFactory {
+    return this.transportFactory;
   }
 
   start(intervalMs = 60_000): void {
@@ -209,6 +229,28 @@ export class AutomationSchedulerService {
               { id: user.id, email: user.email, accessToken: '' },
               { triggerType: 'scheduled', dateKey: local.dateKey },
             );
+          } else if (settings.imapSyncEnabled && settings.isConfigured) {
+            const lastSyncMs = settings.lastImapSyncAt
+              ? new Date(settings.lastImapSyncAt).getTime()
+              : 0;
+            if (this.nowFn().getTime() - lastSyncMs >= 30 * 60_000) {
+              const leased = await this.store.acquireSchedulerLease(
+                `imap:${user.id}`,
+                this.instanceId,
+                300,
+              );
+              if (leased) {
+                try {
+                  await syncUserImapReplies({
+                    store: this.store,
+                    user: { id: user.id, email: user.email, accessToken: '' },
+                    imapClientFactory: this.imapClientFactory,
+                  });
+                } finally {
+                  await this.store.releaseSchedulerLease(`imap:${user.id}`, this.instanceId);
+                }
+              }
+            }
           }
         } catch (err) {
           console.error(`[ApplyPilot scheduler] user=${user.id} error:`, err);
@@ -303,7 +345,7 @@ export class AutomationSchedulerService {
 
   private async runApplyInternal(
     user: AuthUser,
-    options: { skipDelay?: boolean } = {},
+    options: { skipDelay?: boolean; minMatchScore?: number } = {},
   ): Promise<SendOutreachBatchResult> {
     await this.store.saveEmailOutreachSettings(
       user.id,
@@ -320,8 +362,23 @@ export class AutomationSchedulerService {
       transportFactory: this.transportFactory,
       allowAutoDrafts: true,
       forceIncludeDrafts: true,
+      minMatchScore: options.minMatchScore,
       skipDelay: options.skipDelay,
     });
+  }
+
+  private async maybeSendDigest(user: AuthUser, report: AutomationRunReport): Promise<void> {
+    try {
+      const decrypted = await this.store.getDecryptedEmailOutreachSettings(user.id, user.email);
+      if (!decrypted.digestEmailEnabled || !decrypted.isConfigured) return;
+      await sendDigestAlertEmail({
+        settings: decrypted,
+        report,
+        transportFactory: this.transportFactory,
+      });
+    } catch (err) {
+      console.error(`[ApplyPilot digest] user=${user.id} error:`, err);
+    }
   }
 
   private async collectTodayPhoneLeads(
@@ -342,6 +399,11 @@ export class AutomationSchedulerService {
     options: { triggerType?: AutomationTriggerType; dateKey?: string } = {},
   ): Promise<{ busy?: boolean; report: AutomationRunReport | null }> {
     if (this.inFlightUsers.has(user.id)) {
+      return { busy: true, report: null };
+    }
+    const leaseKey = `user:${user.id}`;
+    const leased = await this.store.acquireSchedulerLease(leaseKey, this.instanceId, 900);
+    if (!leased) {
       return { busy: true, report: null };
     }
     this.inFlightUsers.add(user.id);
@@ -381,9 +443,13 @@ export class AutomationSchedulerService {
         },
         user.email,
       );
+      if (paused) {
+        await this.maybeSendDigest(user, report);
+      }
       return { report };
     } finally {
       this.inFlightUsers.delete(user.id);
+      await this.store.releaseSchedulerLease(leaseKey, this.instanceId).catch(() => undefined);
     }
   }
 
@@ -394,6 +460,11 @@ export class AutomationSchedulerService {
     if (this.inFlightUsers.has(user.id)) {
       return { busy: true, report: null };
     }
+    const leaseKey = `user:${user.id}`;
+    const leased = await this.store.acquireSchedulerLease(leaseKey, this.instanceId, 900);
+    if (!leased) {
+      return { busy: true, report: null };
+    }
     this.inFlightUsers.add(user.id);
     const startedAt = this.nowFn().toISOString();
 
@@ -401,7 +472,10 @@ export class AutomationSchedulerService {
       const settings = await this.store.getEmailOutreachSettingsView(user.id, user.email);
       const local = getLocalDateParts(this.nowFn(), settings.automationTimezone);
       const dateKey = options.dateKey ?? local.dateKey;
-      const batch = await this.runApplyInternal(user, { skipDelay: options.skipDelay });
+      const batch = await this.runApplyInternal(user, {
+        skipDelay: options.skipDelay,
+        minMatchScore: settings.minMatchScore,
+      });
       const todayPhoneLeads = await this.collectTodayPhoneLeads(
         user.id,
         dateKey,
@@ -436,9 +510,11 @@ export class AutomationSchedulerService {
         },
         user.email,
       );
+      await this.maybeSendDigest(user, report);
       return { report };
     } finally {
       this.inFlightUsers.delete(user.id);
+      await this.store.releaseSchedulerLease(leaseKey, this.instanceId).catch(() => undefined);
     }
   }
 
@@ -449,6 +525,11 @@ export class AutomationSchedulerService {
     if (this.inFlightUsers.has(user.id)) {
       return { busy: true, report: null };
     }
+    const leaseKey = `user:${user.id}`;
+    const leased = await this.store.acquireSchedulerLease(leaseKey, this.instanceId, 900);
+    if (!leased) {
+      return { busy: true, report: null };
+    }
     this.inFlightUsers.add(user.id);
     const startedAt = this.nowFn().toISOString();
 
@@ -457,7 +538,10 @@ export class AutomationSchedulerService {
       const local = getLocalDateParts(this.nowFn(), settings.automationTimezone);
       const dateKey = local.dateKey;
       const scanRes = await this.runScanInternal(user, settings, dateKey);
-      const batch = await this.runApplyInternal(user, { skipDelay: options.skipDelay });
+      const batch = await this.runApplyInternal(user, {
+        skipDelay: options.skipDelay,
+        minMatchScore: settings.minMatchScore,
+      });
       const finishedAt = this.nowFn().toISOString();
       const gateNotes = batch.error ? [...scanRes.gateNotes, batch.error] : scanRes.gateNotes;
       const phase: AutomationRunReport['phase'] = batch.error ? 'paused' : 'completed';
@@ -489,9 +573,11 @@ export class AutomationSchedulerService {
         },
         user.email,
       );
+      await this.maybeSendDigest(user, report);
       return { report };
     } finally {
       this.inFlightUsers.delete(user.id);
+      await this.store.releaseSchedulerLease(leaseKey, this.instanceId).catch(() => undefined);
     }
   }
 }

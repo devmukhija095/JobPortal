@@ -350,12 +350,21 @@ export interface EmailOutreachSettingsStored {
   lastApplyDate: string;
   automationPhase: AutomationPhase;
   automationStatusMessage: string;
+  digestEmailEnabled: boolean;
+  digestRecipientEmail: string;
+  imapSyncEnabled: boolean;
+  imapHost: string;
+  imapPort: number;
+  imapSecure: boolean;
+  lastImapSyncAt: string | null;
+  minMatchScore: number;
   updatedAt: string;
 }
 
 export type AutomationPhase = 'idle' | 'scanning' | 'applying' | 'completed' | 'paused';
 export type PhoneLeadStatus = 'new' | 'contacted' | 'skipped';
 export type AutomationTriggerType = 'scheduled' | 'manual_scan' | 'manual_apply' | 'manual_full';
+export type EmailReplyStatus = 'none' | 'replied' | 'bounced';
 
 export interface EmailOutreachSettingsView {
   smtpHost: string;
@@ -384,6 +393,14 @@ export interface EmailOutreachSettingsView {
   lastApplyDate: string;
   automationPhase: AutomationPhase;
   automationStatusMessage: string;
+  digestEmailEnabled: boolean;
+  digestRecipientEmail: string;
+  imapSyncEnabled: boolean;
+  imapHost: string;
+  imapPort: number;
+  imapSecure: boolean;
+  lastImapSyncAt: string | null;
+  minMatchScore: number;
   isConfigured: boolean;
   updatedAt: string;
 }
@@ -411,6 +428,12 @@ export interface EmailOutreachItem {
   usedLlm: boolean;
   attachedResumeName: string;
   errorMessage: string;
+  messageId: string;
+  replyStatus: EmailReplyStatus;
+  replySnippet: string;
+  repliedAt: string | null;
+  matchScore: number;
+  matchReasons: string[];
   sentAt: string | null;
   createdAt: string;
   updatedAt: string;
@@ -503,6 +526,13 @@ export const UpdateEmailOutreachSettingsSchema = z.object({
   automationPlatforms: z.array(PlatformSchema).min(1).max(14).optional(),
   automationKeywords: z.array(z.string().trim().min(1).max(120)).max(12).optional(),
   automationMaxScrolls: z.coerce.number().int().min(0).max(6).optional(),
+  digestEmailEnabled: z.boolean().optional(),
+  digestRecipientEmail: z.string().trim().max(200).optional(),
+  imapSyncEnabled: z.boolean().optional(),
+  imapHost: z.string().trim().max(200).optional(),
+  imapPort: z.coerce.number().int().min(1).max(65535).optional(),
+  imapSecure: z.boolean().optional(),
+  minMatchScore: z.coerce.number().int().min(0).max(100).optional(),
 });
 
 export const UpdateAutomationConfigSchema = z.object({
@@ -517,6 +547,13 @@ export const UpdateAutomationConfigSchema = z.object({
   minDelaySeconds: z.coerce.number().int().min(0).max(300).optional(),
   attachResume: z.boolean().optional(),
   useLlmPersonalize: z.boolean().optional(),
+  digestEmailEnabled: z.boolean().optional(),
+  digestRecipientEmail: z.string().trim().max(200).optional(),
+  imapSyncEnabled: z.boolean().optional(),
+  imapHost: z.string().trim().max(200).optional(),
+  imapPort: z.coerce.number().int().min(1).max(65535).optional(),
+  imapSecure: z.boolean().optional(),
+  minMatchScore: z.coerce.number().int().min(0).max(100).optional(),
 });
 
 export const RunAutomationSchema = z.object({

@@ -47,7 +47,7 @@ import type {
 } from '../types';
 
 type DashboardTab = 'dates' | 'reports' | 'phones';
-type DateDetailFilter = 'all' | 'email' | 'portal' | 'applied' | 'queued' | 'failed';
+type DateDetailFilter = 'all' | 'email' | 'portal' | 'applied' | 'replied' | 'bounced' | 'queued' | 'failed';
 
 const COMMON_TIMEZONES = [
   { value: 'Asia/Kolkata', label: 'India (IST · Asia/Kolkata)' },
@@ -146,6 +146,8 @@ function statusLabel(status: string): string {
   switch (status) {
     case 'deferred_cap':
       return 'Cap Deferred';
+    case 'low_match':
+      return 'Low Match';
     case 'phone_only':
       return 'Phone Only';
     case 'manual_full':
@@ -157,6 +159,12 @@ function statusLabel(status: string): string {
     default:
       return status.replace(/_/g, ' ').replace(/\b\w/g, (c) => c.toUpperCase());
   }
+}
+
+function matchBadgeClasses(score: number): string {
+  if (score >= 70) return 'bg-emerald-50 text-emerald-700 ring-emerald-200/80';
+  if (score >= 45) return 'bg-amber-50 text-amber-800 ring-amber-200/80';
+  return 'bg-slate-100 text-slate-600 ring-slate-200/80';
 }
 
 function sourceTypeLabel(sourceType: string): string {
@@ -217,6 +225,14 @@ export function DashboardPage({
   const [minDelaySeconds, setMinDelaySeconds] = useState(15);
   const [attachResume, setAttachResume] = useState(true);
   const [useLlmPersonalize, setUseLlmPersonalize] = useState(true);
+  const [digestEmailEnabled, setDigestEmailEnabled] = useState(false);
+  const [digestRecipientEmail, setDigestRecipientEmail] = useState('');
+  const [imapSyncEnabled, setImapSyncEnabled] = useState(false);
+  const [imapHost, setImapHost] = useState('');
+  const [imapPort, setImapPort] = useState(993);
+  const [minMatchScore, setMinMatchScore] = useState(0);
+  const [syncingReplies, setSyncingReplies] = useState(false);
+  const [testingDigest, setTestingDigest] = useState(false);
   const [savingConfig, setSavingConfig] = useState(false);
   const [runningAction, setRunningAction] = useState<'scan' | 'apply' | 'full' | null>(null);
 
@@ -247,6 +263,12 @@ export function DashboardPage({
     setMinDelaySeconds(auto.minDelaySeconds);
     setAttachResume(auto.attachResume);
     setUseLlmPersonalize(auto.useLlmPersonalize);
+    setDigestEmailEnabled(auto.digestEmailEnabled);
+    setDigestRecipientEmail(auto.digestRecipientEmail);
+    setImapSyncEnabled(auto.imapSyncEnabled);
+    setImapHost(auto.imapHost);
+    setImapPort(auto.imapPort || 993);
+    setMinMatchScore(auto.minMatchScore || 0);
   }, []);
 
   const loadSummary = useCallback(
@@ -319,6 +341,13 @@ export function DashboardPage({
         minDelaySeconds: Number(minDelaySeconds),
         attachResume,
         useLlmPersonalize,
+        digestEmailEnabled,
+        digestRecipientEmail,
+        imapSyncEnabled,
+        imapHost,
+        imapPort: Number(imapPort) || 993,
+        imapSecure: true,
+        minMatchScore: Math.max(0, Math.min(100, Number(minMatchScore) || 0)),
       });
       hydrateAutomation(res.automation);
       setSummary((prev) => (prev ? { ...prev, automation: res.automation } : prev));
@@ -345,6 +374,39 @@ export function DashboardPage({
       }
       return [...prev, platformId];
     });
+  };
+
+  const handleSyncReplies = async () => {
+    setSyncingReplies(true);
+    setNotice(null);
+    try {
+      const res = await api.outreachSyncReplies();
+      setNotice({ kind: res.ok ? 'success' : 'warning', text: res.message });
+      await loadSummary({ silent: true });
+    } catch (err) {
+      setNotice({
+        kind: 'error',
+        text: err instanceof Error ? err.message : 'IMAP reply sync failed.',
+      });
+    } finally {
+      setSyncingReplies(false);
+    }
+  };
+
+  const handleTestDigest = async () => {
+    setTestingDigest(true);
+    setNotice(null);
+    try {
+      const res = await api.outreachTestDigest();
+      setNotice({ kind: res.sent ? 'success' : 'warning', text: res.message });
+    } catch (err) {
+      setNotice({
+        kind: 'error',
+        text: err instanceof Error ? err.message : 'Could not send test digest.',
+      });
+    } finally {
+      setTestingDigest(false);
+    }
   };
 
   const handleRunAutomation = async (action: 'scan' | 'apply' | 'full') => {
@@ -510,6 +572,10 @@ export function DashboardPage({
         return apps.filter((a) => a.channel === 'portal');
       case 'applied':
         return apps.filter((a) => a.status === 'sent' || a.status === 'applied');
+      case 'replied':
+        return apps.filter((a) => a.replyStatus === 'replied');
+      case 'bounced':
+        return apps.filter((a) => a.replyStatus === 'bounced');
       case 'queued':
         return apps.filter(
           (a) => a.status === 'draft' || a.status === 'approved' || a.status === 'sending',
@@ -651,7 +717,7 @@ export function DashboardPage({
       )}
 
       {/* KPI Strip */}
-      <section className="grid gap-3 sm:grid-cols-2 lg:grid-cols-5">
+      <section className="grid gap-3 sm:grid-cols-2 lg:grid-cols-6">
         <div className="ap-card flex flex-col justify-between p-4">
           <div className="flex items-center justify-between text-[11px] font-semibold text-slate-500">
             <span>Total Applied</span>
@@ -662,7 +728,7 @@ export function DashboardPage({
               {kpis?.totalApplied ?? 0}
             </span>
             <span className="text-[11px] text-slate-500">
-              {kpis?.emailQueued ? `+${kpis.emailQueued} queued` : 'all-time'}
+              {kpis?.avgMatchScore ? `${kpis.avgMatchScore}% avg fit` : kpis?.emailQueued ? `+${kpis.emailQueued} queued` : 'all-time'}
             </span>
           </div>
         </div>
@@ -678,6 +744,21 @@ export function DashboardPage({
             </span>
             <span className="text-[11px] text-rose-600">
               {kpis?.emailFailed ? `${kpis.emailFailed} failed` : 'direct SMTP'}
+            </span>
+          </div>
+        </div>
+
+        <div className="ap-card flex flex-col justify-between p-4">
+          <div className="flex items-center justify-between text-[11px] font-semibold text-slate-500">
+            <span>Replies / Bounces</span>
+            <MessageCircle className="h-4 w-4 text-emerald-600" />
+          </div>
+          <div className="mt-2 flex items-baseline gap-2">
+            <span className="text-2xl font-bold tracking-tight text-emerald-700 tabular-nums">
+              {kpis?.repliedCount ?? 0}
+            </span>
+            <span className="text-[11px] text-rose-600 tabular-nums">
+              {kpis?.bouncedCount ?? 0} bounced
             </span>
           </div>
         </div>
@@ -880,6 +961,32 @@ export function DashboardPage({
             <div className="flex flex-wrap items-center gap-2">
               <button
                 type="button"
+                disabled={syncingReplies}
+                onClick={() => void handleSyncReplies()}
+                className="ap-press inline-flex items-center gap-1.5 rounded-full bg-white px-3 py-1.5 text-xs font-semibold text-slate-700 ring-1 ring-slate-200 hover:bg-slate-50 disabled:opacity-50"
+              >
+                {syncingReplies ? (
+                  <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                ) : (
+                  <MessageCircle className="h-3.5 w-3.5 text-emerald-600" />
+                )}
+                <span>Sync Replies</span>
+              </button>
+              <button
+                type="button"
+                disabled={testingDigest}
+                onClick={() => void handleTestDigest()}
+                className="ap-press inline-flex items-center gap-1.5 rounded-full bg-white px-3 py-1.5 text-xs font-semibold text-slate-700 ring-1 ring-slate-200 hover:bg-slate-50 disabled:opacity-50"
+              >
+                {testingDigest ? (
+                  <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                ) : (
+                  <Mail className="h-3.5 w-3.5 text-[#204887]" />
+                )}
+                <span>Test Digest</span>
+              </button>
+              <button
+                type="button"
                 disabled={runningAction !== null}
                 onClick={() => void handleRunAutomation('scan')}
                 className="ap-press inline-flex items-center gap-1.5 rounded-full bg-white px-3 py-1.5 text-xs font-semibold text-slate-700 ring-1 ring-slate-200 hover:bg-slate-50 disabled:opacity-50"
@@ -1066,6 +1173,59 @@ export function DashboardPage({
                 </div>
               </div>
 
+              <div className="grid gap-3 border-t border-slate-200/70 pt-3 sm:grid-cols-2 lg:grid-cols-4">
+                <div>
+                  <label className="mb-1 block text-[11px] font-semibold text-slate-700">
+                    Digest Recipient (optional)
+                  </label>
+                  <input
+                    type="email"
+                    value={digestRecipientEmail}
+                    onChange={(e) => setDigestRecipientEmail(e.target.value)}
+                    placeholder="Defaults to your SMTP email"
+                    className="w-full rounded-xl border border-slate-200 bg-white px-3 py-2 text-xs outline-none focus:border-[#204887]"
+                  />
+                </div>
+                <div>
+                  <label className="mb-1 block text-[11px] font-semibold text-slate-700">
+                    IMAP Host (Replies &amp; Bounces)
+                  </label>
+                  <input
+                    type="text"
+                    value={imapHost}
+                    onChange={(e) => setImapHost(e.target.value)}
+                    placeholder="imap.gmail.com"
+                    className="w-full rounded-xl border border-slate-200 bg-white px-3 py-2 text-xs outline-none focus:border-[#204887]"
+                  />
+                </div>
+                <div>
+                  <label className="mb-1 block text-[11px] font-semibold text-slate-700">
+                    IMAP Port
+                  </label>
+                  <input
+                    type="number"
+                    min={1}
+                    max={65535}
+                    value={imapPort}
+                    onChange={(e) => setImapPort(Number(e.target.value))}
+                    className="w-full rounded-xl border border-slate-200 bg-white px-3 py-2 text-xs outline-none focus:border-[#204887]"
+                  />
+                </div>
+                <div>
+                  <label className="mb-1 block text-[11px] font-semibold text-slate-700">
+                    Min Match Score Gate (0–100%)
+                  </label>
+                  <input
+                    type="number"
+                    min={0}
+                    max={100}
+                    value={minMatchScore}
+                    onChange={(e) => setMinMatchScore(Number(e.target.value))}
+                    className="w-full rounded-xl border border-slate-200 bg-white px-3 py-2 text-xs outline-none focus:border-[#204887]"
+                  />
+                </div>
+              </div>
+
               <div className="flex flex-wrap items-center justify-between gap-3 pt-1">
                 <div className="flex flex-wrap items-center gap-4 text-xs text-slate-700">
                   <label className="inline-flex cursor-pointer items-center gap-2">
@@ -1086,8 +1246,26 @@ export function DashboardPage({
                     />
                     <span className="inline-flex items-center gap-1">
                       <Sparkles className="h-3 w-3 text-[#204887]" />
-                      Personalize with AI (if configured)
+                      Personalize with AI
                     </span>
+                  </label>
+                  <label className="inline-flex cursor-pointer items-center gap-2">
+                    <input
+                      type="checkbox"
+                      checked={digestEmailEnabled}
+                      onChange={(e) => setDigestEmailEnabled(e.target.checked)}
+                      className="rounded border-slate-300 text-[#204887]"
+                    />
+                    <span>Morning Digest &amp; Gate Alerts</span>
+                  </label>
+                  <label className="inline-flex cursor-pointer items-center gap-2">
+                    <input
+                      type="checkbox"
+                      checked={imapSyncEnabled}
+                      onChange={(e) => setImapSyncEnabled(e.target.checked)}
+                      className="rounded border-slate-300 text-[#204887]"
+                    />
+                    <span>Auto-Sync Replies (IMAP)</span>
                   </label>
                 </div>
 
@@ -1339,7 +1517,7 @@ export function DashboardPage({
 
                 {activeDateBucket && (
                   <div className="flex flex-wrap gap-1">
-                    {(['all', 'email', 'portal', 'applied', 'queued', 'failed'] as const).map(
+                    {(['all', 'email', 'portal', 'applied', 'replied', 'bounced', 'queued', 'failed'] as const).map(
                       (f) => (
                         <button
                           key={f}
@@ -1387,6 +1565,26 @@ export function DashboardPage({
                               >
                                 {statusLabel(app.status)}
                               </span>
+                              {app.matchScore > 0 && (
+                                <span
+                                  title={app.matchReasons?.join(' · ') || 'Profile match score'}
+                                  className={`rounded-full px-2 py-0.5 text-[10px] font-bold ring-1 tabular-nums ${matchBadgeClasses(
+                                    app.matchScore,
+                                  )}`}
+                                >
+                                  {app.matchScore}% Match
+                                </span>
+                              )}
+                              {app.replyStatus === 'replied' && (
+                                <span className="rounded-full bg-emerald-600 px-2 py-0.5 text-[10px] font-bold text-white">
+                                  Replied
+                                </span>
+                              )}
+                              {app.replyStatus === 'bounced' && (
+                                <span className="rounded-full bg-rose-600 px-2 py-0.5 text-[10px] font-bold text-white">
+                                  Bounced
+                                </span>
+                              )}
                               <span className="rounded-full bg-slate-100 px-2 py-0.5 text-[10px] font-semibold uppercase text-slate-600">
                                 {app.platform}
                               </span>
@@ -1500,6 +1698,26 @@ export function DashboardPage({
 
                         {expanded && (
                           <div className="mt-3 space-y-2 rounded-xl bg-slate-50 p-3.5 text-xs text-slate-700 ring-1 ring-slate-200/60">
+                            {app.matchReasons && app.matchReasons.length > 0 && (
+                              <div className="rounded-lg bg-white px-3 py-2 text-[11px] ring-1 ring-slate-200/60">
+                                <span className="font-semibold text-slate-900">Match Reasons: </span>
+                                {app.matchReasons.join(' · ')}
+                              </div>
+                            )}
+                            {app.replySnippet && (
+                              <div
+                                className={`rounded-lg px-3 py-2 text-[11px] ring-1 ${
+                                  app.replyStatus === 'bounced'
+                                    ? 'bg-rose-50 text-rose-800 ring-rose-200'
+                                    : 'bg-emerald-50 text-emerald-900 ring-emerald-200'
+                                }`}
+                              >
+                                <span className="font-semibold">
+                                  {app.replyStatus === 'bounced' ? 'Bounce Notice: ' : 'Recruiter Reply: '}
+                                </span>
+                                {app.replySnippet}
+                              </div>
+                            )}
                             {app.recipientName && (
                               <div>
                                 <span className="font-semibold text-slate-900">Contact Name: </span>

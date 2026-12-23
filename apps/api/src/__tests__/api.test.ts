@@ -2917,6 +2917,7 @@ test('postgres storageMode persists auth, profiles, resume BYTEA, portal session
       'email_outreach_items',
       'phone_outreach_leads',
       'automation_run_reports',
+      'automation_scheduler_locks',
     ]);
 
     const health = await app.inject({ method: 'GET', url: '/api/health' });

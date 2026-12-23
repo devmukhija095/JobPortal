@@ -423,6 +423,7 @@ export const api = {
     request<{
       settings: EmailOutreachSettingsView;
       presets: SmtpPreset[];
+      imapDefaults?: { host: string; port: number; secure: boolean };
       sentToday: number;
       hasResume: boolean;
       resumeFilename: string;
@@ -586,6 +587,23 @@ export const api = {
       body: JSON.stringify(payload),
     }),
 
+  outreachSyncReplies: () =>
+    request<{
+      ok: boolean;
+      scanned: number;
+      replied: number;
+      bounced: number;
+      message: string;
+      items: EmailOutreachItem[];
+    }>('/api/outreach/sync-replies', {
+      method: 'POST',
+    }),
+
+  outreachTestDigest: () =>
+    request<{ sent: boolean; recipient: string; message: string }>('/api/outreach/digest/test', {
+      method: 'POST',
+    }),
+
   // ---- Dashboard, Automation & Phone Leads API ----
 
   dashboardGetSummary: () => request<DashboardSummaryResponse>('/api/dashboard/summary'),
@@ -602,6 +620,13 @@ export const api = {
     minDelaySeconds?: number;
     attachResume?: boolean;
     useLlmPersonalize?: boolean;
+    digestEmailEnabled?: boolean;
+    digestRecipientEmail?: string;
+    imapSyncEnabled?: boolean;
+    imapHost?: string;
+    imapPort?: number;
+    imapSecure?: boolean;
+    minMatchScore?: number;
   }) =>
     request<{ settings: EmailOutreachSettingsView; automation: DashboardAutomationState }>(
       '/api/automation/config',

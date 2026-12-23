@@ -15,6 +15,12 @@ import {
   verifySmtpSettings,
   type MailTransportFactory,
 } from '../services/email-outreach.service.js';
+import { sendDigestAlertEmail } from '../services/digest-alert.service.js';
+import {
+  inferImapFromSmtpHost,
+  syncUserImapReplies,
+  type ImapClientFactory,
+} from '../services/imap-sync.service.js';
 import { draftAndStoreLeads, sendOutreachBatch } from '../services/outreach-runner.js';
 import {
   CreateManualOutreachSchema,
@@ -35,7 +41,7 @@ export function registerOutreachRoutes(
   app: FastifyInstance,
   store: DataStoreService,
   agent: BrowserAgentService,
-  options: { mailTransportFactory?: MailTransportFactory } = {},
+  options: { mailTransportFactory?: MailTransportFactory; imapClientFactory?: ImapClientFactory } = {},
 ): void {
   const requireAuth = createAuthGuard(store);
   const transportFactory: MailTransportFactory =
@@ -50,6 +56,7 @@ export function registerOutreachRoutes(
     return {
       settings,
       presets: SMTP_PRESETS,
+      imapDefaults: inferImapFromSmtpHost(settings.smtpHost),
       sentToday,
       hasResume: Boolean(profile.resumeFilename),
       resumeFilename: profile.resumeFilename,
@@ -302,6 +309,7 @@ export function registerOutreachRoutes(
       profile,
       role: existing.role,
       company: existing.company,
+      location: existing.location,
       recipientName: existing.recipientName,
       sourceSnippet: existing.sourceSnippet,
       forceLlm: useLlmRaw,
@@ -310,6 +318,8 @@ export function registerOutreachRoutes(
       subject: drafted.subject,
       body: drafted.body,
       usedLlm: drafted.usedLlm,
+      matchScore: drafted.matchScore,
+      matchReasons: drafted.matchReasons,
     });
     return { item };
   });
@@ -360,6 +370,61 @@ export function registerOutreachRoutes(
       return reply.code(400).send(summary);
     }
     return summary;
+  });
+
+  app.post('/api/outreach/sync-replies', { preHandler: [requireAuth] }, async (req) => {
+    const result = await syncUserImapReplies({
+      store,
+      user: req.authUser!,
+      imapClientFactory: options.imapClientFactory,
+    });
+    const items = await store.listEmailOutreachItems(req.authUser!.id);
+    return { ...result, items };
+  });
+
+  app.post('/api/outreach/digest/test', { preHandler: [requireAuth] }, async (req, reply) => {
+    const [settings, reports] = await Promise.all([
+      store.getDecryptedEmailOutreachSettings(req.authUser!.id, req.authUser!.email),
+      store.listAutomationRunReports(req.authUser!.id, 1),
+    ]);
+    if (!settings.isConfigured) {
+      return reply.code(400).send({
+        sent: false,
+        recipient: '',
+        message: 'Configure and save your SMTP email account first.',
+      });
+    }
+    const todayKey = new Date().toISOString().slice(0, 10);
+    const report = reports[0] ?? {
+      id: 'sample-digest',
+      userId: req.authUser!.id,
+      runDate: todayKey,
+      triggerType: 'manual_full' as const,
+      phase: 'completed' as const,
+      startedAt: new Date().toISOString(),
+      finishedAt: new Date().toISOString(),
+      scanKeywords: settings.automationKeywords,
+      platformsScanned: settings.automationPlatforms,
+      emailsFound: 0,
+      draftsAdded: 0,
+      phoneLeadsSaved: 0,
+      duplicatesSkipped: 0,
+      appliedCount: 0,
+      failedCount: 0,
+      skippedCount: 0,
+      dailyCapHit: false,
+      appliedCompanies: [],
+      notAppliedItems: [],
+      gateNotes: [],
+      summary: 'Sample morning digest alert confirming your ApplyPilot email alerts are connected.',
+    };
+    const result = await sendDigestAlertEmail({
+      settings,
+      report,
+      transportFactory,
+      force: true,
+    });
+    return result;
   });
 
   // ---- Phone-only Hiring Leads ----
