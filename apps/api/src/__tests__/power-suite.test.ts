@@ -4,6 +4,7 @@ import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
 import { buildApp } from '../app.js';
+import { sendWebhookAlert } from '../services/alert-notifier.service.js';
 import { buildWeeklyAnalytics } from '../services/analytics.service.js';
 import { buildCoverLetterText, generateSimplePdfBuffer } from '../services/cover-letter-pdf.service.js';
 import { defaultProfile } from '../services/data-store.helpers.js';
@@ -14,6 +15,7 @@ import {
   findCompanyPublicHiringEmails,
   isSafePublicHttpUrl,
   parseJobAlertEmails,
+  safeFetchPublicUrl,
 } from '../services/discovery.service.js';
 import type { MailTransport, MailTransportFactory, OutreachMailMessage } from '../services/email-outreach.service.js';
 import {
@@ -26,7 +28,7 @@ import {
   verifyEmailPreflight,
 } from '../services/email-safety.service.js';
 import type { ImapClientFactory, ImapFetchedMessage } from '../services/imap-sync.service.js';
-import { runFollowUpBatch } from '../services/outreach-runner.js';
+import { buildAutomationRunReportPayload, runFollowUpBatch } from '../services/outreach-runner.js';
 import { generateUniversalQaAndPitches } from '../services/qa-pitch.service.js';
 import {
   buildReferralDmDraft,
@@ -932,8 +934,166 @@ test('End-to-end power routes: resumes, projects, auto-pick, cover letter PDF, f
     // Standalone analytics sanity check
     const standalone = buildWeeklyAnalytics({ items: [] });
     assert.equal(standalone.totals.sent, 0);
+
+    // Dashboard summary exposes 0009 fields & effectiveDailyLimit
+    const dashRes = await app.inject({
+      method: 'GET',
+      url: '/api/dashboard/summary',
+      headers: auth,
+    });
+    assert.equal(dashRes.statusCode, 200);
+    const dash = dashRes.json();
+    assert.equal(dash.automation.followUpEnabled, true);
+    assert.equal(dash.automation.hasTelegramBotToken, true);
+    assert.equal(typeof dash.automation.effectiveDailyLimit, 'number');
+    const sentApp = dash.byDate.flatMap((d: { applications: Array<Record<string, unknown>> }) => d.applications).find((a: Record<string, unknown>) => a.id === goodItem.id);
+    assert.equal(sentApp.replyCategory, 'interview_invite');
+    assert.equal(sentApp.coverLetterAttached, true);
+    assert.equal(sentApp.followUpCount, 1);
+
+    // Settings & automation routes reject unsafe internal webhook URLs
+    const badOutreachHook = await app.inject({
+      method: 'PUT',
+      url: '/api/outreach/settings',
+      headers: auth,
+      payload: { alertWebhookUrl: 'http://127.0.0.1:8080/internal' },
+    });
+    assert.equal(badOutreachHook.statusCode, 400);
+
+    const badAutoHook = await app.inject({
+      method: 'PUT',
+      url: '/api/automation/config',
+      headers: auth,
+      payload: { automationEnabled: false, alertWebhookUrl: 'http://169.254.169.254/latest/meta-data/' },
+    });
+    assert.equal(badAutoHook.statusCode, 400);
   } finally {
     await app.close();
     await fs.rm(dataDir, { recursive: true, force: true });
   }
+});
+
+test('Gap fixes: SSRF redirect block, webhook private-IP block, job-alert salary/age filters, OOO analytics exclusion, and follow-up report summary', async () => {
+  // Redirect-to-metadata SSRF blocked
+  const redirectFetch = (async () =>
+    new Response(null, {
+      status: 302,
+      headers: { location: 'http://169.254.169.254/latest/meta-data/' },
+    })) as typeof fetch;
+  await assert.rejects(() => safeFetchPublicUrl('https://evil.example/start', {}, { fetchFn: redirectFetch }));
+
+  // Webhook SSRF blocks loopback & private RFC1918
+  const hookLocal = await sendWebhookAlert({
+    webhookUrl: 'http://127.0.0.1:9000/hook',
+    title: 't',
+    text: 'x',
+    fetchFn: redirectFetch,
+  });
+  assert.equal(hookLocal.ok, false);
+  const hookRfc = await sendWebhookAlert({
+    webhookUrl: 'http://10.0.0.5/hook',
+    title: 't',
+    text: 'x',
+    fetchFn: redirectFetch,
+  });
+  assert.equal(hookRfc.ok, false);
+
+  // Job-alert parser enforces salary & maxJobAgeDays filters
+  const profile = defaultProfile('u1', 'dev@example.com');
+  const filtered = parseJobAlertEmails({
+    messages: [
+      {
+        from: 'jobs-noreply@linkedin.com',
+        subject: 'Job Alert: React Dev',
+        textPreview: '6-8 LPA https://www.linkedin.com/jobs/view/1111111111',
+        date: new Date(),
+      },
+      {
+        from: 'jobs-noreply@linkedin.com',
+        subject: 'Job Alert: Old React Dev',
+        textPreview: '20-30 LPA https://www.linkedin.com/jobs/view/2222222222',
+        date: new Date(Date.now() - 45 * 86_400_000),
+      },
+      {
+        from: 'jobs-noreply@linkedin.com',
+        subject: 'Job Alert: Senior React Dev',
+        textPreview: '20-30 LPA https://www.linkedin.com/jobs/view/3333333333',
+        date: new Date(),
+      },
+    ],
+    profile,
+    maxJobAgeDays: 14,
+    minExpectedInrLpa: 12,
+  });
+  assert.equal(filtered.jobs.length, 1);
+  assert.ok(filtered.jobs[0]!.jobUrl.includes('3333333333'));
+
+  // Weekly analytics excludes OOO auto-replies from genuine replies & replyRatePct
+  const nowIso = new Date().toISOString();
+  const baseItem = {
+    userId: 'u1',
+    platform: 'linkedin' as const,
+    sourceType: 'paste' as const,
+    sourceUrl: '',
+    sourceSnippet: '',
+    recipientName: '',
+    company: 'Acme',
+    role: 'SWE',
+    location: '',
+    contactPhone: '',
+    subject: '',
+    body: '',
+    status: 'sent' as const,
+    usedLlm: false,
+    attachedResumeName: '',
+    errorMessage: '',
+    messageId: '<m>',
+    replySnippet: '',
+    repliedAt: nowIso,
+    matchScore: 80,
+    matchReasons: [],
+    sentAt: nowIso,
+    createdAt: nowIso,
+    updatedAt: nowIso,
+  };
+  const analytics = buildWeeklyAnalytics({
+    items: [
+      { ...baseItem, id: '1', recipientEmail: 'a@x.io', replyStatus: 'replied', replyCategory: 'ooo' },
+      { ...baseItem, id: '2', recipientEmail: 'b@x.io', replyStatus: 'replied', replyCategory: 'question' },
+    ],
+  });
+  assert.equal(analytics.totals.sent, 2);
+  assert.equal(analytics.totals.replied, 1);
+  assert.equal(analytics.totals.ooo, 1);
+  assert.equal(analytics.totals.replyRatePct, 50);
+
+  // Follow-up stats surfaced in automation report summary
+  const report = buildAutomationRunReportPayload({
+    runDate: '2026-12-23',
+    triggerType: 'scheduled',
+    phase: 'completed',
+    startedAt: nowIso,
+    finishedAt: nowIso,
+    scanKeywords: [],
+    platformsScanned: [],
+    emailsFound: 0,
+    draftsAdded: 0,
+    phoneLeads: [],
+    duplicatesSkipped: 0,
+    batch: {
+      sent: 1,
+      failed: 0,
+      skipped: 0,
+      limitReached: false,
+      sentToday: 1,
+      dailyLimit: 20,
+      items: [],
+      appliedCompanies: [],
+      notAppliedItems: [],
+      followUpsSent: 2,
+      followUpsFailed: 0,
+    },
+    gateNotes: [],
+  });
+  assert.ok(report.summary.includes('Follow-ups: 2 sent, 0 failed.'));
 });

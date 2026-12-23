@@ -1,5 +1,6 @@
 import type { AutomationRunReport, DecryptedEmailOutreachSettings } from '../types.js';
 import { sendDigestAlertEmail } from './digest-alert.service.js';
+import { isSafePublicHttpUrl, safeFetchPublicUrl } from './discovery.service.js';
 import type { MailTransportFactory } from './email-outreach.service.js';
 
 export type FetchLike = typeof fetch;
@@ -45,34 +46,27 @@ export async function sendWebhookAlert(params: {
 }): Promise<{ ok: boolean; message: string }> {
   const rawUrl = params.webhookUrl.trim();
   if (!rawUrl) return { ok: false, message: 'Webhook URL is empty.' };
-  let parsed: URL;
-  try {
-    parsed = new URL(rawUrl);
-    if (parsed.protocol !== 'https:' && parsed.protocol !== 'http:') {
-      return { ok: false, message: 'Webhook URL must use http:// or https://.' };
-    }
-    // Block cloud metadata hosts
-    if (['169.254.169.254', 'metadata.google.internal', 'metadata.azure.internal'].includes(parsed.hostname.toLowerCase())) {
-      return { ok: false, message: 'Blocked webhook destination.' };
-    }
-  } catch {
-    return { ok: false, message: 'Invalid webhook URL.' };
+  if (!isSafePublicHttpUrl(rawUrl)) {
+    return { ok: false, message: 'Blocked or invalid webhook URL (must be a public http/https endpoint).' };
   }
 
   const fetchFn = params.fetchFn ?? fetch;
   try {
-    const res = await fetchFn(parsed.toString(), {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({
-        title: params.title,
-        text: params.text,
-        content: params.text, // Discord-compatible
-        message: params.text, // Generic / WhatsApp gateway compatible
-        ...(params.metadata ?? {}),
-      }),
-      signal: AbortSignal.timeout(8_000),
-    });
+    const res = await safeFetchPublicUrl(
+      rawUrl,
+      {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          title: params.title,
+          text: params.text,
+          content: params.text, // Discord-compatible
+          message: params.text, // Generic / WhatsApp gateway compatible
+          ...(params.metadata ?? {}),
+        }),
+      },
+      { fetchFn, timeoutMs: 8_000, maxRedirects: 2 },
+    );
     if (!res.ok) {
       return { ok: false, message: `Webhook returned HTTP ${res.status}.` };
     }

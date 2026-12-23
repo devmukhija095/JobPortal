@@ -124,6 +124,8 @@ export interface SendOutreachBatchResult {
   items: EmailOutreachItem[];
   appliedCompanies: ReportAppliedCompany[];
   notAppliedItems: ReportNotAppliedItem[];
+  followUpsSent?: number;
+  followUpsFailed?: number;
   error?: string;
 }
 
@@ -674,6 +676,11 @@ export function buildAutomationRunReportPayload(params: {
       parts.push(
         `Applied to ${appliedCount} company(ies), ${failedCount} failed, ${skippedCount} skipped${dailyCapHit ? ' (daily cap reached)' : ''}.`,
       );
+      if ((params.batch.followUpsSent ?? 0) > 0 || (params.batch.followUpsFailed ?? 0) > 0) {
+        parts.push(
+          `Follow-ups: ${params.batch.followUpsSent ?? 0} sent, ${params.batch.followUpsFailed ?? 0} failed.`,
+        );
+      }
     }
   }
   if (params.gateNotes.length > 0) {

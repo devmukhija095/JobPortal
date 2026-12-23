@@ -6,7 +6,9 @@ import {
   type AutomationSchedulerService,
 } from '../services/automation-scheduler.service.js';
 import type { DataStoreService } from '../services/data-store.service.js';
+import { isSafePublicHttpUrl } from '../services/discovery.service.js';
 import { getStartOfUtcDayIso } from '../services/email-outreach.service.js';
+import { computeEffectiveDailyCap } from '../services/email-safety.service.js';
 import { inferImapFromSmtpHost } from '../services/imap-sync.service.js';
 import { computeJobMatchScore } from '../services/match-score.service.js';
 import {
@@ -35,7 +37,15 @@ export interface DashboardApplicationEntry {
   matchScore: number;
   matchReasons: string[];
   replyStatus: 'none' | 'replied' | 'bounced';
+  replyCategory?: string;
   replySnippet: string;
+  suggestedReply?: string;
+  meetingUrl?: string;
+  interviewAt?: string | null;
+  followUpCount?: number;
+  lastFollowUpAt?: string | null;
+  resumeVariantId?: string;
+  coverLetterAttached?: boolean;
   repliedAt: string | null;
   timestamp: string;
 }
@@ -137,7 +147,7 @@ async function buildDashboardSummary(
       bucket.emailQueued++;
     }
 
-    if (item.replyStatus === 'replied') repliedTotal++;
+    if (item.replyStatus === 'replied' && item.replyCategory !== 'ooo') repliedTotal++;
     if (item.replyStatus === 'bounced') bouncedTotal++;
     if ((item.matchScore ?? 0) > 0) {
       matchScoreSum += item.matchScore;
@@ -164,7 +174,15 @@ async function buildDashboardSummary(
       matchScore: item.matchScore ?? 0,
       matchReasons: item.matchReasons ?? [],
       replyStatus: item.replyStatus ?? 'none',
+      replyCategory: item.replyCategory ?? 'none',
       replySnippet: item.replySnippet ?? '',
+      suggestedReply: item.suggestedReply ?? '',
+      meetingUrl: item.meetingUrl ?? '',
+      interviewAt: item.interviewAt ?? null,
+      followUpCount: item.followUpCount ?? 0,
+      lastFollowUpAt: item.lastFollowUpAt ?? null,
+      resumeVariantId: item.resumeVariantId ?? '',
+      coverLetterAttached: Boolean(item.coverLetterAttached),
       repliedAt: item.repliedAt ?? null,
       timestamp: ts,
     });
@@ -243,6 +261,18 @@ async function buildDashboardSummary(
   });
 
   const savedSessionPlatforms = platforms.filter((p) => p.sessionSaved).map((p) => p.platform);
+  const firstSentAtIso =
+    outreachItems
+      .filter((i) => i.status === 'sent' && i.sentAt)
+      .map((i) => i.sentAt!)
+      .sort()[0] ?? null;
+  const warmup = computeEffectiveDailyCap({
+    dailyLimit: settings.dailyLimit,
+    warmupEnabled: settings.warmupEnabled,
+    warmupStartCap: settings.warmupStartCap,
+    warmupStepPerDay: settings.warmupStepPerDay,
+    firstSentAtIso,
+  });
 
   return {
     kpis: {
@@ -258,7 +288,7 @@ async function buildDashboardSummary(
       phoneLeadsCount: phoneLeads.length,
       phoneLeadsNew: phoneLeads.filter((l) => l.status === 'new').length,
       sentToday,
-      dailyLimit: settings.dailyLimit,
+      dailyLimit: warmup.effectiveCap,
     },
     byDate,
     reports,
@@ -283,6 +313,28 @@ async function buildDashboardSummary(
       imapSecure: settings.imapSecure,
       lastImapSyncAt: settings.lastImapSyncAt,
       minMatchScore: settings.minMatchScore,
+      followUpEnabled: settings.followUpEnabled,
+      followUpDays: settings.followUpDays,
+      maxFollowUps: settings.maxFollowUps,
+      warmupEnabled: settings.warmupEnabled,
+      warmupStartCap: settings.warmupStartCap,
+      warmupStepPerDay: settings.warmupStepPerDay,
+      effectiveDailyLimit: warmup.effectiveCap,
+      sendWindowEnabled: settings.sendWindowEnabled,
+      sendWindowStartHour: settings.sendWindowStartHour,
+      sendWindowEndHour: settings.sendWindowEndHour,
+      preflightMxEnabled: settings.preflightMxEnabled,
+      autoAttachCoverLetter: settings.autoAttachCoverLetter,
+      autoPickResume: settings.autoPickResume,
+      minExpectedInrLpa: settings.minExpectedInrLpa,
+      minExpectedUsdAnnual: settings.minExpectedUsdAnnual,
+      maxJobAgeDays: settings.maxJobAgeDays,
+      atsBoardTargets: settings.atsBoardTargets,
+      publicFeedsEnabled: settings.publicFeedsEnabled,
+      jobAlertImapEnabled: settings.jobAlertImapEnabled,
+      hasTelegramBotToken: settings.hasTelegramBotToken,
+      telegramChatId: settings.telegramChatId,
+      alertWebhookUrl: settings.alertWebhookUrl,
       isRunningNow: scheduler.isUserRunning(user.id),
       smtpConfigured: settings.isConfigured,
       hasResume: Boolean(profile.resumeFilename),
@@ -321,6 +373,13 @@ export function registerDashboardRoutes(
       !isValidTimeZone(parsed.data.automationTimezone)
     ) {
       return reply.code(400).send({ error: 'Invalid IANA timezone identifier.' });
+    }
+    if (
+      parsed.data.alertWebhookUrl !== undefined &&
+      parsed.data.alertWebhookUrl.trim() !== '' &&
+      !isSafePublicHttpUrl(parsed.data.alertWebhookUrl.trim())
+    ) {
+      return reply.code(400).send({ error: 'Alert webhook URL must be a public http/https URL.' });
     }
     const settings = await store.saveEmailOutreachSettings(
       req.authUser!.id,

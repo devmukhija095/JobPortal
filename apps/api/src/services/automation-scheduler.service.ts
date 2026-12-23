@@ -146,6 +146,7 @@ interface ScanPhaseInternalResult {
   platformsScanned: string[];
   emailsFound: number;
   draftsAdded: number;
+  savedJobsCount: number;
   duplicatesSkipped: number;
   phoneLeadsAdded: PhoneOutreachLead[];
   gateNotes: string[];
@@ -314,6 +315,7 @@ export class AutomationSchedulerService {
     const gateNotes: string[] = [];
     let emailsFound = 0;
     let draftsAdded = 0;
+    let savedJobsCount = 0;
     let duplicatesSkipped = 0;
     const phoneLeadsAdded: PhoneOutreachLead[] = [];
 
@@ -374,7 +376,7 @@ export class AutomationSchedulerService {
         fetchFn: this.fetchFn,
       });
       if (atsRes.jobs.length > 0) {
-        await this.store.createJobs(
+        const savedAts = await this.store.createJobs(
           user,
           atsRes.jobs.map((j) => ({
             platform: j.platform,
@@ -387,6 +389,7 @@ export class AutomationSchedulerService {
             status: 'queued' as const,
           })),
         );
+        savedJobsCount += savedAts.length;
         const atsLeads = atsRes.jobs.flatMap((j) =>
           j.emails.map((email) => ({
             recipientEmail: email,
@@ -428,7 +431,7 @@ export class AutomationSchedulerService {
           fetchFn: this.fetchFn,
         });
         if (feedRes.jobs.length > 0) {
-          await this.store.createJobs(
+          const savedFeed = await this.store.createJobs(
             user,
             feedRes.jobs.map((j) => ({
               platform: j.platform,
@@ -441,6 +444,7 @@ export class AutomationSchedulerService {
               status: 'queued' as const,
             })),
           );
+          savedJobsCount += savedFeed.length;
         }
         if (feedRes.emailLeads.length > 0) {
           emailsFound += feedRes.emailLeads.length;
@@ -464,8 +468,11 @@ export class AutomationSchedulerService {
         user,
         imapClientFactory: this.imapClientFactory,
       });
+      if (!alertRes.ok) {
+        gateNotes.push(`job_alerts_imap: ${alertRes.message}`);
+      }
       if (alertRes.jobs.length > 0) {
-        await this.store.createJobs(
+        const savedAlerts = await this.store.createJobs(
           user,
           alertRes.jobs.map((j) => ({
             platform: j.platform,
@@ -478,6 +485,7 @@ export class AutomationSchedulerService {
             status: 'queued' as const,
           })),
         );
+        savedJobsCount += savedAlerts.length;
       }
       if (alertRes.directEmails.length > 0) {
         emailsFound += alertRes.directEmails.length;
@@ -497,6 +505,7 @@ export class AutomationSchedulerService {
       platformsScanned,
       emailsFound,
       draftsAdded,
+      savedJobsCount,
       duplicatesSkipped,
       phoneLeadsAdded,
       gateNotes,
@@ -529,7 +538,7 @@ export class AutomationSchedulerService {
     });
     const settings = await this.store.getEmailOutreachSettingsView(user.id, user.email);
     if (settings.followUpEnabled && settings.isConfigured) {
-      await runFollowUpBatch({
+      const fuRes = await runFollowUpBatch({
         store: this.store,
         user,
         transportFactory: this.transportFactory,
@@ -537,7 +546,12 @@ export class AutomationSchedulerService {
         now: this.nowFn(),
       }).catch((err) => {
         console.error(`[ApplyPilot follow-up] user=${user.id} error:`, err);
+        return null;
       });
+      if (fuRes) {
+        batch.followUpsSent = fuRes.sent;
+        batch.followUpsFailed = fuRes.failed;
+      }
     }
     return batch;
   }
@@ -590,7 +604,11 @@ export class AutomationSchedulerService {
       const dateKey = options.dateKey ?? local.dateKey;
       const scanRes = await this.runScanInternal(user, settings, dateKey);
       const finishedAt = this.nowFn().toISOString();
-      const paused = scanRes.gateNotes.length > 0 && scanRes.emailsFound === 0 && scanRes.phoneLeadsAdded.length === 0;
+      const paused =
+        scanRes.gateNotes.length > 0 &&
+        scanRes.emailsFound === 0 &&
+        scanRes.phoneLeadsAdded.length === 0 &&
+        scanRes.savedJobsCount === 0;
       const phase: AutomationRunReport['phase'] = paused ? 'paused' : 'completed';
 
       const payload = buildAutomationRunReportPayload({

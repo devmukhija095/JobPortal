@@ -152,6 +152,9 @@ export function registerPowerRoutes(
         filename = part.filename || 'resume.pdf';
         mimeType = part.mimetype || 'application/octet-stream';
         fileBuffer = await part.toBuffer();
+        if (part.file.truncated) {
+          return reply.code(413).send({ error: 'Resume file exceeds the 5 MB limit.' });
+        }
       } else {
         const val = String(part.value ?? '').trim();
         if (part.fieldname === 'label') label = val.slice(0, 120);

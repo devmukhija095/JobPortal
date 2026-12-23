@@ -41,6 +41,39 @@ export function isSafePublicHttpUrl(rawUrl: string): boolean {
   }
 }
 
+export async function safeFetchPublicUrl(
+  rawUrl: string,
+  init: RequestInit = {},
+  options: { fetchFn?: FetchLike; timeoutMs?: number; maxRedirects?: number } = {},
+): Promise<Response> {
+  const fetchFn = options.fetchFn ?? fetch;
+  const maxRedirects = Math.max(0, Math.min(5, options.maxRedirects ?? 3));
+  let currentUrl = rawUrl;
+
+  for (let hop = 0; hop <= maxRedirects; hop++) {
+    if (!isSafePublicHttpUrl(currentUrl)) {
+      throw new Error(`Blocked unsafe URL destination: ${currentUrl}`);
+    }
+    const res = await fetchFn(currentUrl, {
+      ...init,
+      redirect: 'manual',
+      signal: options.timeoutMs ? AbortSignal.timeout(options.timeoutMs) : init.signal,
+    });
+    if (res.status >= 300 && res.status < 400) {
+      const location = res.headers.get('location');
+      if (!location) return res;
+      const nextUrl = new URL(location, currentUrl).toString();
+      if (!isSafePublicHttpUrl(nextUrl)) {
+        throw new Error(`Blocked unsafe redirect destination: ${nextUrl}`);
+      }
+      currentUrl = nextUrl;
+      continue;
+    }
+    return res;
+  }
+  throw new Error('Too many redirects.');
+}
+
 function stripHtml(raw: string): string {
   return raw
     .replace(/<style[\s\S]*?<\/style>/gi, ' ')
@@ -554,11 +587,11 @@ export async function findCompanyPublicHiringEmails(params: {
     const target = `${origin}${p}`;
     checkedUrls.push(target);
     try {
-      const res = await fetchFn(target, {
-        headers: { 'User-Agent': 'ApplyPilot/1.0' },
-        redirect: 'follow',
-        signal: AbortSignal.timeout(6_000),
-      });
+      const res = await safeFetchPublicUrl(
+        target,
+        { headers: { 'User-Agent': 'ApplyPilot/1.0' } },
+        { fetchFn, timeoutMs: 6_000, maxRedirects: 3 },
+      );
       if (!res.ok) continue;
       const html = (await res.text()).slice(0, 120_000);
       const mailtos = Array.from(html.matchAll(/href=["'](mailto:[^"']+)["']/gi)).map((m) => m[1]!);
@@ -595,11 +628,11 @@ export async function checkJobLinkHealth(params: {
   }
   const fetchFn = params.fetchFn ?? fetch;
   try {
-    const res = await fetchFn(params.url, {
-      headers: { 'User-Agent': 'ApplyPilot/1.0' },
-      redirect: 'follow',
-      signal: AbortSignal.timeout(6_000),
-    });
+    const res = await safeFetchPublicUrl(
+      params.url,
+      { headers: { 'User-Agent': 'ApplyPilot/1.0' } },
+      { fetchFn, timeoutMs: 6_000, maxRedirects: 3 },
+    );
     if (res.status === 404 || res.status === 410) {
       return { alive: false, status: res.status, reason: `Job posting removed (HTTP ${res.status}).` };
     }
@@ -631,6 +664,9 @@ export function parseJobAlertEmails(params: {
   messages: Array<{ from: string; subject: string; textPreview: string; date: Date }>;
   profile: CandidateProfile;
   excludeEmails?: string[];
+  maxJobAgeDays?: number;
+  minExpectedInrLpa?: number;
+  minExpectedUsdAnnual?: number;
 }): { jobs: DiscoveredJobItem[]; directEmails: ExtractedOutreachLead[] } {
   const seenUrls = new Set<string>();
   const jobs: DiscoveredJobItem[] = [];
@@ -707,6 +743,11 @@ export function parseJobAlertEmails(params: {
           postedAt: Number.isNaN(msg.date.getTime()) ? null : msg.date.toISOString(),
         },
         params.profile,
+        {
+          maxJobAgeDays: params.maxJobAgeDays,
+          minExpectedInrLpa: params.minExpectedInrLpa,
+          minExpectedUsdAnnual: params.minExpectedUsdAnnual,
+        },
       );
       if (built) jobs.push(built);
     }

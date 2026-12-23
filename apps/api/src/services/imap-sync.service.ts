@@ -431,6 +431,9 @@ export async function syncJobAlertEmails(params: {
       messages,
       profile,
       excludeEmails: [params.user.email, profile.email, settings.fromEmail].filter(Boolean),
+      maxJobAgeDays: settings.maxJobAgeDays,
+      minExpectedInrLpa: settings.minExpectedInrLpa,
+      minExpectedUsdAnnual: settings.minExpectedUsdAnnual,
     });
     return {
       ok: true,

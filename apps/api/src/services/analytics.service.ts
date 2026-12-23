@@ -55,7 +55,7 @@ export function buildWeeklyAnalytics(params: {
     }
     if (item.status === 'sent') b.sent++;
     if (item.status === 'failed') b.failed++;
-    if (item.replyStatus === 'replied') b.replied++;
+    if (item.replyStatus === 'replied' && item.replyCategory !== 'ooo') b.replied++;
     if (item.replyCategory === 'interview_invite') b.interviews++;
     if (item.replyStatus === 'bounced') b.bounced++;
   };
@@ -68,12 +68,14 @@ export function buildWeeklyAnalytics(params: {
 
   let totalSent = 0;
   let totalReplied = 0;
+  let totalOoo = 0;
   let totalInterviews = 0;
   let totalBounced = 0;
 
   for (const item of recentSent) {
     if (item.status === 'sent') totalSent++;
-    if (item.replyStatus === 'replied') totalReplied++;
+    if (item.replyStatus === 'replied' && item.replyCategory === 'ooo') totalOoo++;
+    else if (item.replyStatus === 'replied') totalReplied++;
     if (item.replyCategory === 'interview_invite') totalInterviews++;
     if (item.replyStatus === 'bounced') totalBounced++;
 
@@ -123,6 +125,7 @@ export function buildWeeklyAnalytics(params: {
     totals: {
       sent: totalSent,
       replied: totalReplied,
+      ooo: totalOoo,
       interviews: totalInterviews,
       bounced: totalBounced,
       replyRatePct: totalSent > 0 ? Math.round((totalReplied / totalSent) * 1000) / 10 : 0,

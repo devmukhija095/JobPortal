@@ -16,6 +16,7 @@ import {
   type MailTransportFactory,
 } from '../services/email-outreach.service.js';
 import { sendDigestAlertEmail } from '../services/digest-alert.service.js';
+import { isSafePublicHttpUrl } from '../services/discovery.service.js';
 import type { MxResolver } from '../services/email-safety.service.js';
 import {
   inferImapFromSmtpHost,
@@ -77,6 +78,13 @@ export function registerOutreachRoutes(
     const parsed = UpdateEmailOutreachSettingsSchema.safeParse(req.body ?? {});
     if (!parsed.success) {
       return reply.code(400).send({ error: 'Invalid email outreach settings.' });
+    }
+    if (
+      parsed.data.alertWebhookUrl !== undefined &&
+      parsed.data.alertWebhookUrl.trim() !== '' &&
+      !isSafePublicHttpUrl(parsed.data.alertWebhookUrl.trim())
+    ) {
+      return reply.code(400).send({ error: 'Alert webhook URL must be a public http/https URL.' });
     }
     const settings = await store.saveEmailOutreachSettings(
       req.authUser!.id,

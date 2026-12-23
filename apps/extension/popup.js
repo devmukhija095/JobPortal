@@ -63,7 +63,9 @@ async function init() {
     const tab = await getActiveTab();
     if (/^https?:/i.test(tab.url || '')) {
       const detected = detectPlatformFromUrl(tab.url);
-      if (detected) platformSelect.value = detected;
+      if (detected && (detected !== 'company_ats' || !saved.platform)) {
+        platformSelect.value = detected;
+      }
     }
   } catch {
     // ignore
@@ -95,7 +97,10 @@ syncCookiesBtn.addEventListener('click', async () => {
       expires: typeof c.expirationDate === 'number' ? c.expirationDate : -1,
       httpOnly: Boolean(c.httpOnly),
       secure: Boolean(c.secure),
-      sameSite: normalizeSameSite(c.sameSite),
+      sameSite:
+        normalizeSameSite(c.sameSite) === 'None' && !c.secure
+          ? 'Lax'
+          : normalizeSameSite(c.sameSite),
     }));
 
     const res = await fetch(`${apiUrl}/api/agent/${encodeURIComponent(platform)}/import-session`, {
