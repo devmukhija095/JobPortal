@@ -1,4 +1,4 @@
-import { Briefcase, Compass, LogOut, Menu, UserCircle2, X } from 'lucide-react';
+import { Briefcase, Compass, LogOut, Mail, Menu, UserCircle2, X } from 'lucide-react';
 import { motion } from 'motion/react';
 import { useState, type ReactNode } from 'react';
 import { NavLink } from 'react-router-dom';
@@ -6,7 +6,7 @@ import { springs } from '../lib/motion-tokens';
 import type { PlatformName } from '../types';
 import { BrandLockup } from './BrandMark';
 
-export type AppStep = 'profile' | 'platforms' | 'workspace';
+export type AppStep = 'profile' | 'platforms' | 'workspace' | 'outreach';
 
 interface AppShellProps {
   email: string;
@@ -62,6 +62,12 @@ export function StepHeader({
       badge: totalAppliedCount > 0 ? `${totalAppliedCount}` : undefined,
       icon: Briefcase,
       disabled: !selectedPlatform,
+    },
+    {
+      id: 'outreach',
+      to: '/outreach',
+      label: 'Email Outreach',
+      icon: Mail,
     },
   ];
 

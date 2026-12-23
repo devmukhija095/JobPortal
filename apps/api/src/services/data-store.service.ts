@@ -14,16 +14,28 @@ import {
   type ApplyRun,
   type AuthUser,
   type CandidateProfile,
+  type DecryptedEmailOutreachSettings,
+  type EmailOutreachItem,
+  type EmailOutreachSettingsStored,
+  type EmailOutreachSettingsView,
+  type EmailOutreachSourceType,
+  type EmailOutreachStatus,
+  type EmailSendMode,
   type JobOpening,
   type JobStatus,
   type PlatformConnection,
   type PlatformName,
 } from '../types.js';
 import {
+  DEFAULT_OUTREACH_BODY,
+  DEFAULT_OUTREACH_SUBJECT,
   decryptSecret,
+  defaultEmailOutreachSettingsView,
   defaultProfile,
   encryptSecret,
   hashPassword,
+  mapEmailOutreachItemRow,
+  mapEmailOutreachSettingsView,
   mapEventRow,
   mapJobRow,
   mapProfileRow,
@@ -31,6 +43,7 @@ import {
   mapTrainedAnswerRow,
   maskSecret,
   normalizeAgentProvider,
+  normalizeEmailSendMode,
   normalizePlatform,
   signAuthToken,
   toIsoString,
@@ -59,6 +72,8 @@ interface LocalDbSchema {
   events: ApplyEvent[];
   agentConfigs?: AgentUserConfigStored[];
   trainedAnswers?: AgentTrainedAnswer[];
+  emailOutreachSettings?: EmailOutreachSettingsStored[];
+  emailOutreachItems?: EmailOutreachItem[];
 }
 
 const EMPTY_DB: LocalDbSchema = {
@@ -70,6 +85,8 @@ const EMPTY_DB: LocalDbSchema = {
   events: [],
   agentConfigs: [],
   trainedAnswers: [],
+  emailOutreachSettings: [],
+  emailOutreachItems: [],
 };
 
 export class DataStoreService {
@@ -166,6 +183,8 @@ export class DataStoreService {
         events: parsed.events ?? [],
         agentConfigs: parsed.agentConfigs ?? [],
         trainedAnswers: parsed.trainedAnswers ?? [],
+        emailOutreachSettings: parsed.emailOutreachSettings ?? [],
+        emailOutreachItems: parsed.emailOutreachItems ?? [],
       };
     } catch {
       return structuredClone(EMPTY_DB);
@@ -1445,5 +1464,574 @@ export class DataStoreService {
       db.trainedAnswers = list.filter((r) => !(r.userId === userId && r.id === id));
       return db.trainedAnswers.length !== before;
     });
+  }
+
+  // ---- Email Outreach Settings & Queue ----
+
+  async getEmailOutreachSettingsView(
+    userId: string,
+    fallbackEmail = '',
+  ): Promise<EmailOutreachSettingsView> {
+    if (this.mode === 'postgres') {
+      return this.postgres!.getEmailOutreachSettingsView(userId, fallbackEmail);
+    }
+    if (this.mode === 'supabase') {
+      const sb = this.createServiceSupabase();
+      const { data } = await sb
+        .from('email_outreach_settings')
+        .select('*')
+        .eq('user_id', userId)
+        .maybeSingle();
+      if (!data) return defaultEmailOutreachSettingsView(fallbackEmail);
+      return mapEmailOutreachSettingsView(data as Record<string, unknown>);
+    }
+
+    const db = await this.readLocalDb();
+    const entry = (db.emailOutreachSettings ?? []).find((s) => s.userId === userId);
+    if (!entry) return defaultEmailOutreachSettingsView(fallbackEmail);
+    const plainPass = decryptSecret(entry.encryptedSmtpPass);
+    const fromEmail = entry.fromEmail || entry.smtpUser || fallbackEmail;
+    return {
+      smtpHost: entry.smtpHost,
+      smtpPort: entry.smtpPort,
+      smtpSecure: entry.smtpSecure,
+      smtpUser: entry.smtpUser,
+      hasSmtpPassword: Boolean(plainPass),
+      smtpPasswordPreview: maskSecret(plainPass),
+      fromName: entry.fromName,
+      fromEmail,
+      templateSubject: entry.templateSubject || DEFAULT_OUTREACH_SUBJECT,
+      templateBody: entry.templateBody || DEFAULT_OUTREACH_BODY,
+      sendMode: normalizeEmailSendMode(entry.sendMode),
+      dailyLimit: entry.dailyLimit,
+      minDelaySeconds: entry.minDelaySeconds,
+      useLlmPersonalize: entry.useLlmPersonalize,
+      attachResume: entry.attachResume,
+      isConfigured: Boolean(entry.smtpHost && entry.smtpUser && plainPass && fromEmail),
+      updatedAt: entry.updatedAt,
+    };
+  }
+
+  async getDecryptedEmailOutreachSettings(
+    userId: string,
+    fallbackEmail = '',
+  ): Promise<DecryptedEmailOutreachSettings> {
+    if (this.mode === 'postgres') {
+      return this.postgres!.getDecryptedEmailOutreachSettings(userId, fallbackEmail);
+    }
+    if (this.mode === 'supabase') {
+      const sb = this.createServiceSupabase();
+      const { data } = await sb
+        .from('email_outreach_settings')
+        .select('*')
+        .eq('user_id', userId)
+        .maybeSingle();
+      if (!data) return { ...defaultEmailOutreachSettingsView(fallbackEmail), smtpPass: '' };
+      const view = mapEmailOutreachSettingsView(data as Record<string, unknown>);
+      return {
+        ...view,
+        smtpPass: decryptSecret(String((data as Record<string, unknown>).encrypted_smtp_pass ?? '')),
+      };
+    }
+
+    const db = await this.readLocalDb();
+    const entry = (db.emailOutreachSettings ?? []).find((s) => s.userId === userId);
+    if (!entry) return { ...defaultEmailOutreachSettingsView(fallbackEmail), smtpPass: '' };
+    const plainPass = decryptSecret(entry.encryptedSmtpPass);
+    const fromEmail = entry.fromEmail || entry.smtpUser || fallbackEmail;
+    return {
+      smtpHost: entry.smtpHost,
+      smtpPort: entry.smtpPort,
+      smtpSecure: entry.smtpSecure,
+      smtpUser: entry.smtpUser,
+      hasSmtpPassword: Boolean(plainPass),
+      smtpPasswordPreview: maskSecret(plainPass),
+      fromName: entry.fromName,
+      fromEmail,
+      templateSubject: entry.templateSubject || DEFAULT_OUTREACH_SUBJECT,
+      templateBody: entry.templateBody || DEFAULT_OUTREACH_BODY,
+      sendMode: normalizeEmailSendMode(entry.sendMode),
+      dailyLimit: entry.dailyLimit,
+      minDelaySeconds: entry.minDelaySeconds,
+      useLlmPersonalize: entry.useLlmPersonalize,
+      attachResume: entry.attachResume,
+      isConfigured: Boolean(entry.smtpHost && entry.smtpUser && plainPass && fromEmail),
+      updatedAt: entry.updatedAt,
+      smtpPass: plainPass,
+    };
+  }
+
+  async saveEmailOutreachSettings(
+    userId: string,
+    input: {
+      smtpHost?: string;
+      smtpPort?: number;
+      smtpSecure?: boolean;
+      smtpUser?: string;
+      smtpPass?: string;
+      clearPassword?: boolean;
+      fromName?: string;
+      fromEmail?: string;
+      templateSubject?: string;
+      templateBody?: string;
+      sendMode?: EmailSendMode;
+      dailyLimit?: number;
+      minDelaySeconds?: number;
+      useLlmPersonalize?: boolean;
+      attachResume?: boolean;
+    },
+    fallbackEmail = '',
+  ): Promise<EmailOutreachSettingsView> {
+    if (this.mode === 'postgres') {
+      return this.postgres!.saveEmailOutreachSettings(userId, input, fallbackEmail);
+    }
+    const now = new Date().toISOString();
+
+    if (this.mode === 'supabase') {
+      const sb = this.createServiceSupabase();
+      const { data: existing } = await sb
+        .from('email_outreach_settings')
+        .select('*')
+        .eq('user_id', userId)
+        .maybeSingle();
+      let encryptedSmtpPass = String(existing?.encrypted_smtp_pass ?? '');
+      if (input.clearPassword) {
+        encryptedSmtpPass = '';
+      } else if (typeof input.smtpPass === 'string' && input.smtpPass.trim()) {
+        encryptedSmtpPass = encryptSecret(input.smtpPass.trim());
+      }
+      const smtpHost =
+        input.smtpHost !== undefined ? input.smtpHost.trim() : String(existing?.smtp_host ?? '');
+      const smtpPort =
+        input.smtpPort !== undefined ? input.smtpPort : Number(existing?.smtp_port ?? 465) || 465;
+      const smtpSecure =
+        input.smtpSecure !== undefined
+          ? input.smtpSecure
+          : existing
+            ? Boolean(existing.smtp_secure)
+            : true;
+      const smtpUser =
+        input.smtpUser !== undefined
+          ? input.smtpUser.trim()
+          : String(existing?.smtp_user ?? fallbackEmail);
+      const fromName =
+        input.fromName !== undefined ? input.fromName.trim() : String(existing?.from_name ?? '');
+      const fromEmail =
+        input.fromEmail !== undefined
+          ? input.fromEmail.trim()
+          : String(existing?.from_email ?? (smtpUser || fallbackEmail));
+      const templateSubject =
+        input.templateSubject !== undefined
+          ? input.templateSubject.trim() || DEFAULT_OUTREACH_SUBJECT
+          : String(existing?.template_subject ?? '') || DEFAULT_OUTREACH_SUBJECT;
+      const templateBody =
+        input.templateBody !== undefined
+          ? input.templateBody.trim() || DEFAULT_OUTREACH_BODY
+          : String(existing?.template_body ?? '') || DEFAULT_OUTREACH_BODY;
+      const payload = {
+        user_id: userId,
+        smtp_host: smtpHost,
+        smtp_port: smtpPort,
+        smtp_secure: smtpSecure,
+        smtp_user: smtpUser,
+        encrypted_smtp_pass: encryptedSmtpPass,
+        from_name: fromName,
+        from_email: fromEmail,
+        template_subject: templateSubject,
+        template_body: templateBody,
+        send_mode: normalizeEmailSendMode(input.sendMode ?? existing?.send_mode),
+        daily_limit: Math.max(
+          1,
+          Math.min(200, input.dailyLimit ?? Number(existing?.daily_limit ?? 20)),
+        ),
+        min_delay_seconds: Math.max(
+          0,
+          Math.min(300, input.minDelaySeconds ?? Number(existing?.min_delay_seconds ?? 15)),
+        ),
+        use_llm_personalize:
+          input.useLlmPersonalize !== undefined
+            ? input.useLlmPersonalize
+            : existing
+              ? Boolean(existing.use_llm_personalize)
+              : true,
+        attach_resume:
+          input.attachResume !== undefined
+            ? input.attachResume
+            : existing
+              ? Boolean(existing.attach_resume)
+              : true,
+        updated_at: now,
+      };
+      const { error } = await sb.from('email_outreach_settings').upsert(payload);
+      if (error) throw new Error(error.message);
+      return mapEmailOutreachSettingsView(payload as Record<string, unknown>);
+    }
+
+    return this.mutateLocalDb((db) => {
+      const list = db.emailOutreachSettings ?? (db.emailOutreachSettings = []);
+      let entry = list.find((s) => s.userId === userId);
+      let encryptedSmtpPass = entry?.encryptedSmtpPass ?? '';
+      if (input.clearPassword) {
+        encryptedSmtpPass = '';
+      } else if (typeof input.smtpPass === 'string' && input.smtpPass.trim()) {
+        encryptedSmtpPass = encryptSecret(input.smtpPass.trim());
+      }
+
+      if (!entry) {
+        const smtpUser = input.smtpUser?.trim() ?? fallbackEmail;
+        entry = {
+          userId,
+          smtpHost: input.smtpHost?.trim() ?? '',
+          smtpPort: input.smtpPort ?? 465,
+          smtpSecure: input.smtpSecure ?? true,
+          smtpUser,
+          encryptedSmtpPass,
+          fromName: input.fromName?.trim() ?? '',
+          fromEmail: input.fromEmail?.trim() || smtpUser,
+          templateSubject: input.templateSubject?.trim() || DEFAULT_OUTREACH_SUBJECT,
+          templateBody: input.templateBody?.trim() || DEFAULT_OUTREACH_BODY,
+          sendMode: normalizeEmailSendMode(input.sendMode),
+          dailyLimit: Math.max(1, Math.min(200, input.dailyLimit ?? 20)),
+          minDelaySeconds: Math.max(0, Math.min(300, input.minDelaySeconds ?? 15)),
+          useLlmPersonalize: input.useLlmPersonalize ?? true,
+          attachResume: input.attachResume ?? true,
+          updatedAt: now,
+        };
+        list.push(entry);
+      } else {
+        if (input.smtpHost !== undefined) entry.smtpHost = input.smtpHost.trim();
+        if (input.smtpPort !== undefined) entry.smtpPort = input.smtpPort;
+        if (input.smtpSecure !== undefined) entry.smtpSecure = input.smtpSecure;
+        if (input.smtpUser !== undefined) entry.smtpUser = input.smtpUser.trim();
+        entry.encryptedSmtpPass = encryptedSmtpPass;
+        if (input.fromName !== undefined) entry.fromName = input.fromName.trim();
+        if (input.fromEmail !== undefined) entry.fromEmail = input.fromEmail.trim();
+        if (input.templateSubject !== undefined) {
+          entry.templateSubject = input.templateSubject.trim() || DEFAULT_OUTREACH_SUBJECT;
+        }
+        if (input.templateBody !== undefined) {
+          entry.templateBody = input.templateBody.trim() || DEFAULT_OUTREACH_BODY;
+        }
+        if (input.sendMode !== undefined) entry.sendMode = normalizeEmailSendMode(input.sendMode);
+        if (input.dailyLimit !== undefined) {
+          entry.dailyLimit = Math.max(1, Math.min(200, input.dailyLimit));
+        }
+        if (input.minDelaySeconds !== undefined) {
+          entry.minDelaySeconds = Math.max(0, Math.min(300, input.minDelaySeconds));
+        }
+        if (input.useLlmPersonalize !== undefined) {
+          entry.useLlmPersonalize = input.useLlmPersonalize;
+        }
+        if (input.attachResume !== undefined) entry.attachResume = input.attachResume;
+        entry.updatedAt = now;
+      }
+
+      const plainPass = decryptSecret(entry.encryptedSmtpPass);
+      const fromEmail = entry.fromEmail || entry.smtpUser || fallbackEmail;
+      return {
+        smtpHost: entry.smtpHost,
+        smtpPort: entry.smtpPort,
+        smtpSecure: entry.smtpSecure,
+        smtpUser: entry.smtpUser,
+        hasSmtpPassword: Boolean(plainPass),
+        smtpPasswordPreview: maskSecret(plainPass),
+        fromName: entry.fromName,
+        fromEmail,
+        templateSubject: entry.templateSubject || DEFAULT_OUTREACH_SUBJECT,
+        templateBody: entry.templateBody || DEFAULT_OUTREACH_BODY,
+        sendMode: normalizeEmailSendMode(entry.sendMode),
+        dailyLimit: entry.dailyLimit,
+        minDelaySeconds: entry.minDelaySeconds,
+        useLlmPersonalize: entry.useLlmPersonalize,
+        attachResume: entry.attachResume,
+        isConfigured: Boolean(entry.smtpHost && entry.smtpUser && plainPass && fromEmail),
+        updatedAt: entry.updatedAt,
+      };
+    });
+  }
+
+  async listEmailOutreachItems(
+    userId: string,
+    status?: EmailOutreachStatus,
+  ): Promise<EmailOutreachItem[]> {
+    if (this.mode === 'postgres') {
+      return this.postgres!.listEmailOutreachItems(userId, status);
+    }
+    if (this.mode === 'supabase') {
+      const sb = this.createServiceSupabase();
+      let query = sb
+        .from('email_outreach_items')
+        .select('*')
+        .eq('user_id', userId)
+        .order('created_at', { ascending: false });
+      if (status) query = query.eq('status', status);
+      const { data } = await query;
+      return (data ?? []).map((r) => mapEmailOutreachItemRow(r as Record<string, unknown>));
+    }
+
+    const db = await this.readLocalDb();
+    return (db.emailOutreachItems ?? [])
+      .filter((item) => item.userId === userId && (!status || item.status === status))
+      .sort((a, b) => b.createdAt.localeCompare(a.createdAt));
+  }
+
+  async getEmailOutreachItem(userId: string, id: string): Promise<EmailOutreachItem | null> {
+    if (this.mode === 'postgres') {
+      return this.postgres!.getEmailOutreachItem(userId, id);
+    }
+    if (this.mode === 'supabase') {
+      const sb = this.createServiceSupabase();
+      const { data } = await sb
+        .from('email_outreach_items')
+        .select('*')
+        .eq('user_id', userId)
+        .eq('id', id)
+        .maybeSingle();
+      return data ? mapEmailOutreachItemRow(data as Record<string, unknown>) : null;
+    }
+
+    const db = await this.readLocalDb();
+    return (db.emailOutreachItems ?? []).find((item) => item.userId === userId && item.id === id) ?? null;
+  }
+
+  async createEmailOutreachItems(
+    userId: string,
+    items: Array<{
+      platform: PlatformName;
+      sourceType: EmailOutreachSourceType;
+      sourceUrl: string;
+      sourceSnippet: string;
+      recipientEmail: string;
+      recipientName: string;
+      company: string;
+      role: string;
+      subject: string;
+      body: string;
+      status?: EmailOutreachStatus;
+      usedLlm: boolean;
+    }>,
+  ): Promise<{ added: EmailOutreachItem[]; skippedDuplicates: string[] }> {
+    if (this.mode === 'postgres') {
+      return this.postgres!.createEmailOutreachItems(userId, items);
+    }
+    const now = new Date().toISOString();
+
+    if (this.mode === 'supabase') {
+      const sb = this.createServiceSupabase();
+      const { data: existingRows } = await sb
+        .from('email_outreach_items')
+        .select('recipient_email')
+        .eq('user_id', userId);
+      const seen = new Set(
+        (existingRows ?? []).map((r) =>
+          String((r as Record<string, unknown>).recipient_email ?? '').trim().toLowerCase(),
+        ),
+      );
+      const added: EmailOutreachItem[] = [];
+      const skippedDuplicates: string[] = [];
+
+      for (const item of items) {
+        const email = item.recipientEmail.trim().toLowerCase();
+        if (!email) continue;
+        if (seen.has(email)) {
+          skippedDuplicates.push(email);
+          continue;
+        }
+        seen.add(email);
+        const { data, error } = await sb
+          .from('email_outreach_items')
+          .insert({
+            id: crypto.randomUUID(),
+            user_id: userId,
+            platform: item.platform,
+            source_type: item.sourceType,
+            source_url: item.sourceUrl,
+            source_snippet: item.sourceSnippet,
+            recipient_email: email,
+            recipient_name: item.recipientName,
+            company: item.company,
+            role: item.role,
+            subject: item.subject,
+            body: item.body,
+            status: item.status ?? 'draft',
+            used_llm: item.usedLlm,
+            attached_resume_name: '',
+            error_message: '',
+            sent_at: null,
+            created_at: now,
+            updated_at: now,
+          })
+          .select('*')
+          .single();
+        if (error) {
+          skippedDuplicates.push(email);
+          continue;
+        }
+        added.push(mapEmailOutreachItemRow(data as Record<string, unknown>));
+      }
+      return { added, skippedDuplicates };
+    }
+
+    return this.mutateLocalDb((db) => {
+      const list = db.emailOutreachItems ?? (db.emailOutreachItems = []);
+      const seen = new Set(
+        list
+          .filter((item) => item.userId === userId)
+          .map((item) => item.recipientEmail.trim().toLowerCase()),
+      );
+      const added: EmailOutreachItem[] = [];
+      const skippedDuplicates: string[] = [];
+
+      for (const item of items) {
+        const email = item.recipientEmail.trim().toLowerCase();
+        if (!email) continue;
+        if (seen.has(email)) {
+          skippedDuplicates.push(email);
+          continue;
+        }
+        seen.add(email);
+        const created: EmailOutreachItem = {
+          id: crypto.randomUUID(),
+          userId,
+          platform: item.platform,
+          sourceType: item.sourceType,
+          sourceUrl: item.sourceUrl,
+          sourceSnippet: item.sourceSnippet,
+          recipientEmail: email,
+          recipientName: item.recipientName,
+          company: item.company,
+          role: item.role,
+          subject: item.subject,
+          body: item.body,
+          status: item.status ?? 'draft',
+          usedLlm: item.usedLlm,
+          attachedResumeName: '',
+          errorMessage: '',
+          sentAt: null,
+          createdAt: now,
+          updatedAt: now,
+        };
+        list.push(created);
+        added.push(created);
+      }
+
+      return { added, skippedDuplicates };
+    });
+  }
+
+  async updateEmailOutreachItem(
+    userId: string,
+    id: string,
+    patch: Partial<
+      Pick<
+        EmailOutreachItem,
+        | 'recipientName'
+        | 'company'
+        | 'role'
+        | 'subject'
+        | 'body'
+        | 'status'
+        | 'usedLlm'
+        | 'attachedResumeName'
+        | 'errorMessage'
+        | 'sentAt'
+      >
+    >,
+  ): Promise<EmailOutreachItem | null> {
+    if (this.mode === 'postgres') {
+      return this.postgres!.updateEmailOutreachItem(userId, id, patch);
+    }
+    const now = new Date().toISOString();
+
+    if (this.mode === 'supabase') {
+      const sb = this.createServiceSupabase();
+      const updates: Record<string, unknown> = { updated_at: now };
+      if (patch.recipientName !== undefined) updates.recipient_name = patch.recipientName;
+      if (patch.company !== undefined) updates.company = patch.company;
+      if (patch.role !== undefined) updates.role = patch.role;
+      if (patch.subject !== undefined) updates.subject = patch.subject;
+      if (patch.body !== undefined) updates.body = patch.body;
+      if (patch.status !== undefined) updates.status = patch.status;
+      if (patch.usedLlm !== undefined) updates.used_llm = patch.usedLlm;
+      if (patch.attachedResumeName !== undefined) {
+        updates.attached_resume_name = patch.attachedResumeName;
+      }
+      if (patch.errorMessage !== undefined) updates.error_message = patch.errorMessage;
+      if (patch.sentAt !== undefined) updates.sent_at = patch.sentAt;
+      const { data } = await sb
+        .from('email_outreach_items')
+        .update(updates)
+        .eq('user_id', userId)
+        .eq('id', id)
+        .select('*')
+        .maybeSingle();
+      return data ? mapEmailOutreachItemRow(data as Record<string, unknown>) : null;
+    }
+
+    return this.mutateLocalDb((db) => {
+      const item = (db.emailOutreachItems ?? []).find((x) => x.userId === userId && x.id === id);
+      if (!item) return null;
+      if (patch.recipientName !== undefined) item.recipientName = patch.recipientName;
+      if (patch.company !== undefined) item.company = patch.company;
+      if (patch.role !== undefined) item.role = patch.role;
+      if (patch.subject !== undefined) item.subject = patch.subject;
+      if (patch.body !== undefined) item.body = patch.body;
+      if (patch.status !== undefined) item.status = patch.status;
+      if (patch.usedLlm !== undefined) item.usedLlm = patch.usedLlm;
+      if (patch.attachedResumeName !== undefined) {
+        item.attachedResumeName = patch.attachedResumeName;
+      }
+      if (patch.errorMessage !== undefined) item.errorMessage = patch.errorMessage;
+      if (patch.sentAt !== undefined) item.sentAt = patch.sentAt;
+      item.updatedAt = now;
+      return item;
+    });
+  }
+
+  async deleteEmailOutreachItem(userId: string, id: string): Promise<boolean> {
+    if (this.mode === 'postgres') {
+      return this.postgres!.deleteEmailOutreachItem(userId, id);
+    }
+    if (this.mode === 'supabase') {
+      const sb = this.createServiceSupabase();
+      const { error, count } = await sb
+        .from('email_outreach_items')
+        .delete({ count: 'exact' })
+        .eq('user_id', userId)
+        .eq('id', id);
+      if (error) throw new Error(error.message);
+      return (count ?? 0) > 0;
+    }
+
+    return this.mutateLocalDb((db) => {
+      const list = db.emailOutreachItems ?? [];
+      const before = list.length;
+      db.emailOutreachItems = list.filter((x) => !(x.userId === userId && x.id === id));
+      return db.emailOutreachItems.length !== before;
+    });
+  }
+
+  async countSentEmailOutreachSince(userId: string, sinceIso: string): Promise<number> {
+    if (this.mode === 'postgres') {
+      return this.postgres!.countSentEmailOutreachSince(userId, sinceIso);
+    }
+    if (this.mode === 'supabase') {
+      const sb = this.createServiceSupabase();
+      const { count } = await sb
+        .from('email_outreach_items')
+        .select('id', { count: 'exact', head: true })
+        .eq('user_id', userId)
+        .eq('status', 'sent')
+        .gte('sent_at', sinceIso);
+      return Number(count ?? 0);
+    }
+
+    const db = await this.readLocalDb();
+    return (db.emailOutreachItems ?? []).filter(
+      (item) =>
+        item.userId === userId &&
+        item.status === 'sent' &&
+        Boolean(item.sentAt && item.sentAt >= sinceIso),
+    ).length;
   }
 }

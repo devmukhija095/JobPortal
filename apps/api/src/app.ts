@@ -13,8 +13,10 @@ import { registerPlatformRoutes } from './routes/platforms.routes.js';
 import { registerProfileRoutes } from './routes/profile.routes.js';
 import { registerRunnerRoutes } from './routes/runner.routes.js';
 import { registerAgentRoutes } from './routes/agent.routes.js';
+import { registerOutreachRoutes } from './routes/outreach.routes.js';
 import { BrowserAgentService } from './services/browser-agent.service.js';
 import { DataStoreService } from './services/data-store.service.js';
+import type { MailTransportFactory } from './services/email-outreach.service.js';
 import type { PgPoolLike } from './services/postgres-store.service.js';
 import { PlaywrightRunnerService } from './services/playwright-runner.service.js';
 
@@ -49,12 +51,14 @@ export interface BuildAppOptions {
   databaseUrl?: string;
   pgPool?: PgPoolLike;
   webDistDir?: string;
+  mailTransportFactory?: MailTransportFactory;
 }
 
 export async function buildApp(options: BuildAppOptions = {}): Promise<{
   app: FastifyInstance;
   store: DataStoreService;
   runner: PlaywrightRunnerService;
+  agent: BrowserAgentService;
 }> {
   const app = Fastify({ logger: options.logger ?? true });
   const store = new DataStoreService({
@@ -95,6 +99,9 @@ export async function buildApp(options: BuildAppOptions = {}): Promise<{
   registerJobRoutes(app, store);
   registerRunnerRoutes(app, store, runner);
   registerAgentRoutes(app, store, agent);
+  registerOutreachRoutes(app, store, agent, {
+    mailTransportFactory: options.mailTransportFactory,
+  });
 
   const webDistDir = options.webDistDir ?? path.join(REPO_ROOT, 'apps', 'web', 'dist');
   if (existsSync(path.join(webDistDir, 'index.html'))) {
@@ -128,5 +135,5 @@ export async function buildApp(options: BuildAppOptions = {}): Promise<{
     await store.close();
   });
 
-  return { app, store, runner };
+  return { app, store, runner, agent };
 }

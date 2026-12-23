@@ -7,8 +7,8 @@ Canonical project instructions for coding agents (Antigravity, Cursor, Claude Co
 **JobPortal (ApplyPilot)** is a full-stack npm workspaces monorepo (`Node >= 20.19.0`) for job search, resume parsing, portal session management, and human-in-the-loop automated job applications across 14 verified platforms.
 
 - **Web (`apps/web`, `@jobportal/web`)**: React 19, Vite 6, TypeScript, Tailwind CSS v4, `react-router-dom` v7, `motion`, `lucide-react`.
-- **API (`apps/api`, `@jobportal/api`)**: Fastify 5, TypeScript (ESM), Zod, Playwright, `pg`, `@supabase/supabase-js`, `@fastify/websocket`, `@fastify/multipart`, `@fastify/static`, `pdf-parse`, `mammoth`.
-- **Database (`supabase/migrations/`)**: 5 SQL migrations (`0001_initial_schema.sql` through `0005_agent_and_sessions.sql`). PostgreSQL mode also auto-creates/updates schema on startup via `postgres-store.service.ts`.
+- **API (`apps/api`, `@jobportal/api`)**: Fastify 5, TypeScript (ESM), Zod, Playwright, `nodemailer`, `pg`, `@supabase/supabase-js`, `@fastify/websocket`, `@fastify/multipart`, `@fastify/static`, `pdf-parse`, `mammoth`.
+- **Database (`supabase/migrations/`)**: 6 SQL migrations (`0001_initial_schema.sql` through `0006_email_outreach.sql`). PostgreSQL mode also auto-creates/updates schema on startup via `postgres-store.service.ts`.
 - **Deploy**: `Dockerfile` (Node 22 + Playwright Chromium, serves built `apps/web/dist` from Fastify on `PORT=4000`) and `railway.json` (healthcheck `/api/health`).
 
 ## 2. Repository Map
@@ -23,6 +23,7 @@ Canonical project instructions for coding agents (Antigravity, Cursor, Claude Co
   - `jobs.routes.ts` — `GET/POST /api/jobs`, `POST /api/jobs/import-csv`, `PATCH/DELETE /api/jobs/:id`
   - `runner.routes.ts` — `GET /api/runner/{status,events}`, `POST /api/runner/{start,resume,skip,stop}`
   - `agent.routes.ts` — `GET/PUT /api/agent/config`, `POST /api/agent/config/test`, `GET/POST /api/agent/training`, `DELETE /api/agent/training/:id`, `GET /api/agent/:platform/ws` (WebSocket), `POST/GET/PATCH/DELETE /api/agent/:platform/...`
+  - `outreach.routes.ts` — `GET/PUT /api/outreach/settings`, `POST /api/outreach/settings/test`, `GET /api/outreach/items`, `POST /api/outreach/items/{manual,import-text,import-csv}`, `POST /api/outreach/scan`, `POST /api/outreach/items/:id/draft`, `PATCH/DELETE /api/outreach/items/:id`, `POST /api/outreach/send`
 - Core services (`services/`):
   - `data-store.service.ts`, `postgres-store.service.ts`, `data-store.helpers.ts`
   - `platform-registry.ts` (14 platform definitions: `linkedin`, `workatastartup`, `instahyre`, `wellfound`, `cutshort`, `weekday`, `naukri`, `indeed`, `iimjobs`, `internshala`, `foundit`, `hirist`, `glassdoor`, `company_ats`)
@@ -32,8 +33,9 @@ Canonical project instructions for coding agents (Antigravity, Cursor, Claude Co
   - `som-dom-indexer.ts` (Set-of-Marks DOM indexer for Vision ReAct loop)
   - `ats-playbooks.ts` (ATS playbooks + honeypot guards)
   - `captcha-detector.ts`
+  - `email-outreach.service.ts` (SMTP presets, `nodemailer` transport, email extraction incl. obfuscated `[at]`/`[dot]` & `mailto:`, junk filtering, template drafting, header-injection guard)
   - `resume-parser.service.ts`
-- Tests: `apps/api/src/__tests__/api.test.ts` (Node built-in test runner via `tsx --test`).
+- Tests: `apps/api/src/__tests__/api.test.ts` and `apps/api/src/__tests__/email-outreach.test.ts` (Node built-in test runner via `tsx --test`).
 
 ### Frontend (`apps/web/src/`)
 - Routes (`App.tsx`):
@@ -42,6 +44,7 @@ Canonical project instructions for coding agents (Antigravity, Cursor, Claude Co
   - `/platforms` → `PlatformSelectPage`
   - `/platform/:platform` → `PlatformAgentStudioPage` (`mode="studio"`)
   - `/platform/:platform/queue` → `WorkspacePage` (`mode="queue"`)
+  - `/outreach` → `EmailOutreachPage` (SMTP settings, template, LinkedIn/page scan, paste/CSV/manual import, draft review & send)
 - Shared components (`components/`): `SplashScreen`, `BrandMark`, `AgentConfigModal`, `AgentTrainingModal`, `PlatformBadge`, `StepHeader`.
 - API client & types: `api/client.ts`, `types.ts`, `lib/motion-tokens.ts`.
 - Tests: `apps/web/src/__tests__/client.test.ts`, `apps/web/src/__tests__/smoke.test.ts`.
@@ -74,7 +77,7 @@ When changing schema or persistence logic, keep parity across all three modes an
 ## 5. Critical Invariants & Pitfalls
 
 - **Human-in-the-loop pauses:** Never bypass `waiting_captcha`, `waiting_login`, or `waiting_review` states, `captcha-detector.ts`, or honeypot guards (`isHoneypotControl` in `ats-playbooks.ts`).
-- **Secrets & BYOK API keys:** `env.LOCAL_AUTH_SECRET` signs local auth tokens **and** derives the AES-256-GCM key (`encryptSecret`/`decryptSecret` in `data-store.helpers.ts`) for users' stored LLM API keys. Never log API keys, auth tokens, cookies, or `storageState` payloads, and always set a strong `LOCAL_AUTH_SECRET` in deployed environments.
+- **Secrets & BYOK API keys:** `env.LOCAL_AUTH_SECRET` signs local auth tokens **and** derives the AES-256-GCM key (`encryptSecret`/`decryptSecret` in `data-store.helpers.ts`) for users' stored LLM API keys and SMTP App Passwords. Never log API keys, SMTP passwords, auth tokens, cookies, or `storageState` payloads, and always set a strong `LOCAL_AUTH_SECRET` in deployed environments.
 - **No machine-local paths or secrets in Git:** Never commit `.env`, `.local-data/`, `*.tsbuildinfo`, `.agents/ecc-install-state.json`, or hardcoded paths like `D:\JobPortal`.
 - **Docker native deps:** `Dockerfile` removes `package-lock.json` before `npm install --include=dev` specifically so Linux optional native binaries (`esbuild`, `lightningcss`, Tailwind oxide, canvas) resolve inside Railway containers. Do not change that without testing a Linux Docker build.
 - **Headless Pop Out:** Linux containers without `DISPLAY`/`WAYLAND_DISPLAY` cannot open desktop browser windows; check `hasDesktopDisplay()` (`config/env.ts`) and keep `/api/health` `capabilities.externalPopout` accurate.

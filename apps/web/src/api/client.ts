@@ -7,11 +7,17 @@ import type {
   AgentTrainedAnswer,
   AuthSession,
   CandidateProfile,
+  EmailOutreachItem,
+  EmailOutreachSendSummary,
+  EmailOutreachSettingsView,
+  EmailOutreachStatus,
+  EmailSendMode,
   JobOpening,
   JobStatus,
   PlatformName,
   PlatformSummary,
   RunnerStateSnapshot,
+  SmtpPreset,
 } from '../types';
 
 const TOKEN_KEY = 'jobportal_session';
@@ -405,4 +411,161 @@ export const api = {
     if (initialUrl) params.set('url', initialUrl);
     return `${proto}//${window.location.host}/api/agent/${platform}/ws?${params.toString()}`;
   },
+
+  // ---- Email Outreach API ----
+
+  outreachGetSettings: () =>
+    request<{
+      settings: EmailOutreachSettingsView;
+      presets: SmtpPreset[];
+      sentToday: number;
+      hasResume: boolean;
+      resumeFilename: string;
+    }>('/api/outreach/settings'),
+
+  outreachSaveSettings: (payload: {
+    smtpHost?: string;
+    smtpPort?: number;
+    smtpSecure?: boolean;
+    smtpUser?: string;
+    smtpPass?: string;
+    clearPassword?: boolean;
+    fromName?: string;
+    fromEmail?: string;
+    templateSubject?: string;
+    templateBody?: string;
+    sendMode?: EmailSendMode;
+    dailyLimit?: number;
+    minDelaySeconds?: number;
+    useLlmPersonalize?: boolean;
+    attachResume?: boolean;
+  }) =>
+    request<{ settings: EmailOutreachSettingsView; presets: SmtpPreset[] }>(
+      '/api/outreach/settings',
+      {
+        method: 'PUT',
+        body: JSON.stringify(payload),
+      },
+    ),
+
+  outreachTestSettings: (payload: {
+    smtpHost?: string;
+    smtpPort?: number;
+    smtpSecure?: boolean;
+    smtpUser?: string;
+    smtpPass?: string;
+    clearPassword?: boolean;
+    fromName?: string;
+    fromEmail?: string;
+    sendSample?: boolean;
+  }) =>
+    request<{ ok: boolean; message: string }>('/api/outreach/settings/test', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    }),
+
+  outreachListItems: (status?: EmailOutreachStatus) =>
+    request<{ items: EmailOutreachItem[]; sentToday: number; dailyLimit: number }>(
+      status ? `/api/outreach/items?status=${encodeURIComponent(status)}` : '/api/outreach/items',
+    ),
+
+  outreachAddManual: (payload: {
+    recipientEmail: string;
+    recipientName?: string;
+    company?: string;
+    role?: string;
+    platform?: PlatformName;
+    sourceUrl?: string;
+    sourceSnippet?: string;
+    useLlm?: boolean;
+    approveNow?: boolean;
+  }) =>
+    request<{ item: EmailOutreachItem; added: EmailOutreachItem[]; skippedDuplicates: string[] }>(
+      '/api/outreach/items/manual',
+      { method: 'POST', body: JSON.stringify(payload) },
+    ),
+
+  outreachImportText: (payload: {
+    text: string;
+    platform?: PlatformName;
+    sourceUrl?: string;
+    defaultRole?: string;
+    defaultCompany?: string;
+    useLlm?: boolean;
+  }) =>
+    request<{
+      foundCount: number;
+      addedCount: number;
+      added: EmailOutreachItem[];
+      skippedDuplicates: string[];
+    }>('/api/outreach/items/import-text', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    }),
+
+  outreachImportCsv: (payload: { csv: string; platform?: PlatformName; useLlm?: boolean }) =>
+    request<{
+      foundCount: number;
+      addedCount: number;
+      added: EmailOutreachItem[];
+      skippedDuplicates: string[];
+    }>('/api/outreach/items/import-csv', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    }),
+
+  outreachScan: (payload: {
+    platform: PlatformName;
+    mode: 'current_page' | 'linkedin_posts';
+    query?: string;
+    maxScrolls?: number;
+    useLlm?: boolean;
+    autoSend?: boolean;
+  }) =>
+    request<{
+      url: string;
+      gate: 'none' | 'login' | 'captcha';
+      gateReason: string;
+      foundCount: number;
+      addedCount: number;
+      added: EmailOutreachItem[];
+      skippedDuplicates: string[];
+      sendSummary?: EmailOutreachSendSummary | null;
+    }>('/api/outreach/scan', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    }),
+
+  outreachRedraft: (id: string, useLlm?: boolean) =>
+    request<{ item: EmailOutreachItem }>(`/api/outreach/items/${encodeURIComponent(id)}/draft`, {
+      method: 'POST',
+      body: JSON.stringify({ useLlm }),
+    }),
+
+  outreachUpdateItem: (
+    id: string,
+    payload: {
+      recipientName?: string;
+      company?: string;
+      role?: string;
+      subject?: string;
+      body?: string;
+      status?: 'draft' | 'approved' | 'skipped';
+    },
+  ) =>
+    request<{ item: EmailOutreachItem }>(`/api/outreach/items/${encodeURIComponent(id)}`, {
+      method: 'PATCH',
+      body: JSON.stringify(payload),
+    }),
+
+  outreachDeleteItem: (id: string) =>
+    request<{ deleted: boolean }>(`/api/outreach/items/${encodeURIComponent(id)}`, {
+      method: 'DELETE',
+    }),
+
+  outreachSend: (payload: { itemIds?: string[]; allowAutoDrafts?: boolean } = {}) =>
+    request<EmailOutreachSendSummary>('/api/outreach/send', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    }),
 };

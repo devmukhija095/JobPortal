@@ -17,6 +17,7 @@ For architecture details, routes, invariants, and coding-agent instructions, see
 3. **Select Platform** (`/platforms`) — Pick any of the 14 platforms, optionally sync/save browser login cookies, and launch its workspace.
 4. **Agent Studio** (`/platform/:platform`) — Interactive live browser cockpit over WebSocket (`/api/agent/:platform/ws`) with Set-of-Marks Vision ReAct loop, ATS playbooks, honeypot guards, and BYOK provider configuration (`builtin`, `claude`, `antigravity`, `cursor`, `openai`, `custom`).
 5. **Queue & Runner** (`/platform/:platform/queue`) — Search openings, add job URLs, or import CSV rows, then run the Playwright assistant with human-in-the-loop pauses (`waiting_captcha`, `waiting_login`, `waiting_review`).
+6. **Email Outreach** (`/outreach`) — Connect your email via **SMTP + App Password** (`nodemailer`: Gmail, Outlook/365, Zoho, Yahoo, or Custom SMTP), save a sample message template, extract hiring emails from **LinkedIn posts**, any **open Studio page**, **pasted posts**, or **CSV**, personalize drafts (template + optional BYOK AI), attach your profile resume, and send with **review-before-send** or **capped auto-send** plus duplicate-recipient protection.
 
 ## Storage Modes
 
@@ -32,6 +33,7 @@ SQL migrations for Supabase/PostgreSQL live in `supabase/migrations/`:
 - `0003_compulsory_platforms.sql`
 - `0004_extended_profile_fields.sql`
 - `0005_agent_and_sessions.sql`
+- `0006_email_outreach.sql`
 
 ## Prerequisites
 

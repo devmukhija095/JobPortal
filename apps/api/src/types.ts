@@ -289,3 +289,174 @@ export const CreateTrainedAnswerSchema = z.object({
   matchMode: z.enum(['contains', 'exact']).optional().default('contains'),
   platformScope: z.union([PlatformSchema, z.literal('global')]).optional().default('global'),
 });
+
+// ---- Email Outreach Types & Schemas ----
+
+export const EmailSendModeSchema = z.enum(['review', 'auto']);
+export type EmailSendMode = z.infer<typeof EmailSendModeSchema>;
+
+export const EmailOutreachStatusSchema = z.enum([
+  'draft',
+  'approved',
+  'sending',
+  'sent',
+  'failed',
+  'skipped',
+]);
+export type EmailOutreachStatus = z.infer<typeof EmailOutreachStatusSchema>;
+
+export const EmailOutreachSourceTypeSchema = z.enum([
+  'linkedin_post',
+  'page_scan',
+  'paste',
+  'csv',
+  'manual',
+]);
+export type EmailOutreachSourceType = z.infer<typeof EmailOutreachSourceTypeSchema>;
+
+export interface SmtpPreset {
+  id: 'gmail' | 'outlook' | 'zoho' | 'yahoo' | 'custom';
+  label: string;
+  host: string;
+  port: number;
+  secure: boolean;
+  note: string;
+}
+
+export interface EmailOutreachSettingsStored {
+  userId: string;
+  smtpHost: string;
+  smtpPort: number;
+  smtpSecure: boolean;
+  smtpUser: string;
+  encryptedSmtpPass: string;
+  fromName: string;
+  fromEmail: string;
+  templateSubject: string;
+  templateBody: string;
+  sendMode: EmailSendMode;
+  dailyLimit: number;
+  minDelaySeconds: number;
+  useLlmPersonalize: boolean;
+  attachResume: boolean;
+  updatedAt: string;
+}
+
+export interface EmailOutreachSettingsView {
+  smtpHost: string;
+  smtpPort: number;
+  smtpSecure: boolean;
+  smtpUser: string;
+  hasSmtpPassword: boolean;
+  smtpPasswordPreview: string;
+  fromName: string;
+  fromEmail: string;
+  templateSubject: string;
+  templateBody: string;
+  sendMode: EmailSendMode;
+  dailyLimit: number;
+  minDelaySeconds: number;
+  useLlmPersonalize: boolean;
+  attachResume: boolean;
+  isConfigured: boolean;
+  updatedAt: string;
+}
+
+export interface DecryptedEmailOutreachSettings extends EmailOutreachSettingsView {
+  smtpPass: string;
+}
+
+export interface EmailOutreachItem {
+  id: string;
+  userId: string;
+  platform: PlatformName;
+  sourceType: EmailOutreachSourceType;
+  sourceUrl: string;
+  sourceSnippet: string;
+  recipientEmail: string;
+  recipientName: string;
+  company: string;
+  role: string;
+  subject: string;
+  body: string;
+  status: EmailOutreachStatus;
+  usedLlm: boolean;
+  attachedResumeName: string;
+  errorMessage: string;
+  sentAt: string | null;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export const UpdateEmailOutreachSettingsSchema = z.object({
+  smtpHost: z.string().trim().max(200).optional(),
+  smtpPort: z.coerce.number().int().min(1).max(65535).optional(),
+  smtpSecure: z.boolean().optional(),
+  smtpUser: z.string().trim().max(200).optional(),
+  smtpPass: z.string().max(400).optional(),
+  clearPassword: z.boolean().optional(),
+  fromName: z.string().trim().max(120).optional(),
+  fromEmail: z.string().trim().max(200).optional(),
+  templateSubject: z.string().trim().max(300).optional(),
+  templateBody: z.string().max(6000).optional(),
+  sendMode: EmailSendModeSchema.optional(),
+  dailyLimit: z.coerce.number().int().min(1).max(200).optional(),
+  minDelaySeconds: z.coerce.number().int().min(0).max(300).optional(),
+  useLlmPersonalize: z.boolean().optional(),
+  attachResume: z.boolean().optional(),
+});
+
+export const TestEmailOutreachSettingsSchema = UpdateEmailOutreachSettingsSchema.extend({
+  sendSample: z.boolean().optional().default(false),
+});
+
+export const CreateManualOutreachSchema = z.object({
+  recipientEmail: z.string().trim().email().max(200),
+  recipientName: z.string().trim().max(120).optional().default(''),
+  company: z.string().trim().max(160).optional().default(''),
+  role: z.string().trim().max(160).optional().default(''),
+  platform: PlatformSchema.optional().default('linkedin'),
+  sourceUrl: z.string().trim().max(1000).optional().default(''),
+  sourceSnippet: z.string().trim().max(4000).optional().default(''),
+  useLlm: z.boolean().optional(),
+  approveNow: z.boolean().optional().default(false),
+});
+
+export const ImportOutreachTextSchema = z.object({
+  text: z.string().min(3).max(60000),
+  platform: PlatformSchema.optional().default('linkedin'),
+  sourceUrl: z.string().trim().max(1000).optional().default(''),
+  defaultRole: z.string().trim().max(160).optional().default(''),
+  defaultCompany: z.string().trim().max(160).optional().default(''),
+  useLlm: z.boolean().optional(),
+});
+
+export const ImportOutreachCsvSchema = z.object({
+  csv: z.string().min(3).max(120000),
+  platform: PlatformSchema.optional().default('linkedin'),
+  useLlm: z.boolean().optional(),
+});
+
+export const ScanOutreachSchema = z.object({
+  platform: PlatformSchema.optional().default('linkedin'),
+  mode: z.enum(['current_page', 'linkedin_posts']).optional().default('current_page'),
+  query: z.string().trim().max(200).optional().default(''),
+  maxScrolls: z.coerce.number().int().min(0).max(5).optional().default(2),
+  useLlm: z.boolean().optional(),
+  autoSend: z.boolean().optional().default(false),
+});
+
+export const UpdateOutreachItemSchema = z.object({
+  recipientName: z.string().trim().max(120).optional(),
+  company: z.string().trim().max(160).optional(),
+  role: z.string().trim().max(160).optional(),
+  subject: z.string().trim().max(300).optional(),
+  body: z.string().max(8000).optional(),
+  status: z.enum(['draft', 'approved', 'skipped']).optional(),
+});
+
+export const SendOutreachBatchSchema = z.object({
+  itemIds: z.array(z.string().min(1)).max(100).optional(),
+  allowAutoDrafts: z.boolean().optional().default(false),
+  skipDelay: z.boolean().optional().default(false),
+});

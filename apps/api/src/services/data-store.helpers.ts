@@ -7,6 +7,11 @@ import {
   type ApplyEvent,
   type ApplyRun,
   type CandidateProfile,
+  type EmailOutreachItem,
+  type EmailOutreachSettingsView,
+  type EmailOutreachSourceType,
+  type EmailOutreachStatus,
+  type EmailSendMode,
   type JobOpening,
   type JobStatus,
   type PlatformName,
@@ -305,4 +310,124 @@ export function verifyAuthToken(token: string): { id: string; email: string } | 
   } catch {
     return null;
   }
+}
+
+export const DEFAULT_OUTREACH_SUBJECT = 'Application for {{role}}{{atCompany}} — {{candidateName}}';
+
+export const DEFAULT_OUTREACH_BODY = [
+  '{{greeting}}',
+  '',
+  'I came across your post hiring for {{role}}{{atCompany}} and would love to be considered.',
+  '',
+  'I bring {{experience}} of experience with {{skills}}. I have attached my resume for your review.',
+  '',
+  '{{linksLine}}',
+  'Happy to share more details or connect at your convenience.',
+  '',
+  'Best regards,',
+  '{{candidateName}}',
+  '{{contactLine}}',
+].join('\n');
+
+export function normalizeEmailSendMode(value: unknown): EmailSendMode {
+  return value === 'auto' ? 'auto' : 'review';
+}
+
+export function normalizeEmailOutreachStatus(value: unknown): EmailOutreachStatus {
+  const allowed: readonly EmailOutreachStatus[] = [
+    'draft',
+    'approved',
+    'sending',
+    'sent',
+    'failed',
+    'skipped',
+  ];
+  return allowed.includes(value as EmailOutreachStatus) ? (value as EmailOutreachStatus) : 'draft';
+}
+
+export function normalizeEmailOutreachSourceType(value: unknown): EmailOutreachSourceType {
+  const allowed: readonly EmailOutreachSourceType[] = [
+    'linkedin_post',
+    'page_scan',
+    'paste',
+    'csv',
+    'manual',
+  ];
+  return allowed.includes(value as EmailOutreachSourceType)
+    ? (value as EmailOutreachSourceType)
+    : 'paste';
+}
+
+export function defaultEmailOutreachSettingsView(fallbackEmail = ''): EmailOutreachSettingsView {
+  return {
+    smtpHost: '',
+    smtpPort: 465,
+    smtpSecure: true,
+    smtpUser: fallbackEmail,
+    hasSmtpPassword: false,
+    smtpPasswordPreview: '',
+    fromName: '',
+    fromEmail: fallbackEmail,
+    templateSubject: DEFAULT_OUTREACH_SUBJECT,
+    templateBody: DEFAULT_OUTREACH_BODY,
+    sendMode: 'review',
+    dailyLimit: 20,
+    minDelaySeconds: 15,
+    useLlmPersonalize: true,
+    attachResume: true,
+    isConfigured: false,
+    updatedAt: new Date().toISOString(),
+  };
+}
+
+export function mapEmailOutreachSettingsView(
+  row: Record<string, unknown>,
+): EmailOutreachSettingsView {
+  const smtpHost = String(row.smtp_host ?? '').trim();
+  const smtpUser = String(row.smtp_user ?? '').trim();
+  const plainPass = decryptSecret(String(row.encrypted_smtp_pass ?? ''));
+  const fromEmail = String(row.from_email ?? '').trim() || smtpUser;
+  return {
+    smtpHost,
+    smtpPort: Number(row.smtp_port ?? 465) || 465,
+    smtpSecure: row.smtp_secure !== undefined ? Boolean(row.smtp_secure) : true,
+    smtpUser,
+    hasSmtpPassword: Boolean(plainPass),
+    smtpPasswordPreview: maskSecret(plainPass),
+    fromName: String(row.from_name ?? ''),
+    fromEmail,
+    templateSubject: String(row.template_subject ?? '') || DEFAULT_OUTREACH_SUBJECT,
+    templateBody: String(row.template_body ?? '') || DEFAULT_OUTREACH_BODY,
+    sendMode: normalizeEmailSendMode(row.send_mode),
+    dailyLimit: Math.max(1, Math.min(200, Number(row.daily_limit ?? 20) || 20)),
+    minDelaySeconds: Math.max(0, Math.min(300, Number(row.min_delay_seconds ?? 15))),
+    useLlmPersonalize: row.use_llm_personalize !== undefined ? Boolean(row.use_llm_personalize) : true,
+    attachResume: row.attach_resume !== undefined ? Boolean(row.attach_resume) : true,
+    isConfigured: Boolean(smtpHost && smtpUser && plainPass && fromEmail),
+    updatedAt: toIsoString(row.updated_at),
+  };
+}
+
+export function mapEmailOutreachItemRow(row: Record<string, unknown>): EmailOutreachItem {
+  return {
+    id: String(row.id ?? ''),
+    userId: String(row.user_id ?? ''),
+    platform: normalizePlatform(row.platform),
+    sourceType: normalizeEmailOutreachSourceType(row.source_type),
+    sourceUrl: String(row.source_url ?? ''),
+    sourceSnippet: String(row.source_snippet ?? ''),
+    recipientEmail: String(row.recipient_email ?? ''),
+    recipientName: String(row.recipient_name ?? ''),
+    company: String(row.company ?? ''),
+    role: String(row.role ?? ''),
+    subject: String(row.subject ?? ''),
+    body: String(row.body ?? ''),
+    status: normalizeEmailOutreachStatus(row.status),
+    usedLlm: Boolean(row.used_llm),
+    attachedResumeName: String(row.attached_resume_name ?? ''),
+    errorMessage: String(row.error_message ?? ''),
+    sentAt: row.sent_at ? toIsoString(row.sent_at) : null,
+    createdAt: toIsoString(row.created_at),
+    updatedAt: toIsoString(row.updated_at),
+  };
 }

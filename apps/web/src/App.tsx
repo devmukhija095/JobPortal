@@ -12,6 +12,7 @@ import { api, ApiError, getStoredSession, setStoredSession } from './api/client'
 import { SplashScreen } from './components/SplashScreen';
 import { StepHeader, type AppStep } from './components/StepHeader';
 import { LoginPage } from './pages/LoginPage';
+import { EmailOutreachPage } from './pages/EmailOutreachPage';
 import { PlatformAgentStudioPage } from './pages/PlatformAgentStudioPage';
 import { PlatformSelectPage } from './pages/PlatformSelectPage';
 import { ProfilePage } from './pages/ProfilePage';
@@ -55,6 +56,7 @@ function isKnownPlatform(val: string | undefined): val is PlatformName {
 
 function getActiveStepFromPath(pathname: string): AppStep {
   if (pathname.startsWith('/profile')) return 'profile';
+  if (pathname.startsWith('/outreach')) return 'outreach';
   if (pathname.startsWith('/platform/')) return 'workspace';
   return 'platforms';
 }
@@ -370,6 +372,16 @@ export function App() {
                     onSwitchPlatform={handleQuickSwitchPlatform}
                     onRefreshPlatforms={refreshPlatforms}
                     onRunnerSnapshot={setRunnerState}
+                  />
+                }
+              />
+              <Route
+                path="/outreach"
+                element={
+                  <EmailOutreachPage
+                    platforms={platforms}
+                    profile={profile}
+                    selectedPlatform={selectedPlatform}
                   />
                 }
               />

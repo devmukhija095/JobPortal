@@ -779,3 +779,74 @@ export async function testAgentProviderConnection(params: {
     };
   }
 }
+
+export async function personalizeOutreachEmailWithExternalAgent(params: {
+  provider: AgentProviderId;
+  model: string;
+  baseUrl: string;
+  apiKey: string;
+  profile: CandidateProfile;
+  draftSubject: string;
+  draftBody: string;
+  role: string;
+  company: string;
+  recipientName: string;
+  sourceSnippet: string;
+}): Promise<{ subject: string; body: string } | null> {
+  if (params.provider === 'builtin' || !params.apiKey.trim()) {
+    return null;
+  }
+
+  const system = [
+    'You lightly tailor a job-application outreach email based on a user-provided draft template and a hiring post snippet.',
+    'Rules:',
+    '- Preserve the user\'s voice, structure, and intent.',
+    '- NEVER invent skills, companies, metrics, degrees, notice periods, or links not present in the candidate profile or draft.',
+    '- Keep the email concise (under 180 words), polite, and human.',
+    '- Mention the role/company naturally if provided. Do not add placeholder brackets like {{...}} or [Your Name].',
+    '- Reply ONLY with a single valid JSON object: {"subject": string, "body": string}.',
+  ].join('\n');
+
+  const user = JSON.stringify({
+    hiringPostSnippet: params.sourceSnippet.slice(0, 1500),
+    role: params.role,
+    company: params.company,
+    recipientName: params.recipientName,
+    candidate: {
+      fullName: params.profile.fullName,
+      headline: params.profile.headline,
+      yearsExperience: params.profile.yearsExperience,
+      skills: params.profile.skills.slice(0, 12),
+      location: params.profile.location,
+      noticePeriod: params.profile.noticePeriod,
+      linkedinUrl: params.profile.linkedinUrl,
+      githubUrl: params.profile.githubUrl,
+      portfolioUrl: params.profile.portfolioUrl,
+    },
+    sampleSubject: params.draftSubject,
+    sampleBody: params.draftBody,
+  });
+
+  try {
+    const { text } = await callProviderRawText({
+      provider: params.provider,
+      model: params.model,
+      baseUrl: params.baseUrl,
+      apiKey: params.apiKey,
+      system,
+      user,
+      maxTokens: 700,
+    });
+    const parsed = extractJsonObject(text);
+    const subject = typeof parsed?.subject === 'string' ? parsed.subject.trim() : '';
+    const body = typeof parsed?.body === 'string' ? parsed.body.trim() : '';
+    if (!subject || !body) return null;
+    if (/\{\{[^}]+\}\}/.test(subject) || /\{\{[^}]+\}\}/.test(body)) return null;
+    return {
+      subject: subject.replace(/[\r\n]+/g, ' ').slice(0, 280),
+      body: body.slice(0, 6000),
+    };
+  } catch {
+    return null;
+  }
+}

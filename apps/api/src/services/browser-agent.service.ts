@@ -30,6 +30,10 @@ import {
   isAccessDeniedGateReason,
 } from './captcha-detector.js';
 import type { DataStoreService, PortalStorageState } from './data-store.service.js';
+import {
+  extractOutreachLeadsFromPosts,
+  type ExtractedOutreachLead,
+} from './email-outreach.service.js';
 import { getPlatformAdapter } from './platform-registry.js';
 import {
   captureSetOfMarksJpeg,
@@ -1762,6 +1766,145 @@ export class BrowserAgentService {
       title: await session.page.title().catch(() => session.pageTitle),
       archetype,
       elements,
+    };
+  }
+
+  /**
+   * Extracts hiring emails from the currently open Studio page on any platform,
+   * or performs a gentle, logged-in LinkedIn hiring-post content search.
+   * Stops immediately without bypassing login or CAPTCHA gates.
+   */
+  async scanOutreachEmails(
+    user: AuthUser,
+    platform: PlatformName,
+    options: {
+      mode?: 'current_page' | 'linkedin_posts';
+      query?: string;
+      maxScrolls?: number;
+      excludeEmails?: string[];
+    } = {},
+  ): Promise<{
+    url: string;
+    gate: 'none' | 'login' | 'captcha';
+    gateReason: string;
+    leads: ExtractedOutreachLead[];
+  }> {
+    const mode = options.mode === 'linkedin_posts' ? 'linkedin_posts' : 'current_page';
+    const session = await this.getActivePage(user, platform);
+    const page = session.page;
+    if (!page || page.isClosed()) {
+      return {
+        url: session.currentUrl,
+        gate: 'none',
+        gateReason: 'Browser page is not open.',
+        leads: [],
+      };
+    }
+
+    if (mode === 'linkedin_posts') {
+      const q = (options.query ?? '').trim() || 'hiring software engineer email';
+      const searchUrl = `https://www.linkedin.com/search/results/content/?keywords=${encodeURIComponent(
+        q,
+      )}&sortBy=%22date_posted%22`;
+      await page.goto(searchUrl, { waitUntil: 'domcontentloaded', timeout: 30_000 }).catch(() => undefined);
+      await page.waitForTimeout(1800);
+      session.currentUrl = page.url() || searchUrl;
+    }
+
+    const gate = await detectPortalGate(page);
+    if (gate.kind === 'login' || gate.kind === 'captcha') {
+      return {
+        url: page.url() || session.currentUrl,
+        gate: gate.kind,
+        gateReason: gate.reason,
+        leads: [],
+      };
+    }
+
+    if (mode === 'linkedin_posts') {
+      const scrolls = Math.max(0, Math.min(5, options.maxScrolls ?? 2));
+      for (let i = 0; i < scrolls; i++) {
+        await page.evaluate(() => window.scrollBy(0, Math.round(window.innerHeight * 0.85))).catch(() => undefined);
+        await page.waitForTimeout(1300);
+      }
+    }
+
+    const rawPosts = await page
+      .evaluate((isLinkedInFeed) => {
+        const collectMailtos = (root: ParentNode): string[] =>
+          Array.from(root.querySelectorAll('a[href^="mailto:"]'))
+            .map((a) => (a as HTMLAnchorElement).href || '')
+            .filter(Boolean);
+
+        const collectPostUrl = (root: ParentNode): string => {
+          const anchor = root.querySelector(
+            'a[href*="/feed/update/"], a[href*="/posts/"], a[href*="/jobs/view/"]',
+          ) as HTMLAnchorElement | null;
+          return anchor?.href || window.location.href;
+        };
+
+        const postSelectors = [
+          '[data-urn^="urn:li:activity"]',
+          '.feed-shared-update-v2',
+          'article',
+          '[data-test-post-card]',
+        ];
+
+        const matchedContainers = isLinkedInFeed
+          ? Array.from(document.querySelectorAll(postSelectors.join(', ')))
+          : Array.from(document.querySelectorAll(postSelectors.join(', '))).slice(0, 40);
+
+        if (matchedContainers.length > 0) {
+          const seenTexts = new Set<string>();
+          const items: Array<{ text: string; authorName: string; url: string; mailtoLinks: string[] }> = [];
+          for (const el of matchedContainers.slice(0, 50)) {
+            const text = ((el as HTMLElement).innerText || el.textContent || '').trim();
+            if (text.length < 15) continue;
+            const key = text.slice(0, 140);
+            if (seenTexts.has(key)) continue;
+            seenTexts.add(key);
+
+            const authorEl = el.querySelector(
+              '.update-components-actor__name, .feed-shared-actor__name, [data-author-name], header strong, h3',
+            );
+            const authorName = (authorEl?.textContent || '').replace(/\s+/g, ' ').trim().slice(0, 80);
+            items.push({
+              text: text.slice(0, 3000),
+              authorName,
+              url: collectPostUrl(el),
+              mailtoLinks: collectMailtos(el),
+            });
+          }
+          if (items.length > 0) return items;
+        }
+
+        // Fallback: whole visible page text + mailto links (works on job boards & ATS pages)
+        const pageText = (document.body?.innerText || '').trim().slice(0, 30_000);
+        return pageText
+          ? [
+              {
+                text: pageText,
+                authorName: '',
+                url: window.location.href,
+                mailtoLinks: collectMailtos(document),
+              },
+            ]
+          : [];
+      }, mode === 'linkedin_posts')
+      .catch(() => []);
+
+    const leads = extractOutreachLeadsFromPosts({
+      posts: rawPosts,
+      platform,
+      sourceType: mode === 'linkedin_posts' ? 'linkedin_post' : 'page_scan',
+      excludeEmails: options.excludeEmails,
+    });
+
+    return {
+      url: page.url() || session.currentUrl,
+      gate: 'none',
+      gateReason: '',
+      leads,
     };
   }
 

@@ -9,16 +9,27 @@ import {
   type ApplyRun,
   type AuthUser,
   type CandidateProfile,
+  type DecryptedEmailOutreachSettings,
+  type EmailOutreachItem,
+  type EmailOutreachSettingsView,
+  type EmailOutreachSourceType,
+  type EmailOutreachStatus,
+  type EmailSendMode,
   type JobOpening,
   type JobStatus,
   type PlatformConnection,
   type PlatformName,
 } from '../types.js';
 import {
+  DEFAULT_OUTREACH_BODY,
+  DEFAULT_OUTREACH_SUBJECT,
   decryptSecret,
+  defaultEmailOutreachSettingsView,
   defaultProfile,
   encryptSecret,
   hashPassword,
+  mapEmailOutreachItemRow,
+  mapEmailOutreachSettingsView,
   mapEventRow,
   mapJobRow,
   mapProfileRow,
@@ -26,6 +37,7 @@ import {
   mapTrainedAnswerRow,
   maskSecret,
   normalizeAgentProvider,
+  normalizeEmailSendMode,
   normalizePlatform,
   signAuthToken,
   toIsoString,
@@ -186,6 +198,47 @@ const SCHEMA_STATEMENTS = [
     updated_at timestamptz NOT NULL DEFAULT now(),
     UNIQUE (user_id, question_pattern, platform_scope)
   )`,
+  `CREATE TABLE IF NOT EXISTS public.email_outreach_settings (
+    user_id uuid PRIMARY KEY REFERENCES public.app_users(id) ON DELETE CASCADE,
+    smtp_host text NOT NULL DEFAULT '',
+    smtp_port integer NOT NULL DEFAULT 465,
+    smtp_secure boolean NOT NULL DEFAULT true,
+    smtp_user text NOT NULL DEFAULT '',
+    encrypted_smtp_pass text NOT NULL DEFAULT '',
+    from_name text NOT NULL DEFAULT '',
+    from_email text NOT NULL DEFAULT '',
+    template_subject text NOT NULL DEFAULT '',
+    template_body text NOT NULL DEFAULT '',
+    send_mode text NOT NULL DEFAULT 'review',
+    daily_limit integer NOT NULL DEFAULT 20,
+    min_delay_seconds integer NOT NULL DEFAULT 15,
+    use_llm_personalize boolean NOT NULL DEFAULT true,
+    attach_resume boolean NOT NULL DEFAULT true,
+    updated_at timestamptz NOT NULL DEFAULT now()
+  )`,
+  `CREATE TABLE IF NOT EXISTS public.email_outreach_items (
+    id uuid PRIMARY KEY,
+    user_id uuid NOT NULL REFERENCES public.app_users(id) ON DELETE CASCADE,
+    platform text NOT NULL DEFAULT 'linkedin',
+    source_type text NOT NULL DEFAULT 'paste',
+    source_url text NOT NULL DEFAULT '',
+    source_snippet text NOT NULL DEFAULT '',
+    recipient_email text NOT NULL,
+    recipient_name text NOT NULL DEFAULT '',
+    company text NOT NULL DEFAULT '',
+    role text NOT NULL DEFAULT '',
+    subject text NOT NULL DEFAULT '',
+    body text NOT NULL DEFAULT '',
+    status text NOT NULL DEFAULT 'draft',
+    used_llm boolean NOT NULL DEFAULT false,
+    attached_resume_name text NOT NULL DEFAULT '',
+    error_message text NOT NULL DEFAULT '',
+    sent_at timestamptz,
+    created_at timestamptz NOT NULL DEFAULT now(),
+    updated_at timestamptz NOT NULL DEFAULT now()
+  )`,
+  `CREATE UNIQUE INDEX IF NOT EXISTS email_outreach_items_user_email_idx
+   ON public.email_outreach_items (user_id, lower(recipient_email))`,
 ];
 
 function resolvePoolConfig(databaseUrl: string): PoolConfig {
@@ -1018,5 +1071,337 @@ export class PostgresStoreService {
       [userId, id],
     );
     return (res.rowCount ?? 0) > 0;
+  }
+
+  // ---- Email Outreach Settings & Queue ----
+
+  async getEmailOutreachSettingsView(
+    userId: string,
+    fallbackEmail = '',
+  ): Promise<EmailOutreachSettingsView> {
+    await this.ensureReady();
+    const res = await this.pool.query(
+      'SELECT * FROM public.email_outreach_settings WHERE user_id = $1 LIMIT 1',
+      [userId],
+    );
+    if (!res.rows[0]) {
+      return defaultEmailOutreachSettingsView(fallbackEmail);
+    }
+    return mapEmailOutreachSettingsView(res.rows[0]);
+  }
+
+  async getDecryptedEmailOutreachSettings(
+    userId: string,
+    fallbackEmail = '',
+  ): Promise<DecryptedEmailOutreachSettings> {
+    await this.ensureReady();
+    const res = await this.pool.query(
+      'SELECT * FROM public.email_outreach_settings WHERE user_id = $1 LIMIT 1',
+      [userId],
+    );
+    if (!res.rows[0]) {
+      return { ...defaultEmailOutreachSettingsView(fallbackEmail), smtpPass: '' };
+    }
+    const view = mapEmailOutreachSettingsView(res.rows[0]);
+    return {
+      ...view,
+      smtpPass: decryptSecret(String(res.rows[0].encrypted_smtp_pass ?? '')),
+    };
+  }
+
+  async saveEmailOutreachSettings(
+    userId: string,
+    input: {
+      smtpHost?: string;
+      smtpPort?: number;
+      smtpSecure?: boolean;
+      smtpUser?: string;
+      smtpPass?: string;
+      clearPassword?: boolean;
+      fromName?: string;
+      fromEmail?: string;
+      templateSubject?: string;
+      templateBody?: string;
+      sendMode?: EmailSendMode;
+      dailyLimit?: number;
+      minDelaySeconds?: number;
+      useLlmPersonalize?: boolean;
+      attachResume?: boolean;
+    },
+    fallbackEmail = '',
+  ): Promise<EmailOutreachSettingsView> {
+    await this.ensureReady();
+    const existingRes = await this.pool.query(
+      'SELECT * FROM public.email_outreach_settings WHERE user_id = $1 LIMIT 1',
+      [userId],
+    );
+    const existing = existingRes.rows[0];
+    let encryptedSmtpPass = String(existing?.encrypted_smtp_pass ?? '');
+    if (input.clearPassword) {
+      encryptedSmtpPass = '';
+    } else if (typeof input.smtpPass === 'string' && input.smtpPass.trim()) {
+      encryptedSmtpPass = encryptSecret(input.smtpPass.trim());
+    }
+
+    const smtpHost =
+      input.smtpHost !== undefined ? input.smtpHost.trim() : String(existing?.smtp_host ?? '');
+    const smtpPort =
+      input.smtpPort !== undefined ? input.smtpPort : Number(existing?.smtp_port ?? 465) || 465;
+    const smtpSecure =
+      input.smtpSecure !== undefined
+        ? input.smtpSecure
+        : existing
+          ? Boolean(existing.smtp_secure)
+          : true;
+    const smtpUser =
+      input.smtpUser !== undefined
+        ? input.smtpUser.trim()
+        : String(existing?.smtp_user ?? fallbackEmail);
+    const fromName =
+      input.fromName !== undefined ? input.fromName.trim() : String(existing?.from_name ?? '');
+    const fromEmail =
+      input.fromEmail !== undefined
+        ? input.fromEmail.trim()
+        : String(existing?.from_email ?? (smtpUser || fallbackEmail));
+    const templateSubject =
+      input.templateSubject !== undefined
+        ? input.templateSubject.trim() || DEFAULT_OUTREACH_SUBJECT
+        : String(existing?.template_subject ?? '') || DEFAULT_OUTREACH_SUBJECT;
+    const templateBody =
+      input.templateBody !== undefined
+        ? input.templateBody.trim() || DEFAULT_OUTREACH_BODY
+        : String(existing?.template_body ?? '') || DEFAULT_OUTREACH_BODY;
+    const sendMode = normalizeEmailSendMode(input.sendMode ?? existing?.send_mode);
+    const dailyLimit = Math.max(
+      1,
+      Math.min(200, input.dailyLimit ?? Number(existing?.daily_limit ?? 20)),
+    );
+    const minDelaySeconds = Math.max(
+      0,
+      Math.min(300, input.minDelaySeconds ?? Number(existing?.min_delay_seconds ?? 15)),
+    );
+    const useLlmPersonalize =
+      input.useLlmPersonalize !== undefined
+        ? input.useLlmPersonalize
+        : existing
+          ? Boolean(existing.use_llm_personalize)
+          : true;
+    const attachResume =
+      input.attachResume !== undefined
+        ? input.attachResume
+        : existing
+          ? Boolean(existing.attach_resume)
+          : true;
+    const now = new Date().toISOString();
+
+    const saved = await this.pool.query(
+      `INSERT INTO public.email_outreach_settings (
+        user_id, smtp_host, smtp_port, smtp_secure, smtp_user, encrypted_smtp_pass,
+        from_name, from_email, template_subject, template_body, send_mode,
+        daily_limit, min_delay_seconds, use_llm_personalize, attach_resume, updated_at
+      ) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16)
+      ON CONFLICT (user_id) DO UPDATE SET
+        smtp_host = EXCLUDED.smtp_host,
+        smtp_port = EXCLUDED.smtp_port,
+        smtp_secure = EXCLUDED.smtp_secure,
+        smtp_user = EXCLUDED.smtp_user,
+        encrypted_smtp_pass = EXCLUDED.encrypted_smtp_pass,
+        from_name = EXCLUDED.from_name,
+        from_email = EXCLUDED.from_email,
+        template_subject = EXCLUDED.template_subject,
+        template_body = EXCLUDED.template_body,
+        send_mode = EXCLUDED.send_mode,
+        daily_limit = EXCLUDED.daily_limit,
+        min_delay_seconds = EXCLUDED.min_delay_seconds,
+        use_llm_personalize = EXCLUDED.use_llm_personalize,
+        attach_resume = EXCLUDED.attach_resume,
+        updated_at = EXCLUDED.updated_at
+      RETURNING *`,
+      [
+        userId,
+        smtpHost,
+        smtpPort,
+        smtpSecure,
+        smtpUser,
+        encryptedSmtpPass,
+        fromName,
+        fromEmail,
+        templateSubject,
+        templateBody,
+        sendMode,
+        dailyLimit,
+        minDelaySeconds,
+        useLlmPersonalize,
+        attachResume,
+        now,
+      ],
+    );
+    return mapEmailOutreachSettingsView(saved.rows[0]);
+  }
+
+  async listEmailOutreachItems(
+    userId: string,
+    status?: EmailOutreachStatus,
+  ): Promise<EmailOutreachItem[]> {
+    await this.ensureReady();
+    const res = status
+      ? await this.pool.query(
+          'SELECT * FROM public.email_outreach_items WHERE user_id = $1 AND status = $2 ORDER BY created_at DESC',
+          [userId, status],
+        )
+      : await this.pool.query(
+          'SELECT * FROM public.email_outreach_items WHERE user_id = $1 ORDER BY created_at DESC',
+          [userId],
+        );
+    return res.rows.map((r) => mapEmailOutreachItemRow(r));
+  }
+
+  async getEmailOutreachItem(userId: string, id: string): Promise<EmailOutreachItem | null> {
+    await this.ensureReady();
+    const res = await this.pool.query(
+      'SELECT * FROM public.email_outreach_items WHERE user_id = $1 AND id = $2 LIMIT 1',
+      [userId, id],
+    );
+    return res.rows[0] ? mapEmailOutreachItemRow(res.rows[0]) : null;
+  }
+
+  async createEmailOutreachItems(
+    userId: string,
+    items: Array<{
+      platform: PlatformName;
+      sourceType: EmailOutreachSourceType;
+      sourceUrl: string;
+      sourceSnippet: string;
+      recipientEmail: string;
+      recipientName: string;
+      company: string;
+      role: string;
+      subject: string;
+      body: string;
+      status?: EmailOutreachStatus;
+      usedLlm: boolean;
+    }>,
+  ): Promise<{ added: EmailOutreachItem[]; skippedDuplicates: string[] }> {
+    await this.ensureReady();
+    const existingRes = await this.pool.query<{ recipient_email: string }>(
+      'SELECT recipient_email FROM public.email_outreach_items WHERE user_id = $1',
+      [userId],
+    );
+    const seen = new Set(
+      existingRes.rows.map((r) => String(r.recipient_email ?? '').trim().toLowerCase()),
+    );
+    const added: EmailOutreachItem[] = [];
+    const skippedDuplicates: string[] = [];
+    const now = new Date().toISOString();
+
+    for (const item of items) {
+      const email = item.recipientEmail.trim().toLowerCase();
+      if (!email) continue;
+      if (seen.has(email)) {
+        skippedDuplicates.push(email);
+        continue;
+      }
+      seen.add(email);
+      const res = await this.pool.query(
+        `INSERT INTO public.email_outreach_items (
+          id, user_id, platform, source_type, source_url, source_snippet,
+          recipient_email, recipient_name, company, role, subject, body,
+          status, used_llm, attached_resume_name, error_message, sent_at, created_at, updated_at
+        ) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,'','',NULL,$15,$15)
+        ON CONFLICT (user_id, lower(recipient_email)) DO NOTHING
+        RETURNING *`,
+        [
+          crypto.randomUUID(),
+          userId,
+          item.platform,
+          item.sourceType,
+          item.sourceUrl,
+          item.sourceSnippet,
+          email,
+          item.recipientName,
+          item.company,
+          item.role,
+          item.subject,
+          item.body,
+          item.status ?? 'draft',
+          item.usedLlm,
+          now,
+        ],
+      );
+      if (res.rows[0]) {
+        added.push(mapEmailOutreachItemRow(res.rows[0]));
+      } else {
+        skippedDuplicates.push(email);
+      }
+    }
+
+    return { added, skippedDuplicates };
+  }
+
+  async updateEmailOutreachItem(
+    userId: string,
+    id: string,
+    patch: Partial<
+      Pick<
+        EmailOutreachItem,
+        | 'recipientName'
+        | 'company'
+        | 'role'
+        | 'subject'
+        | 'body'
+        | 'status'
+        | 'usedLlm'
+        | 'attachedResumeName'
+        | 'errorMessage'
+        | 'sentAt'
+      >
+    >,
+  ): Promise<EmailOutreachItem | null> {
+    await this.ensureReady();
+    const sets: string[] = [];
+    const values: unknown[] = [userId, id];
+    const add = (col: string, val: unknown) => {
+      if (val !== undefined) {
+        values.push(val);
+        sets.push(`${col} = $${values.length}`);
+      }
+    };
+    add('recipient_name', patch.recipientName);
+    add('company', patch.company);
+    add('role', patch.role);
+    add('subject', patch.subject);
+    add('body', patch.body);
+    add('status', patch.status);
+    add('used_llm', patch.usedLlm);
+    add('attached_resume_name', patch.attachedResumeName);
+    add('error_message', patch.errorMessage);
+    add('sent_at', patch.sentAt);
+    values.push(new Date().toISOString());
+    sets.push(`updated_at = $${values.length}`);
+
+    const res = await this.pool.query(
+      `UPDATE public.email_outreach_items SET ${sets.join(', ')} WHERE user_id = $1 AND id = $2 RETURNING *`,
+      values,
+    );
+    return res.rows[0] ? mapEmailOutreachItemRow(res.rows[0]) : null;
+  }
+
+  async deleteEmailOutreachItem(userId: string, id: string): Promise<boolean> {
+    await this.ensureReady();
+    const res = await this.pool.query(
+      'DELETE FROM public.email_outreach_items WHERE user_id = $1 AND id = $2',
+      [userId, id],
+    );
+    return (res.rowCount ?? 0) > 0;
+  }
+
+  async countSentEmailOutreachSince(userId: string, sinceIso: string): Promise<number> {
+    await this.ensureReady();
+    const res = await this.pool.query<{ count: string | number }>(
+      `SELECT COUNT(*)::int AS count FROM public.email_outreach_items
+       WHERE user_id = $1 AND status = 'sent' AND sent_at >= $2`,
+      [userId, sinceIso],
+    );
+    return Number(res.rows[0]?.count ?? 0);
   }
 }

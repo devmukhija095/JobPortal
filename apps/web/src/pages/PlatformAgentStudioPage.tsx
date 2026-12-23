@@ -1,4 +1,4 @@
-import { Cookie, KeyRound, ListOrdered, RotateCw, ScanSearch, Sparkles, X } from 'lucide-react';
+import { Cookie, KeyRound, ListOrdered, Mail, RotateCw, ScanSearch, Sparkles, X } from 'lucide-react';
 import { AnimatePresence, motion } from 'motion/react';
 import { useCallback, useEffect, useRef, useState, type KeyboardEvent } from 'react';
 import { NavLink } from 'react-router-dom';
@@ -933,6 +933,14 @@ export function PlatformAgentStudioPage({
               <Sparkles className="h-3.5 w-3.5" />
               <span>Train ({trainedCount})</span>
             </button>
+
+            <NavLink
+              to={`/outreach?platform=${platform}`}
+              className="inline-flex items-center gap-1.5 rounded-full bg-white px-3.5 py-1.5 text-xs font-semibold text-[#204887] shadow-[0_2px_10px_-4px_rgba(15,23,42,0.08)] transition hover:-translate-y-0.5 hover:bg-[#f0f5ff]"
+            >
+              <Mail className="h-3.5 w-3.5" />
+              <span>Email Outreach</span>
+            </NavLink>
 
             <button
               type="button"

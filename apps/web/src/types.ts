@@ -334,3 +334,71 @@ export type AgentStreamEvent =
   | { type: 'cursor'; cursor: AgentCursorState }
   | { type: 'pong'; ts: number }
   | { type: 'error'; error: string };
+
+// ---- Email Outreach Types ----
+
+export type EmailSendMode = 'review' | 'auto';
+export type EmailOutreachStatus = 'draft' | 'approved' | 'sending' | 'sent' | 'failed' | 'skipped';
+export type EmailOutreachSourceType = 'linkedin_post' | 'page_scan' | 'paste' | 'csv' | 'manual';
+
+export interface SmtpPreset {
+  id: 'gmail' | 'outlook' | 'zoho' | 'yahoo' | 'custom';
+  label: string;
+  host: string;
+  port: number;
+  secure: boolean;
+  note: string;
+}
+
+export interface EmailOutreachSettingsView {
+  smtpHost: string;
+  smtpPort: number;
+  smtpSecure: boolean;
+  smtpUser: string;
+  hasSmtpPassword: boolean;
+  smtpPasswordPreview: string;
+  fromName: string;
+  fromEmail: string;
+  templateSubject: string;
+  templateBody: string;
+  sendMode: EmailSendMode;
+  dailyLimit: number;
+  minDelaySeconds: number;
+  useLlmPersonalize: boolean;
+  attachResume: boolean;
+  isConfigured: boolean;
+  updatedAt: string;
+}
+
+export interface EmailOutreachItem {
+  id: string;
+  userId: string;
+  platform: PlatformName;
+  sourceType: EmailOutreachSourceType;
+  sourceUrl: string;
+  sourceSnippet: string;
+  recipientEmail: string;
+  recipientName: string;
+  company: string;
+  role: string;
+  subject: string;
+  body: string;
+  status: EmailOutreachStatus;
+  usedLlm: boolean;
+  attachedResumeName: string;
+  errorMessage: string;
+  sentAt: string | null;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface EmailOutreachSendSummary {
+  sent: number;
+  failed: number;
+  skipped: number;
+  limitReached: boolean;
+  sentToday: number;
+  dailyLimit: number;
+  items: EmailOutreachItem[];
+  error?: string;
+}
