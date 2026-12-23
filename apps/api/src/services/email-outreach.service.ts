@@ -120,6 +120,21 @@ export interface ExtractedOutreachLead {
   recipientName: string;
   company: string;
   role: string;
+  location: string;
+  contactPhone: string;
+  sourceUrl: string;
+  sourceSnippet: string;
+  sourceType: EmailOutreachSourceType;
+  platform: PlatformName;
+}
+
+export interface ExtractedPhoneLead {
+  phoneNumber: string;
+  normalizedPhone: string;
+  contactName: string;
+  company: string;
+  role: string;
+  location: string;
   sourceUrl: string;
   sourceSnippet: string;
   sourceType: EmailOutreachSourceType;
@@ -362,18 +377,105 @@ export function splitPostsText(rawText: string): string[] {
       .filter((chunk) => chunk.length >= 3);
   }
 
-  // Otherwise split on double blank lines when multiple blocks contain emails
+  // Otherwise split on double blank lines when multiple blocks contain emails or phone numbers
   const blocks = normalized
     .split(/\n{2,}/)
     .map((chunk) => chunk.trim())
     .filter(Boolean);
 
   if (blocks.length <= 1) return [normalized];
-  const blocksWithEmail = blocks.filter((b) => extractEmailsFromText(b).length > 0);
-  if (blocksWithEmail.length >= 2) {
-    return blocksWithEmail;
+  const blocksWithContact = blocks.filter(
+    (b) => extractEmailsFromText(b).length > 0 || extractPhoneNumbersFromText(b).length > 0,
+  );
+  if (blocksWithContact.length >= 2) {
+    return blocksWithContact;
   }
   return [normalized];
+}
+
+const KNOWN_LOCATIONS_RE =
+  /\b(Remote|Hybrid|Work\s+from\s+Home|WFH|Bengaluru|Bangalore|Hyderabad|Pune|Mumbai|Navi\s+Mumbai|Thane|Delhi(?:\s+NCR)?|New\s+Delhi|Noida|Greater\s+Noida|Gurugram|Gurgaon|Chennai|Kolkata|Ahmedabad|Jaipur|Indore|Chandigarh|Kochi|Coimbatore|Lucknow|Nagpur|Surat|Vadodara|Bhopal|Mohali|Trivandrum|Thiruvananthapuram|India|USA|United\s+States|UK|London|Singapore|Dubai|Canada|Germany|Berlin|Europe)\b/i;
+const TEL_LINK_RE = /tel:([+\d()\s\-]{7,25})/gi;
+const PHONE_CANDIDATE_RE =
+  /(?<![\d₹$,])(?:\+?91[\s.\-]?|0)?[6-9]\d{4}[\s.\-]?\d{5}(?!\d)|(?<![\d₹$,])(?:\+?91[\s.\-]?|0)?[6-9]\d{2}[\s.\-]?\d{3}[\s.\-]?\d{4}(?!\d)|(?<![\d₹$,])\+\d{1,3}[\s.\-]?\(?\d{2,4}\)?[\s.\-]?\d{3,4}[\s.\-]?\d{3,4}(?!\d)/g;
+
+export function normalizePhoneNumber(raw: string): string {
+  const cleaned = raw.replace(/^tel:/i, '').trim();
+  const hasPlus = cleaned.startsWith('+');
+  const digits = cleaned.replace(/\D/g, '');
+  if (!digits) return '';
+  if (digits.length === 10 && /^[6-9]/.test(digits)) {
+    return `+91${digits}`;
+  }
+  if (digits.length === 11 && digits.startsWith('0') && /^[6-9]/.test(digits.slice(1))) {
+    return `+91${digits.slice(1)}`;
+  }
+  if (digits.length === 12 && digits.startsWith('91') && /^[6-9]/.test(digits.slice(2))) {
+    return `+${digits}`;
+  }
+  if (digits.length >= 10 && digits.length <= 15) {
+    return hasPlus ? `+${digits}` : `+${digits}`;
+  }
+  return '';
+}
+
+export function extractPhoneNumbersFromText(
+  text: string,
+  options: { telLinks?: string[] } = {},
+): Array<{ raw: string; normalized: string }> {
+  const seen = new Set<string>();
+  const results: Array<{ raw: string; normalized: string }> = [];
+
+  const tryAdd = (rawCandidate: string, contextBefore = '', contextAfter = '') => {
+    const trimmed = rawCandidate.replace(/^tel:/i, '').trim().replace(/^[\s\-:]+|[\s\-:,.;!?]+$/g, '');
+    const normalized = normalizePhoneNumber(trimmed);
+    if (!normalized || seen.has(normalized)) return;
+
+    const digitsOnly = normalized.replace(/\D/g, '');
+    // Skip repeated dummy sequences (e.g. 9999999999 or 0000000000)
+    if (/^(\d)\1{6,}$/.test(digitsOnly.slice(-10))) return;
+    // Skip salary/money or id tokens adjacent to the match
+    if (/(?:₹|\$|rs\.?|inr|ctc|lpa|salary)\s*$/i.test(contextBefore)) return;
+    if (/^\s*(?:lpa|per\s+annum|\/yr|\/year|inr)\b/i.test(contextAfter)) return;
+
+    seen.add(normalized);
+    results.push({ raw: trimmed.slice(0, 32), normalized });
+  };
+
+  for (const link of options.telLinks ?? []) {
+    tryAdd(link);
+  }
+  for (const m of text.matchAll(TEL_LINK_RE)) {
+    if (m[1]) tryAdd(m[1]);
+  }
+  for (const m of text.matchAll(PHONE_CANDIDATE_RE)) {
+    const idx = m.index ?? 0;
+    const before = text.slice(Math.max(0, idx - 12), idx);
+    const after = text.slice(idx + m[0].length, idx + m[0].length + 12);
+    // Avoid pulling phone-like substrings out of long numeric IDs / URLs
+    if (/[/\-]\d*$/.test(before) && /\/(?:jobs|posts|view|update)/i.test(text.slice(Math.max(0, idx - 40), idx))) {
+      continue;
+    }
+    tryAdd(m[0], before, after);
+  }
+
+  return results;
+}
+
+export function inferLocationFromText(text: string): string {
+  const labeled = text.match(
+    /(?:^|\n)\s*(?:location|loc|city|work\s*location|place)\s*[:\-]\s*([^\n|.;]{2,60})/i,
+  );
+  if (labeled?.[1]) {
+    const cleaned = cleanCapturedPhrase(labeled[1], 60);
+    if (cleaned.length >= 2) return cleaned;
+  }
+  const known = text.match(KNOWN_LOCATIONS_RE);
+  if (known?.[1]) {
+    const val = known[1].replace(/\s+/g, ' ').trim();
+    return /^wfh$/i.test(val) ? 'Remote (WFH)' : val;
+  }
+  return '';
 }
 
 export function extractOutreachLeadsFromPosts(params: {
@@ -382,46 +484,106 @@ export function extractOutreachLeadsFromPosts(params: {
     authorName?: string;
     url?: string;
     mailtoLinks?: string[];
+    telLinks?: string[];
   }>;
   platform: PlatformName;
   sourceType: EmailOutreachSourceType;
   defaultRole?: string;
   defaultCompany?: string;
+  defaultLocation?: string;
   excludeEmails?: Iterable<string>;
 }): ExtractedOutreachLead[] {
-  const seen = new Set<string>();
+  return extractLeadsAndPhoneLeadsFromPosts(params).emailLeads;
+}
+
+export function extractLeadsAndPhoneLeadsFromPosts(params: {
+  posts: Array<{
+    text: string;
+    authorName?: string;
+    url?: string;
+    mailtoLinks?: string[];
+    telLinks?: string[];
+  }>;
+  platform: PlatformName;
+  sourceType: EmailOutreachSourceType;
+  defaultRole?: string;
+  defaultCompany?: string;
+  defaultLocation?: string;
+  excludeEmails?: Iterable<string>;
+}): { emailLeads: ExtractedOutreachLead[]; phoneLeads: ExtractedPhoneLead[] } {
+  const seenEmails = new Set<string>();
+  const seenPhones = new Set<string>();
   const excluded = new Set(
     Array.from(params.excludeEmails ?? [])
       .map((e) => normalizeEmailAddress(e))
       .filter(Boolean),
   );
-  const leads: ExtractedOutreachLead[] = [];
+  const emailLeads: ExtractedOutreachLead[] = [];
+  const phoneLeads: ExtractedPhoneLead[] = [];
 
   for (const post of params.posts) {
     const text = (post.text ?? '').trim();
-    if (!text && !(post.mailtoLinks && post.mailtoLinks.length)) continue;
+    const hasLinks =
+      Boolean(post.mailtoLinks && post.mailtoLinks.length) ||
+      Boolean(post.telLinks && post.telLinks.length);
+    if (!text && !hasLinks) continue;
+
     const emails = extractEmailsFromText(text, {
       mailtoLinks: post.mailtoLinks,
       excludeEmails: excluded,
     });
-    for (const email of emails) {
-      if (seen.has(email)) continue;
-      seen.add(email);
-      leads.push({
-        recipientEmail: email,
-        recipientName:
-          cleanCapturedPhrase(post.authorName ?? '', 80) || inferRecipientNameFromText(text),
-        company: cleanCapturedPhrase(params.defaultCompany ?? '', 80) || inferCompanyFromText(text, email),
-        role: cleanCapturedPhrase(params.defaultRole ?? '', 80) || inferRoleFromText(text),
-        sourceUrl: (post.url ?? '').trim().slice(0, 1000),
-        sourceSnippet: text.replace(/\s+/g, ' ').trim().slice(0, 1000),
-        sourceType: params.sourceType,
-        platform: params.platform,
-      });
+    const phones = extractPhoneNumbersFromText(text, { telLinks: post.telLinks });
+    const recipientName =
+      cleanCapturedPhrase(post.authorName ?? '', 80) || inferRecipientNameFromText(text);
+    const role = cleanCapturedPhrase(params.defaultRole ?? '', 80) || inferRoleFromText(text);
+    const location =
+      cleanCapturedPhrase(params.defaultLocation ?? '', 80) || inferLocationFromText(text);
+    const sourceUrl = (post.url ?? '').trim().slice(0, 1000);
+    const sourceSnippet = text.replace(/\s+/g, ' ').trim().slice(0, 1000);
+
+    if (emails.length > 0) {
+      const primaryPhone = phones[0]?.raw ?? '';
+      for (const email of emails) {
+        if (seenEmails.has(email)) continue;
+        seenEmails.add(email);
+        emailLeads.push({
+          recipientEmail: email,
+          recipientName,
+          company:
+            cleanCapturedPhrase(params.defaultCompany ?? '', 80) ||
+            inferCompanyFromText(text, email),
+          role,
+          location,
+          contactPhone: primaryPhone,
+          sourceUrl,
+          sourceSnippet,
+          sourceType: params.sourceType,
+          platform: params.platform,
+        });
+      }
+    } else if (phones.length > 0) {
+      const company =
+        cleanCapturedPhrase(params.defaultCompany ?? '', 80) || inferCompanyFromText(text, '');
+      for (const phone of phones) {
+        if (seenPhones.has(phone.normalized)) continue;
+        seenPhones.add(phone.normalized);
+        phoneLeads.push({
+          phoneNumber: phone.raw,
+          normalizedPhone: phone.normalized,
+          contactName: recipientName,
+          company,
+          role,
+          location,
+          sourceUrl,
+          sourceSnippet,
+          sourceType: params.sourceType,
+          platform: params.platform,
+        });
+      }
     }
   }
 
-  return leads;
+  return { emailLeads, phoneLeads };
 }
 
 function parseCsvLine(line: string): string[] {
@@ -473,6 +635,8 @@ export function parseOutreachCsv(
   const idxName = findCol(['name', 'recipient_name', 'recruiter', 'recruiter_name', 'contact']);
   const idxCompany = findCol(['company', 'org', 'organization']);
   const idxRole = findCol(['role', 'title', 'position', 'job_title']);
+  const idxLocation = findCol(['location', 'city', 'place']);
+  const idxPhone = findCol(['phone', 'mobile', 'contact_number', 'whatsapp', 'number']);
   const idxUrl = findCol(['url', 'link', 'post_url', 'source_url']);
   const idxSnippet = findCol(['snippet', 'post', 'text', 'notes', 'description', 'message']);
 
@@ -498,11 +662,20 @@ export function parseOutreachCsv(
     const explicitName = idxName >= 0 ? (cells[idxName] ?? '').replace(/[\r\n\t]+/g, ' ').trim() : '';
     const company = explicitCompany || inferCompanyFromText(snippet, email);
     const role = explicitRole || inferRoleFromText(snippet);
+    const location =
+      (idxLocation >= 0 ? (cells[idxLocation] ?? '').replace(/[\r\n\t]+/g, ' ').trim() : '') ||
+      inferLocationFromText(snippet);
+    const contactPhone =
+      (idxPhone >= 0 ? (cells[idxPhone] ?? '').trim() : '') ||
+      extractPhoneNumbersFromText(snippet)[0]?.raw ||
+      '';
     leads.push({
       recipientEmail: email,
       recipientName: explicitName.slice(0, 80),
       company: company.slice(0, 80),
       role: role.slice(0, 80),
+      location: location.slice(0, 80),
+      contactPhone: contactPhone.slice(0, 32),
       sourceUrl: idxUrl >= 0 ? (cells[idxUrl] ?? '').trim().slice(0, 1000) : '',
       sourceSnippet: snippet.trim().slice(0, 1000),
       sourceType: 'csv',

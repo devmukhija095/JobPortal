@@ -340,6 +340,9 @@ export type AgentStreamEvent =
 export type EmailSendMode = 'review' | 'auto';
 export type EmailOutreachStatus = 'draft' | 'approved' | 'sending' | 'sent' | 'failed' | 'skipped';
 export type EmailOutreachSourceType = 'linkedin_post' | 'page_scan' | 'paste' | 'csv' | 'manual';
+export type AutomationPhase = 'idle' | 'scanning' | 'applying' | 'completed' | 'paused';
+export type PhoneLeadStatus = 'new' | 'contacted' | 'skipped';
+export type AutomationTriggerType = 'scheduled' | 'manual_scan' | 'manual_apply' | 'manual_full';
 
 export interface SmtpPreset {
   id: 'gmail' | 'outlook' | 'zoho' | 'yahoo' | 'custom';
@@ -366,6 +369,17 @@ export interface EmailOutreachSettingsView {
   minDelaySeconds: number;
   useLlmPersonalize: boolean;
   attachResume: boolean;
+  automationEnabled: boolean;
+  automationTimezone: string;
+  scanStartHour: number;
+  scanEndHour: number;
+  automationPlatforms: PlatformName[];
+  automationKeywords: string[];
+  automationMaxScrolls: number;
+  lastScanDate: string;
+  lastApplyDate: string;
+  automationPhase: AutomationPhase;
+  automationStatusMessage: string;
   isConfigured: boolean;
   updatedAt: string;
 }
@@ -381,6 +395,8 @@ export interface EmailOutreachItem {
   recipientName: string;
   company: string;
   role: string;
+  location: string;
+  contactPhone: string;
   subject: string;
   body: string;
   status: EmailOutreachStatus;
@@ -390,6 +406,148 @@ export interface EmailOutreachItem {
   sentAt: string | null;
   createdAt: string;
   updatedAt: string;
+}
+
+export interface PhoneOutreachLead {
+  id: string;
+  userId: string;
+  platform: PlatformName;
+  sourceType: EmailOutreachSourceType;
+  sourceUrl: string;
+  sourceSnippet: string;
+  phoneNumber: string;
+  normalizedPhone: string;
+  contactName: string;
+  company: string;
+  role: string;
+  location: string;
+  status: PhoneLeadStatus;
+  notes: string;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface ReportAppliedCompany {
+  email: string;
+  company: string;
+  role: string;
+  location: string;
+  platform: string;
+  sourceUrl: string;
+  sentAt: string;
+  resumeName: string;
+}
+
+export interface ReportNotAppliedItem {
+  company: string;
+  role: string;
+  location: string;
+  email: string;
+  phone: string;
+  status: string;
+  reason: string;
+}
+
+export interface AutomationRunReport {
+  id: string;
+  userId: string;
+  runDate: string;
+  triggerType: AutomationTriggerType;
+  phase: 'scanning' | 'applying' | 'completed' | 'paused' | 'failed';
+  startedAt: string;
+  finishedAt: string | null;
+  scanKeywords: string[];
+  platformsScanned: string[];
+  emailsFound: number;
+  draftsAdded: number;
+  phoneLeadsSaved: number;
+  duplicatesSkipped: number;
+  appliedCount: number;
+  failedCount: number;
+  skippedCount: number;
+  dailyCapHit: boolean;
+  appliedCompanies: ReportAppliedCompany[];
+  notAppliedItems: ReportNotAppliedItem[];
+  gateNotes: string[];
+  summary: string;
+}
+
+export interface DashboardApplicationEntry {
+  id: string;
+  channel: 'email' | 'portal';
+  status: string;
+  company: string;
+  role: string;
+  location: string;
+  platform: string;
+  recipientEmail: string;
+  recipientName: string;
+  contactPhone: string;
+  sourceType: string;
+  sourceUrl: string;
+  subject: string;
+  body: string;
+  attachedResumeName: string;
+  errorMessage: string;
+  timestamp: string;
+}
+
+export interface DashboardDateBucket {
+  date: string;
+  totalApplied: number;
+  emailSent: number;
+  portalApplied: number;
+  emailQueued: number;
+  emailFailed: number;
+  emailSkipped: number;
+  phoneLeadsSaved: number;
+  applications: DashboardApplicationEntry[];
+}
+
+export interface DashboardAutomationState {
+  automationEnabled: boolean;
+  automationTimezone: string;
+  scanStartHour: number;
+  scanEndHour: number;
+  automationPlatforms: PlatformName[];
+  automationKeywords: string[];
+  automationMaxScrolls: number;
+  lastScanDate: string;
+  lastApplyDate: string;
+  automationPhase: AutomationPhase;
+  automationStatusMessage: string;
+  isRunningNow: boolean;
+  smtpConfigured: boolean;
+  hasResume: boolean;
+  resumeFilename: string;
+  dailyLimit: number;
+  minDelaySeconds: number;
+  attachResume: boolean;
+  useLlmPersonalize: boolean;
+  savedSessionPlatforms: string[];
+  nextAction: 'none' | 'scan' | 'apply';
+  localDateKey: string;
+  localHour: number;
+  localMinute: number;
+}
+
+export interface DashboardSummaryResponse {
+  kpis: {
+    totalApplied: number;
+    emailSent: number;
+    portalApplied: number;
+    emailQueued: number;
+    emailFailed: number;
+    emailSkipped: number;
+    phoneLeadsCount: number;
+    phoneLeadsNew: number;
+    sentToday: number;
+    dailyLimit: number;
+  };
+  byDate: DashboardDateBucket[];
+  reports: AutomationRunReport[];
+  phoneLeads: PhoneOutreachLead[];
+  automation: DashboardAutomationState;
 }
 
 export interface EmailOutreachSendSummary {

@@ -2740,7 +2740,7 @@ test('postgres storageMode persists auth, profiles, resume BYTEA, portal session
         createdTables.push(createMatch[1]);
         return { rows: [] as R[], rowCount: 0 };
       }
-      if (/^CREATE (?:UNIQUE )?INDEX/i.test(sql)) {
+      if (/^CREATE (?:UNIQUE )?INDEX/i.test(sql) || /^ALTER TABLE /i.test(sql)) {
         return { rows: [] as R[], rowCount: 0 };
       }
       if (sql.startsWith('SELECT id FROM public.app_users WHERE email')) {
@@ -2915,6 +2915,8 @@ test('postgres storageMode persists auth, profiles, resume BYTEA, portal session
       'trained_answers',
       'email_outreach_settings',
       'email_outreach_items',
+      'phone_outreach_leads',
+      'automation_run_reports',
     ]);
 
     const health = await app.inject({ method: 'GET', url: '/api/health' });

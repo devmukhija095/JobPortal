@@ -37,6 +37,7 @@ test('supported platforms, human pause statuses, and ApplyPilot UI components ex
     'pages/ProfilePage.tsx',
     'pages/PlatformSelectPage.tsx',
     'pages/PlatformAgentStudioPage.tsx',
+    'pages/DashboardPage.tsx',
     'pages/EmailOutreachPage.tsx',
     'pages/WorkspacePage.tsx',
   ]) {

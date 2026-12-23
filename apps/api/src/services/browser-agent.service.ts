@@ -31,8 +31,9 @@ import {
 } from './captcha-detector.js';
 import type { DataStoreService, PortalStorageState } from './data-store.service.js';
 import {
-  extractOutreachLeadsFromPosts,
+  extractLeadsAndPhoneLeadsFromPosts,
   type ExtractedOutreachLead,
+  type ExtractedPhoneLead,
 } from './email-outreach.service.js';
 import { getPlatformAdapter } from './platform-registry.js';
 import {
@@ -1788,6 +1789,7 @@ export class BrowserAgentService {
     gate: 'none' | 'login' | 'captcha';
     gateReason: string;
     leads: ExtractedOutreachLead[];
+    phoneLeads: ExtractedPhoneLead[];
   }> {
     const mode = options.mode === 'linkedin_posts' ? 'linkedin_posts' : 'current_page';
     const session = await this.getActivePage(user, platform);
@@ -1798,6 +1800,7 @@ export class BrowserAgentService {
         gate: 'none',
         gateReason: 'Browser page is not open.',
         leads: [],
+        phoneLeads: [],
       };
     }
 
@@ -1818,6 +1821,7 @@ export class BrowserAgentService {
         gate: gate.kind,
         gateReason: gate.reason,
         leads: [],
+        phoneLeads: [],
       };
     }
 
@@ -1833,6 +1837,11 @@ export class BrowserAgentService {
       .evaluate((isLinkedInFeed) => {
         const collectMailtos = (root: ParentNode): string[] =>
           Array.from(root.querySelectorAll('a[href^="mailto:"]'))
+            .map((a) => (a as HTMLAnchorElement).href || '')
+            .filter(Boolean);
+
+        const collectTels = (root: ParentNode): string[] =>
+          Array.from(root.querySelectorAll('a[href^="tel:"]'))
             .map((a) => (a as HTMLAnchorElement).href || '')
             .filter(Boolean);
 
@@ -1856,7 +1865,13 @@ export class BrowserAgentService {
 
         if (matchedContainers.length > 0) {
           const seenTexts = new Set<string>();
-          const items: Array<{ text: string; authorName: string; url: string; mailtoLinks: string[] }> = [];
+          const items: Array<{
+            text: string;
+            authorName: string;
+            url: string;
+            mailtoLinks: string[];
+            telLinks: string[];
+          }> = [];
           for (const el of matchedContainers.slice(0, 50)) {
             const text = ((el as HTMLElement).innerText || el.textContent || '').trim();
             if (text.length < 15) continue;
@@ -1873,12 +1888,13 @@ export class BrowserAgentService {
               authorName,
               url: collectPostUrl(el),
               mailtoLinks: collectMailtos(el),
+              telLinks: collectTels(el),
             });
           }
           if (items.length > 0) return items;
         }
 
-        // Fallback: whole visible page text + mailto links (works on job boards & ATS pages)
+        // Fallback: whole visible page text + mailto/tel links (works on job boards & ATS pages)
         const pageText = (document.body?.innerText || '').trim().slice(0, 30_000);
         return pageText
           ? [
@@ -1887,13 +1903,14 @@ export class BrowserAgentService {
                 authorName: '',
                 url: window.location.href,
                 mailtoLinks: collectMailtos(document),
+                telLinks: collectTels(document),
               },
             ]
           : [];
       }, mode === 'linkedin_posts')
       .catch(() => []);
 
-    const leads = extractOutreachLeadsFromPosts({
+    const { emailLeads, phoneLeads } = extractLeadsAndPhoneLeadsFromPosts({
       posts: rawPosts,
       platform,
       sourceType: mode === 'linkedin_posts' ? 'linkedin_post' : 'page_scan',
@@ -1904,7 +1921,8 @@ export class BrowserAgentService {
       url: page.url() || session.currentUrl,
       gate: 'none',
       gateReason: '',
-      leads,
+      leads: emailLeads,
+      phoneLeads,
     };
   }
 

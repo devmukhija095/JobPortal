@@ -339,8 +339,23 @@ export interface EmailOutreachSettingsStored {
   minDelaySeconds: number;
   useLlmPersonalize: boolean;
   attachResume: boolean;
+  automationEnabled: boolean;
+  automationTimezone: string;
+  scanStartHour: number;
+  scanEndHour: number;
+  automationPlatforms: PlatformName[];
+  automationKeywords: string[];
+  automationMaxScrolls: number;
+  lastScanDate: string;
+  lastApplyDate: string;
+  automationPhase: AutomationPhase;
+  automationStatusMessage: string;
   updatedAt: string;
 }
+
+export type AutomationPhase = 'idle' | 'scanning' | 'applying' | 'completed' | 'paused';
+export type PhoneLeadStatus = 'new' | 'contacted' | 'skipped';
+export type AutomationTriggerType = 'scheduled' | 'manual_scan' | 'manual_apply' | 'manual_full';
 
 export interface EmailOutreachSettingsView {
   smtpHost: string;
@@ -358,6 +373,17 @@ export interface EmailOutreachSettingsView {
   minDelaySeconds: number;
   useLlmPersonalize: boolean;
   attachResume: boolean;
+  automationEnabled: boolean;
+  automationTimezone: string;
+  scanStartHour: number;
+  scanEndHour: number;
+  automationPlatforms: PlatformName[];
+  automationKeywords: string[];
+  automationMaxScrolls: number;
+  lastScanDate: string;
+  lastApplyDate: string;
+  automationPhase: AutomationPhase;
+  automationStatusMessage: string;
   isConfigured: boolean;
   updatedAt: string;
 }
@@ -377,6 +403,8 @@ export interface EmailOutreachItem {
   recipientName: string;
   company: string;
   role: string;
+  location: string;
+  contactPhone: string;
   subject: string;
   body: string;
   status: EmailOutreachStatus;
@@ -386,6 +414,70 @@ export interface EmailOutreachItem {
   sentAt: string | null;
   createdAt: string;
   updatedAt: string;
+}
+
+export interface PhoneOutreachLead {
+  id: string;
+  userId: string;
+  platform: PlatformName;
+  sourceType: EmailOutreachSourceType;
+  sourceUrl: string;
+  sourceSnippet: string;
+  phoneNumber: string;
+  normalizedPhone: string;
+  contactName: string;
+  company: string;
+  role: string;
+  location: string;
+  status: PhoneLeadStatus;
+  notes: string;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface ReportAppliedCompany {
+  email: string;
+  company: string;
+  role: string;
+  location: string;
+  platform: string;
+  sourceUrl: string;
+  sentAt: string;
+  resumeName: string;
+}
+
+export interface ReportNotAppliedItem {
+  company: string;
+  role: string;
+  location: string;
+  email: string;
+  phone: string;
+  status: string;
+  reason: string;
+}
+
+export interface AutomationRunReport {
+  id: string;
+  userId: string;
+  runDate: string;
+  triggerType: AutomationTriggerType;
+  phase: 'scanning' | 'applying' | 'completed' | 'paused' | 'failed';
+  startedAt: string;
+  finishedAt: string | null;
+  scanKeywords: string[];
+  platformsScanned: string[];
+  emailsFound: number;
+  draftsAdded: number;
+  phoneLeadsSaved: number;
+  duplicatesSkipped: number;
+  appliedCount: number;
+  failedCount: number;
+  skippedCount: number;
+  dailyCapHit: boolean;
+  appliedCompanies: ReportAppliedCompany[];
+  notAppliedItems: ReportNotAppliedItem[];
+  gateNotes: string[];
+  summary: string;
 }
 
 export const UpdateEmailOutreachSettingsSchema = z.object({
@@ -404,6 +496,53 @@ export const UpdateEmailOutreachSettingsSchema = z.object({
   minDelaySeconds: z.coerce.number().int().min(0).max(300).optional(),
   useLlmPersonalize: z.boolean().optional(),
   attachResume: z.boolean().optional(),
+  automationEnabled: z.boolean().optional(),
+  automationTimezone: z.string().trim().min(2).max(64).optional(),
+  scanStartHour: z.coerce.number().int().min(0).max(23).optional(),
+  scanEndHour: z.coerce.number().int().min(0).max(23).optional(),
+  automationPlatforms: z.array(PlatformSchema).min(1).max(14).optional(),
+  automationKeywords: z.array(z.string().trim().min(1).max(120)).max(12).optional(),
+  automationMaxScrolls: z.coerce.number().int().min(0).max(6).optional(),
+});
+
+export const UpdateAutomationConfigSchema = z.object({
+  automationEnabled: z.boolean(),
+  automationTimezone: z.string().trim().min(2).max(64).optional(),
+  scanStartHour: z.coerce.number().int().min(0).max(23).optional(),
+  scanEndHour: z.coerce.number().int().min(0).max(23).optional(),
+  automationPlatforms: z.array(PlatformSchema).min(1).max(14).optional(),
+  automationKeywords: z.array(z.string().trim().min(1).max(120)).max(12).optional(),
+  automationMaxScrolls: z.coerce.number().int().min(0).max(6).optional(),
+  dailyLimit: z.coerce.number().int().min(1).max(200).optional(),
+  minDelaySeconds: z.coerce.number().int().min(0).max(300).optional(),
+  attachResume: z.boolean().optional(),
+  useLlmPersonalize: z.boolean().optional(),
+});
+
+export const RunAutomationSchema = z.object({
+  action: z.enum(['scan', 'apply', 'full']).optional().default('full'),
+  skipDelay: z.boolean().optional().default(false),
+});
+
+export const CreateManualPhoneLeadSchema = z.object({
+  phoneNumber: z.string().trim().min(7).max(40),
+  contactName: z.string().trim().max(120).optional().default(''),
+  company: z.string().trim().max(160).optional().default(''),
+  role: z.string().trim().max(160).optional().default(''),
+  location: z.string().trim().max(160).optional().default(''),
+  platform: PlatformSchema.optional().default('linkedin'),
+  sourceUrl: z.string().trim().max(1000).optional().default(''),
+  sourceSnippet: z.string().trim().max(4000).optional().default(''),
+  notes: z.string().trim().max(1000).optional().default(''),
+});
+
+export const UpdatePhoneLeadSchema = z.object({
+  contactName: z.string().trim().max(120).optional(),
+  company: z.string().trim().max(160).optional(),
+  role: z.string().trim().max(160).optional(),
+  location: z.string().trim().max(160).optional(),
+  status: z.enum(['new', 'contacted', 'skipped']).optional(),
+  notes: z.string().trim().max(1000).optional(),
 });
 
 export const TestEmailOutreachSettingsSchema = UpdateEmailOutreachSettingsSchema.extend({
@@ -415,6 +554,8 @@ export const CreateManualOutreachSchema = z.object({
   recipientName: z.string().trim().max(120).optional().default(''),
   company: z.string().trim().max(160).optional().default(''),
   role: z.string().trim().max(160).optional().default(''),
+  location: z.string().trim().max(160).optional().default(''),
+  contactPhone: z.string().trim().max(40).optional().default(''),
   platform: PlatformSchema.optional().default('linkedin'),
   sourceUrl: z.string().trim().max(1000).optional().default(''),
   sourceSnippet: z.string().trim().max(4000).optional().default(''),
@@ -450,6 +591,8 @@ export const UpdateOutreachItemSchema = z.object({
   recipientName: z.string().trim().max(120).optional(),
   company: z.string().trim().max(160).optional(),
   role: z.string().trim().max(160).optional(),
+  location: z.string().trim().max(160).optional(),
+  contactPhone: z.string().trim().max(40).optional(),
   subject: z.string().trim().max(300).optional(),
   body: z.string().max(8000).optional(),
   status: z.enum(['draft', 'approved', 'skipped']).optional(),

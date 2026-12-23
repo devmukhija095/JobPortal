@@ -1,4 +1,4 @@
-import { Briefcase, Compass, LogOut, Mail, Menu, UserCircle2, X } from 'lucide-react';
+import { Briefcase, Compass, LayoutDashboard, LogOut, Mail, Menu, UserCircle2, X } from 'lucide-react';
 import { motion } from 'motion/react';
 import { useState, type ReactNode } from 'react';
 import { NavLink } from 'react-router-dom';
@@ -6,7 +6,7 @@ import { springs } from '../lib/motion-tokens';
 import type { PlatformName } from '../types';
 import { BrandLockup } from './BrandMark';
 
-export type AppStep = 'profile' | 'platforms' | 'workspace' | 'outreach';
+export type AppStep = 'dashboard' | 'profile' | 'platforms' | 'workspace' | 'outreach';
 
 interface AppShellProps {
   email: string;
@@ -42,6 +42,12 @@ export function StepHeader({
     disabled?: boolean;
     readyDot?: boolean;
   }> = [
+    {
+      id: 'dashboard',
+      to: '/dashboard',
+      label: 'Dashboard',
+      icon: LayoutDashboard,
+    },
     {
       id: 'profile',
       to: '/profile',

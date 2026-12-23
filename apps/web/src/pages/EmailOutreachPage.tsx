@@ -5,6 +5,7 @@ import {
   ExternalLink,
   FileText,
   Globe,
+  LayoutDashboard,
   Loader2,
   Mail,
   Plus,
@@ -18,7 +19,7 @@ import {
   Upload,
 } from 'lucide-react';
 import { useCallback, useEffect, useMemo, useState, type ChangeEvent, type FormEvent } from 'react';
-import { useSearchParams } from 'react-router-dom';
+import { Link, useSearchParams } from 'react-router-dom';
 import { api } from '../api/client';
 import type {
   CandidateProfile,
@@ -144,6 +145,8 @@ export function EmailOutreachPage({
   const [manualName, setManualName] = useState('');
   const [manualCompany, setManualCompany] = useState('');
   const [manualRole, setManualRole] = useState('');
+  const [manualLocation, setManualLocation] = useState('');
+  const [manualPhone, setManualPhone] = useState('');
   const [manualSnippet, setManualSnippet] = useState('');
 
   const hydrateSettingsForm = useCallback((s: EmailOutreachSettingsView) => {
@@ -318,12 +321,16 @@ export function EmailOutreachPage({
         res.skippedDuplicates.length > 0
           ? ` (${res.skippedDuplicates.length} duplicate(s) skipped)`
           : '';
+      const phoneMsg =
+        (res.phoneLeadsAddedCount ?? 0) > 0
+          ? ` Saved ${res.phoneLeadsAddedCount} phone-only lead(s) to Dashboard.`
+          : '';
       const autoMsg = res.sendSummary
         ? ` Auto-sent ${res.sendSummary.sent}, failed ${res.sendSummary.failed}.`
         : '';
       setNotice({
-        kind: res.addedCount > 0 ? 'success' : 'warning',
-        text: `Found ${res.foundCount} email(s), added ${res.addedCount} draft(s)${dupMsg}.${autoMsg}`,
+        kind: res.addedCount > 0 || (res.phoneLeadsAddedCount ?? 0) > 0 ? 'success' : 'warning',
+        text: `Found ${res.foundCount} email(s), added ${res.addedCount} draft(s)${dupMsg}.${phoneMsg}${autoMsg}`,
       });
       if (res.addedCount > 0) setActiveTab('queue');
     } catch (err) {
@@ -352,11 +359,15 @@ export function EmailOutreachPage({
       const listRes = await api.outreachListItems();
       setItems(listRes.items);
       setPasteText('');
+      const phoneMsg =
+        (res.phoneLeadsAddedCount ?? 0) > 0
+          ? ` Saved ${res.phoneLeadsAddedCount} phone-only lead(s) to Dashboard.`
+          : '';
       setNotice({
-        kind: res.addedCount > 0 ? 'success' : 'warning',
+        kind: res.addedCount > 0 || (res.phoneLeadsAddedCount ?? 0) > 0 ? 'success' : 'warning',
         text: `Found ${res.foundCount} email(s), drafted ${res.addedCount} outreach email(s)${
           res.skippedDuplicates.length > 0 ? ` (${res.skippedDuplicates.length} duplicate(s) skipped)` : ''
-        }.`,
+        }.${phoneMsg}`,
       });
       if (res.addedCount > 0) setActiveTab('queue');
     } catch (err) {
@@ -408,6 +419,8 @@ export function EmailOutreachPage({
         recipientName: manualName,
         company: manualCompany,
         role: manualRole,
+        location: manualLocation,
+        contactPhone: manualPhone,
         sourceSnippet: manualSnippet,
         platform: pastePlatform,
       });
@@ -416,6 +429,8 @@ export function EmailOutreachPage({
       setManualName('');
       setManualCompany('');
       setManualRole('');
+      setManualLocation('');
+      setManualPhone('');
       setManualSnippet('');
       setNotice({ kind: 'success', text: `Draft created for ${res.item.recipientEmail}.` });
       setActiveTab('queue');
@@ -564,6 +579,15 @@ export function EmailOutreachPage({
           <p className="max-w-2xl text-xs text-slate-600 sm:text-sm">
             Scan LinkedIn hiring posts or any open job page, paste posts from any platform, tailor your sample message (template + optional BYOK AI), and send with duplicate &amp; daily-cap guards.
           </p>
+          <div className="pt-1">
+            <Link
+              to="/dashboard"
+              className="inline-flex items-center gap-1.5 rounded-full bg-[#eef4ff] px-3 py-1 text-[11px] font-semibold text-[#204887] hover:bg-[#dce8ff]"
+            >
+              <LayoutDashboard className="h-3.5 w-3.5" />
+              <span>Open Date-wise Dashboard, 4 AM Automation &amp; Phone Leads</span>
+            </Link>
+          </div>
         </div>
 
         <div className="grid grid-cols-2 gap-2.5 sm:grid-cols-4 lg:shrink-0">
@@ -1128,6 +1152,22 @@ export function EmailOutreachPage({
                   value={manualRole}
                   onChange={(e) => setManualRole(e.target.value)}
                   placeholder="Role"
+                  className="rounded-xl border border-slate-200 px-3 py-2 text-xs outline-none focus:border-[#204887]"
+                />
+              </div>
+              <div className="grid gap-2.5 sm:grid-cols-2">
+                <input
+                  type="text"
+                  value={manualLocation}
+                  onChange={(e) => setManualLocation(e.target.value)}
+                  placeholder="Location (optional)"
+                  className="rounded-xl border border-slate-200 px-3 py-2 text-xs outline-none focus:border-[#204887]"
+                />
+                <input
+                  type="text"
+                  value={manualPhone}
+                  onChange={(e) => setManualPhone(e.target.value)}
+                  placeholder="Contact phone (optional)"
                   className="rounded-xl border border-slate-200 px-3 py-2 text-xs outline-none focus:border-[#204887]"
                 />
               </div>

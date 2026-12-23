@@ -8,6 +8,9 @@ import {
   type ApplyEvent,
   type ApplyRun,
   type AuthUser,
+  type AutomationPhase,
+  type AutomationRunReport,
+  type AutomationTriggerType,
   type CandidateProfile,
   type DecryptedEmailOutreachSettings,
   type EmailOutreachItem,
@@ -17,10 +20,15 @@ import {
   type EmailSendMode,
   type JobOpening,
   type JobStatus,
+  type PhoneLeadStatus,
+  type PhoneOutreachLead,
   type PlatformConnection,
   type PlatformName,
+  type ReportAppliedCompany,
+  type ReportNotAppliedItem,
 } from '../types.js';
 import {
+  DEFAULT_AUTOMATION_TIMEZONE,
   DEFAULT_OUTREACH_BODY,
   DEFAULT_OUTREACH_SUBJECT,
   decryptSecret,
@@ -28,17 +36,22 @@ import {
   defaultProfile,
   encryptSecret,
   hashPassword,
+  mapAutomationRunReportRow,
   mapEmailOutreachItemRow,
   mapEmailOutreachSettingsView,
   mapEventRow,
   mapJobRow,
+  mapPhoneOutreachLeadRow,
   mapProfileRow,
   mapRunRow,
   mapTrainedAnswerRow,
   maskSecret,
   normalizeAgentProvider,
+  normalizeAutomationPhase,
   normalizeEmailSendMode,
   normalizePlatform,
+  normalizePlatformsArray,
+  normalizeStringArray,
   signAuthToken,
   toIsoString,
   verifyAuthToken,
@@ -239,6 +252,64 @@ const SCHEMA_STATEMENTS = [
   )`,
   `CREATE UNIQUE INDEX IF NOT EXISTS email_outreach_items_user_email_idx
    ON public.email_outreach_items (user_id, lower(recipient_email))`,
+  `ALTER TABLE public.email_outreach_settings
+     ADD COLUMN IF NOT EXISTS automation_enabled boolean NOT NULL DEFAULT false,
+     ADD COLUMN IF NOT EXISTS automation_timezone text NOT NULL DEFAULT 'Asia/Kolkata',
+     ADD COLUMN IF NOT EXISTS scan_start_hour integer NOT NULL DEFAULT 4,
+     ADD COLUMN IF NOT EXISTS scan_end_hour integer NOT NULL DEFAULT 7,
+     ADD COLUMN IF NOT EXISTS automation_platforms text[] NOT NULL DEFAULT '{linkedin}',
+     ADD COLUMN IF NOT EXISTS automation_keywords text[] NOT NULL DEFAULT '{}',
+     ADD COLUMN IF NOT EXISTS automation_max_scrolls integer NOT NULL DEFAULT 3,
+     ADD COLUMN IF NOT EXISTS last_scan_date text NOT NULL DEFAULT '',
+     ADD COLUMN IF NOT EXISTS last_apply_date text NOT NULL DEFAULT '',
+     ADD COLUMN IF NOT EXISTS automation_phase text NOT NULL DEFAULT 'idle',
+     ADD COLUMN IF NOT EXISTS automation_status_message text NOT NULL DEFAULT ''`,
+  `ALTER TABLE public.email_outreach_items
+     ADD COLUMN IF NOT EXISTS location text NOT NULL DEFAULT '',
+     ADD COLUMN IF NOT EXISTS contact_phone text NOT NULL DEFAULT ''`,
+  `CREATE TABLE IF NOT EXISTS public.phone_outreach_leads (
+    id uuid PRIMARY KEY,
+    user_id uuid NOT NULL REFERENCES public.app_users(id) ON DELETE CASCADE,
+    platform text NOT NULL DEFAULT 'linkedin',
+    source_type text NOT NULL DEFAULT 'paste',
+    source_url text NOT NULL DEFAULT '',
+    source_snippet text NOT NULL DEFAULT '',
+    phone_number text NOT NULL,
+    normalized_phone text NOT NULL,
+    contact_name text NOT NULL DEFAULT '',
+    company text NOT NULL DEFAULT '',
+    role text NOT NULL DEFAULT '',
+    location text NOT NULL DEFAULT '',
+    status text NOT NULL DEFAULT 'new',
+    notes text NOT NULL DEFAULT '',
+    created_at timestamptz NOT NULL DEFAULT now(),
+    updated_at timestamptz NOT NULL DEFAULT now()
+  )`,
+  `CREATE UNIQUE INDEX IF NOT EXISTS phone_outreach_leads_user_phone_idx
+   ON public.phone_outreach_leads (user_id, normalized_phone)`,
+  `CREATE TABLE IF NOT EXISTS public.automation_run_reports (
+    id uuid PRIMARY KEY,
+    user_id uuid NOT NULL REFERENCES public.app_users(id) ON DELETE CASCADE,
+    run_date text NOT NULL,
+    trigger_type text NOT NULL DEFAULT 'scheduled',
+    phase text NOT NULL DEFAULT 'completed',
+    started_at timestamptz NOT NULL DEFAULT now(),
+    finished_at timestamptz,
+    scan_keywords text[] NOT NULL DEFAULT '{}',
+    platforms_scanned text[] NOT NULL DEFAULT '{}',
+    emails_found integer NOT NULL DEFAULT 0,
+    drafts_added integer NOT NULL DEFAULT 0,
+    phone_leads_saved integer NOT NULL DEFAULT 0,
+    duplicates_skipped integer NOT NULL DEFAULT 0,
+    applied_count integer NOT NULL DEFAULT 0,
+    failed_count integer NOT NULL DEFAULT 0,
+    skipped_count integer NOT NULL DEFAULT 0,
+    daily_cap_hit boolean NOT NULL DEFAULT false,
+    applied_companies jsonb NOT NULL DEFAULT '[]'::jsonb,
+    not_applied_items jsonb NOT NULL DEFAULT '[]'::jsonb,
+    gate_notes jsonb NOT NULL DEFAULT '[]'::jsonb,
+    summary text NOT NULL DEFAULT ''
+  )`,
 ];
 
 function resolvePoolConfig(databaseUrl: string): PoolConfig {
@@ -1127,6 +1198,17 @@ export class PostgresStoreService {
       minDelaySeconds?: number;
       useLlmPersonalize?: boolean;
       attachResume?: boolean;
+      automationEnabled?: boolean;
+      automationTimezone?: string;
+      scanStartHour?: number;
+      scanEndHour?: number;
+      automationPlatforms?: PlatformName[];
+      automationKeywords?: string[];
+      automationMaxScrolls?: number;
+      lastScanDate?: string;
+      lastApplyDate?: string;
+      automationPhase?: AutomationPhase;
+      automationStatusMessage?: string;
     },
     fallbackEmail = '',
   ): Promise<EmailOutreachSettingsView> {
@@ -1192,14 +1274,63 @@ export class PostgresStoreService {
         : existing
           ? Boolean(existing.attach_resume)
           : true;
+    const automationEnabled =
+      input.automationEnabled !== undefined
+        ? input.automationEnabled
+        : existing
+          ? Boolean(existing.automation_enabled)
+          : false;
+    const automationTimezone =
+      input.automationTimezone !== undefined
+        ? input.automationTimezone.trim() || DEFAULT_AUTOMATION_TIMEZONE
+        : String(existing?.automation_timezone ?? '').trim() || DEFAULT_AUTOMATION_TIMEZONE;
+    const scanStartHour = Math.max(
+      0,
+      Math.min(23, input.scanStartHour ?? (existing ? Number(existing.scan_start_hour ?? 4) : 4)),
+    );
+    const scanEndHour = Math.max(
+      0,
+      Math.min(23, input.scanEndHour ?? (existing ? Number(existing.scan_end_hour ?? 7) : 7)),
+    );
+    const automationPlatforms =
+      input.automationPlatforms !== undefined
+        ? normalizePlatformsArray(input.automationPlatforms)
+        : normalizePlatformsArray(existing?.automation_platforms);
+    const automationKeywords =
+      input.automationKeywords !== undefined
+        ? normalizeStringArray(input.automationKeywords)
+        : normalizeStringArray(existing?.automation_keywords);
+    const automationMaxScrolls = Math.max(
+      0,
+      Math.min(
+        6,
+        input.automationMaxScrolls ?? (existing ? Number(existing.automation_max_scrolls ?? 3) : 3),
+      ),
+    );
+    const lastScanDate =
+      input.lastScanDate !== undefined ? input.lastScanDate : String(existing?.last_scan_date ?? '');
+    const lastApplyDate =
+      input.lastApplyDate !== undefined
+        ? input.lastApplyDate
+        : String(existing?.last_apply_date ?? '');
+    const automationPhase = normalizeAutomationPhase(
+      input.automationPhase ?? existing?.automation_phase,
+    );
+    const automationStatusMessage =
+      input.automationStatusMessage !== undefined
+        ? input.automationStatusMessage
+        : String(existing?.automation_status_message ?? '');
     const now = new Date().toISOString();
 
     const saved = await this.pool.query(
       `INSERT INTO public.email_outreach_settings (
         user_id, smtp_host, smtp_port, smtp_secure, smtp_user, encrypted_smtp_pass,
         from_name, from_email, template_subject, template_body, send_mode,
-        daily_limit, min_delay_seconds, use_llm_personalize, attach_resume, updated_at
-      ) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16)
+        daily_limit, min_delay_seconds, use_llm_personalize, attach_resume,
+        automation_enabled, automation_timezone, scan_start_hour, scan_end_hour,
+        automation_platforms, automation_keywords, automation_max_scrolls,
+        last_scan_date, last_apply_date, automation_phase, automation_status_message, updated_at
+      ) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20,$21,$22,$23,$24,$25,$26,$27)
       ON CONFLICT (user_id) DO UPDATE SET
         smtp_host = EXCLUDED.smtp_host,
         smtp_port = EXCLUDED.smtp_port,
@@ -1215,6 +1346,17 @@ export class PostgresStoreService {
         min_delay_seconds = EXCLUDED.min_delay_seconds,
         use_llm_personalize = EXCLUDED.use_llm_personalize,
         attach_resume = EXCLUDED.attach_resume,
+        automation_enabled = EXCLUDED.automation_enabled,
+        automation_timezone = EXCLUDED.automation_timezone,
+        scan_start_hour = EXCLUDED.scan_start_hour,
+        scan_end_hour = EXCLUDED.scan_end_hour,
+        automation_platforms = EXCLUDED.automation_platforms,
+        automation_keywords = EXCLUDED.automation_keywords,
+        automation_max_scrolls = EXCLUDED.automation_max_scrolls,
+        last_scan_date = EXCLUDED.last_scan_date,
+        last_apply_date = EXCLUDED.last_apply_date,
+        automation_phase = EXCLUDED.automation_phase,
+        automation_status_message = EXCLUDED.automation_status_message,
         updated_at = EXCLUDED.updated_at
       RETURNING *`,
       [
@@ -1233,6 +1375,17 @@ export class PostgresStoreService {
         minDelaySeconds,
         useLlmPersonalize,
         attachResume,
+        automationEnabled,
+        automationTimezone,
+        scanStartHour,
+        scanEndHour,
+        automationPlatforms,
+        automationKeywords,
+        automationMaxScrolls,
+        lastScanDate,
+        lastApplyDate,
+        automationPhase,
+        automationStatusMessage,
         now,
       ],
     );
@@ -1276,6 +1429,8 @@ export class PostgresStoreService {
       recipientName: string;
       company: string;
       role: string;
+      location?: string;
+      contactPhone?: string;
       subject: string;
       body: string;
       status?: EmailOutreachStatus;
@@ -1305,9 +1460,9 @@ export class PostgresStoreService {
       const res = await this.pool.query(
         `INSERT INTO public.email_outreach_items (
           id, user_id, platform, source_type, source_url, source_snippet,
-          recipient_email, recipient_name, company, role, subject, body,
-          status, used_llm, attached_resume_name, error_message, sent_at, created_at, updated_at
-        ) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,'','',NULL,$15,$15)
+          recipient_email, recipient_name, company, role, location, contact_phone,
+          subject, body, status, used_llm, attached_resume_name, error_message, sent_at, created_at, updated_at
+        ) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,'','',NULL,$17,$17)
         ON CONFLICT (user_id, lower(recipient_email)) DO NOTHING
         RETURNING *`,
         [
@@ -1321,6 +1476,8 @@ export class PostgresStoreService {
           item.recipientName,
           item.company,
           item.role,
+          item.location ?? '',
+          item.contactPhone ?? '',
           item.subject,
           item.body,
           item.status ?? 'draft',
@@ -1347,6 +1504,8 @@ export class PostgresStoreService {
         | 'recipientName'
         | 'company'
         | 'role'
+        | 'location'
+        | 'contactPhone'
         | 'subject'
         | 'body'
         | 'status'
@@ -1369,6 +1528,8 @@ export class PostgresStoreService {
     add('recipient_name', patch.recipientName);
     add('company', patch.company);
     add('role', patch.role);
+    add('location', patch.location);
+    add('contact_phone', patch.contactPhone);
     add('subject', patch.subject);
     add('body', patch.body);
     add('status', patch.status);
@@ -1403,5 +1564,215 @@ export class PostgresStoreService {
       [userId, sinceIso],
     );
     return Number(res.rows[0]?.count ?? 0);
+  }
+
+  // ---- Phone-only Hiring Leads ----
+
+  async listPhoneOutreachLeads(
+    userId: string,
+    status?: PhoneLeadStatus,
+  ): Promise<PhoneOutreachLead[]> {
+    await this.ensureReady();
+    const res = status
+      ? await this.pool.query(
+          'SELECT * FROM public.phone_outreach_leads WHERE user_id = $1 AND status = $2 ORDER BY created_at DESC',
+          [userId, status],
+        )
+      : await this.pool.query(
+          'SELECT * FROM public.phone_outreach_leads WHERE user_id = $1 ORDER BY created_at DESC',
+          [userId],
+        );
+    return res.rows.map((r) => mapPhoneOutreachLeadRow(r));
+  }
+
+  async createPhoneOutreachLeads(
+    userId: string,
+    leads: Array<{
+      platform: PlatformName;
+      sourceType: EmailOutreachSourceType;
+      sourceUrl: string;
+      sourceSnippet: string;
+      phoneNumber: string;
+      normalizedPhone: string;
+      contactName: string;
+      company: string;
+      role: string;
+      location: string;
+      notes?: string;
+    }>,
+  ): Promise<{ added: PhoneOutreachLead[]; skippedDuplicates: string[] }> {
+    await this.ensureReady();
+    const existingRes = await this.pool.query<{ normalized_phone: string }>(
+      'SELECT normalized_phone FROM public.phone_outreach_leads WHERE user_id = $1',
+      [userId],
+    );
+    const seen = new Set(existingRes.rows.map((r) => String(r.normalized_phone ?? '').trim()));
+    const added: PhoneOutreachLead[] = [];
+    const skippedDuplicates: string[] = [];
+    const now = new Date().toISOString();
+
+    for (const lead of leads) {
+      const norm = lead.normalizedPhone.trim();
+      if (!norm) continue;
+      if (seen.has(norm)) {
+        skippedDuplicates.push(norm);
+        continue;
+      }
+      seen.add(norm);
+      const res = await this.pool.query(
+        `INSERT INTO public.phone_outreach_leads (
+          id, user_id, platform, source_type, source_url, source_snippet,
+          phone_number, normalized_phone, contact_name, company, role, location,
+          status, notes, created_at, updated_at
+        ) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,'new',$13,$14,$14)
+        ON CONFLICT (user_id, normalized_phone) DO NOTHING
+        RETURNING *`,
+        [
+          crypto.randomUUID(),
+          userId,
+          lead.platform,
+          lead.sourceType,
+          lead.sourceUrl,
+          lead.sourceSnippet,
+          lead.phoneNumber,
+          norm,
+          lead.contactName,
+          lead.company,
+          lead.role,
+          lead.location,
+          lead.notes ?? '',
+          now,
+        ],
+      );
+      if (res.rows[0]) {
+        added.push(mapPhoneOutreachLeadRow(res.rows[0]));
+      } else {
+        skippedDuplicates.push(norm);
+      }
+    }
+    return { added, skippedDuplicates };
+  }
+
+  async updatePhoneOutreachLead(
+    userId: string,
+    id: string,
+    patch: Partial<
+      Pick<PhoneOutreachLead, 'contactName' | 'company' | 'role' | 'location' | 'status' | 'notes'>
+    >,
+  ): Promise<PhoneOutreachLead | null> {
+    await this.ensureReady();
+    const sets: string[] = [];
+    const values: unknown[] = [userId, id];
+    const add = (col: string, val: unknown) => {
+      if (val !== undefined) {
+        values.push(val);
+        sets.push(`${col} = $${values.length}`);
+      }
+    };
+    add('contact_name', patch.contactName);
+    add('company', patch.company);
+    add('role', patch.role);
+    add('location', patch.location);
+    add('status', patch.status);
+    add('notes', patch.notes);
+    values.push(new Date().toISOString());
+    sets.push(`updated_at = $${values.length}`);
+
+    const res = await this.pool.query(
+      `UPDATE public.phone_outreach_leads SET ${sets.join(', ')} WHERE user_id = $1 AND id = $2 RETURNING *`,
+      values,
+    );
+    return res.rows[0] ? mapPhoneOutreachLeadRow(res.rows[0]) : null;
+  }
+
+  async deletePhoneOutreachLead(userId: string, id: string): Promise<boolean> {
+    await this.ensureReady();
+    const res = await this.pool.query(
+      'DELETE FROM public.phone_outreach_leads WHERE user_id = $1 AND id = $2',
+      [userId, id],
+    );
+    return (res.rowCount ?? 0) > 0;
+  }
+
+  // ---- Automation Run Reports & Enabled Users ----
+
+  async listAutomationRunReports(userId: string, limit = 20): Promise<AutomationRunReport[]> {
+    await this.ensureReady();
+    const res = await this.pool.query(
+      'SELECT * FROM public.automation_run_reports WHERE user_id = $1 ORDER BY started_at DESC LIMIT $2',
+      [userId, Math.max(1, Math.min(100, limit))],
+    );
+    return res.rows.map((r) => mapAutomationRunReportRow(r));
+  }
+
+  async createAutomationRunReport(
+    userId: string,
+    report: {
+      runDate: string;
+      triggerType: AutomationTriggerType;
+      phase: AutomationRunReport['phase'];
+      startedAt: string;
+      finishedAt: string | null;
+      scanKeywords: string[];
+      platformsScanned: string[];
+      emailsFound: number;
+      draftsAdded: number;
+      phoneLeadsSaved: number;
+      duplicatesSkipped: number;
+      appliedCount: number;
+      failedCount: number;
+      skippedCount: number;
+      dailyCapHit: boolean;
+      appliedCompanies: ReportAppliedCompany[];
+      notAppliedItems: ReportNotAppliedItem[];
+      gateNotes: string[];
+      summary: string;
+    },
+  ): Promise<AutomationRunReport> {
+    await this.ensureReady();
+    const res = await this.pool.query(
+      `INSERT INTO public.automation_run_reports (
+        id, user_id, run_date, trigger_type, phase, started_at, finished_at,
+        scan_keywords, platforms_scanned, emails_found, drafts_added, phone_leads_saved,
+        duplicates_skipped, applied_count, failed_count, skipped_count, daily_cap_hit,
+        applied_companies, not_applied_items, gate_notes, summary
+      ) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18::jsonb,$19::jsonb,$20::jsonb,$21)
+      RETURNING *`,
+      [
+        crypto.randomUUID(),
+        userId,
+        report.runDate,
+        report.triggerType,
+        report.phase,
+        report.startedAt,
+        report.finishedAt,
+        report.scanKeywords,
+        report.platformsScanned,
+        report.emailsFound,
+        report.draftsAdded,
+        report.phoneLeadsSaved,
+        report.duplicatesSkipped,
+        report.appliedCount,
+        report.failedCount,
+        report.skippedCount,
+        report.dailyCapHit,
+        JSON.stringify(report.appliedCompanies),
+        JSON.stringify(report.notAppliedItems),
+        JSON.stringify(report.gateNotes),
+        report.summary,
+      ],
+    );
+    return mapAutomationRunReportRow(res.rows[0]);
+  }
+
+  async listEnabledAutomationUsers(): Promise<Array<{ id: string; email: string }>> {
+    await this.ensureReady();
+    const res = await this.pool.query<{ user_id: string; email: string }>(
+      `SELECT s.user_id, u.email
+       FROM public.email_outreach_settings s
+       JOIN public.app_users u ON u.id = s.user_id
+       WHERE s.automation_enabled = true`,
+    );
+    return res.rows.map((r) => ({ id: String(r.user_id), email: String(r.email ?? '') }));
   }
 }

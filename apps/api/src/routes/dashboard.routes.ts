@@ -1,0 +1,311 @@
+import type { FastifyInstance } from 'fastify';
+import { createAuthGuard } from '../middleware/auth.middleware.js';
+import {
+  evaluateScheduleAction,
+  getLocalDateParts,
+  type AutomationSchedulerService,
+} from '../services/automation-scheduler.service.js';
+import type { DataStoreService } from '../services/data-store.service.js';
+import { getStartOfUtcDayIso } from '../services/email-outreach.service.js';
+import {
+  RunAutomationSchema,
+  UpdateAutomationConfigSchema,
+  type AuthUser,
+} from '../types.js';
+
+export interface DashboardApplicationEntry {
+  id: string;
+  channel: 'email' | 'portal';
+  status: string;
+  company: string;
+  role: string;
+  location: string;
+  platform: string;
+  recipientEmail: string;
+  recipientName: string;
+  contactPhone: string;
+  sourceType: string;
+  sourceUrl: string;
+  subject: string;
+  body: string;
+  attachedResumeName: string;
+  errorMessage: string;
+  timestamp: string;
+}
+
+export interface DashboardDateBucket {
+  date: string;
+  totalApplied: number;
+  emailSent: number;
+  portalApplied: number;
+  emailQueued: number;
+  emailFailed: number;
+  emailSkipped: number;
+  phoneLeadsSaved: number;
+  applications: DashboardApplicationEntry[];
+}
+
+function isValidTimeZone(tz: string): boolean {
+  try {
+    new Intl.DateTimeFormat('en-CA', { timeZone: tz });
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+function toDateKey(iso: string | null | undefined, timeZone: string): string {
+  if (!iso) return '';
+  const d = new Date(iso);
+  if (Number.isNaN(d.getTime())) return '';
+  return getLocalDateParts(d, timeZone).dateKey;
+}
+
+async function buildDashboardSummary(
+  store: DataStoreService,
+  scheduler: AutomationSchedulerService,
+  user: AuthUser,
+) {
+  const [settings, profile, outreachItems, jobs, phoneLeads, reports, platforms, sentToday] =
+    await Promise.all([
+      store.getEmailOutreachSettingsView(user.id, user.email),
+      store.getProfile(user),
+      store.listEmailOutreachItems(user.id),
+      store.listJobs(user),
+      store.listPhoneOutreachLeads(user.id),
+      store.listAutomationRunReports(user.id, 30),
+      store.getPlatforms(user),
+      store.countSentEmailOutreachSince(user.id, getStartOfUtcDayIso()),
+    ]);
+
+  const tz = settings.automationTimezone;
+  const buckets = new Map<string, DashboardDateBucket>();
+
+  const ensureBucket = (date: string): DashboardDateBucket => {
+    let b = buckets.get(date);
+    if (!b) {
+      b = {
+        date,
+        totalApplied: 0,
+        emailSent: 0,
+        portalApplied: 0,
+        emailQueued: 0,
+        emailFailed: 0,
+        emailSkipped: 0,
+        phoneLeadsSaved: 0,
+        applications: [],
+      };
+      buckets.set(date, b);
+    }
+    return b;
+  };
+
+  let emailSentTotal = 0;
+  let emailQueuedTotal = 0;
+  let emailFailedTotal = 0;
+  let emailSkippedTotal = 0;
+
+  for (const item of outreachItems) {
+    const ts = item.status === 'sent' && item.sentAt ? item.sentAt : item.createdAt;
+    const dateKey = toDateKey(ts, tz);
+    if (!dateKey) continue;
+    const bucket = ensureBucket(dateKey);
+
+    if (item.status === 'sent') {
+      emailSentTotal++;
+      bucket.emailSent++;
+      bucket.totalApplied++;
+    } else if (item.status === 'failed') {
+      emailFailedTotal++;
+      bucket.emailFailed++;
+    } else if (item.status === 'skipped') {
+      emailSkippedTotal++;
+      bucket.emailSkipped++;
+    } else {
+      emailQueuedTotal++;
+      bucket.emailQueued++;
+    }
+
+    bucket.applications.push({
+      id: item.id,
+      channel: 'email',
+      status: item.status,
+      company: item.company || 'Unknown',
+      role: item.role,
+      location: item.location ?? '',
+      platform: item.platform,
+      recipientEmail: item.recipientEmail,
+      recipientName: item.recipientName,
+      contactPhone: item.contactPhone ?? '',
+      sourceType: item.sourceType,
+      sourceUrl: item.sourceUrl,
+      subject: item.subject,
+      body: item.body,
+      attachedResumeName: item.attachedResumeName,
+      errorMessage: item.errorMessage,
+      timestamp: ts,
+    });
+  }
+
+  let portalAppliedTotal = 0;
+  for (const job of jobs) {
+    if (job.status !== 'applied') continue;
+    const ts = job.appliedAt || job.updatedAt || job.createdAt;
+    const dateKey = toDateKey(ts, tz);
+    if (!dateKey) continue;
+    const bucket = ensureBucket(dateKey);
+    portalAppliedTotal++;
+    bucket.portalApplied++;
+    bucket.totalApplied++;
+
+    const contact = (job.recruiterContact ?? '').trim();
+    const isEmail = contact.includes('@');
+    bucket.applications.push({
+      id: job.id,
+      channel: 'portal',
+      status: 'applied',
+      company: job.company || 'Unknown',
+      role: job.title,
+      location: job.location ?? '',
+      platform: job.platform,
+      recipientEmail: isEmail ? contact : '',
+      recipientName: '',
+      contactPhone: isEmail ? '' : contact,
+      sourceType: 'portal_apply',
+      sourceUrl: job.jobUrl,
+      subject: job.title,
+      body: job.description || job.notes,
+      attachedResumeName: profile.resumeFilename,
+      errorMessage: '',
+      timestamp: ts,
+    });
+  }
+
+  for (const lead of phoneLeads) {
+    const dateKey = toDateKey(lead.createdAt, tz);
+    if (!dateKey) continue;
+    ensureBucket(dateKey).phoneLeadsSaved++;
+  }
+
+  const byDate = Array.from(buckets.values())
+    .map((b) => ({
+      ...b,
+      applications: b.applications.sort((a, c) => c.timestamp.localeCompare(a.timestamp)),
+    }))
+    .sort((a, b) => b.date.localeCompare(a.date));
+
+  const localNow = getLocalDateParts(new Date(), tz);
+  const nextAction = evaluateScheduleAction({
+    enabled: settings.automationEnabled,
+    dateKey: localNow.dateKey,
+    hour: localNow.hour,
+    scanStartHour: settings.scanStartHour,
+    scanEndHour: settings.scanEndHour,
+    lastScanDate: settings.lastScanDate,
+    lastApplyDate: settings.lastApplyDate,
+  });
+
+  const savedSessionPlatforms = platforms.filter((p) => p.sessionSaved).map((p) => p.platform);
+
+  return {
+    kpis: {
+      totalApplied: emailSentTotal + portalAppliedTotal,
+      emailSent: emailSentTotal,
+      portalApplied: portalAppliedTotal,
+      emailQueued: emailQueuedTotal,
+      emailFailed: emailFailedTotal,
+      emailSkipped: emailSkippedTotal,
+      phoneLeadsCount: phoneLeads.length,
+      phoneLeadsNew: phoneLeads.filter((l) => l.status === 'new').length,
+      sentToday,
+      dailyLimit: settings.dailyLimit,
+    },
+    byDate,
+    reports,
+    phoneLeads,
+    automation: {
+      automationEnabled: settings.automationEnabled,
+      automationTimezone: tz,
+      scanStartHour: settings.scanStartHour,
+      scanEndHour: settings.scanEndHour,
+      automationPlatforms: settings.automationPlatforms,
+      automationKeywords: settings.automationKeywords,
+      automationMaxScrolls: settings.automationMaxScrolls,
+      lastScanDate: settings.lastScanDate,
+      lastApplyDate: settings.lastApplyDate,
+      automationPhase: settings.automationPhase,
+      automationStatusMessage: settings.automationStatusMessage,
+      isRunningNow: scheduler.isUserRunning(user.id),
+      smtpConfigured: settings.isConfigured,
+      hasResume: Boolean(profile.resumeFilename),
+      resumeFilename: profile.resumeFilename,
+      dailyLimit: settings.dailyLimit,
+      minDelaySeconds: settings.minDelaySeconds,
+      attachResume: settings.attachResume,
+      useLlmPersonalize: settings.useLlmPersonalize,
+      savedSessionPlatforms,
+      nextAction,
+      localDateKey: localNow.dateKey,
+      localHour: localNow.hour,
+      localMinute: localNow.minute,
+    },
+  };
+}
+
+export function registerDashboardRoutes(
+  app: FastifyInstance,
+  store: DataStoreService,
+  scheduler: AutomationSchedulerService,
+): void {
+  const requireAuth = createAuthGuard(store);
+
+  app.get('/api/dashboard/summary', { preHandler: [requireAuth] }, async (req) => {
+    return buildDashboardSummary(store, scheduler, req.authUser!);
+  });
+
+  app.put('/api/automation/config', { preHandler: [requireAuth] }, async (req, reply) => {
+    const parsed = UpdateAutomationConfigSchema.safeParse(req.body ?? {});
+    if (!parsed.success) {
+      return reply.code(400).send({ error: 'Invalid automation configuration.' });
+    }
+    if (
+      parsed.data.automationTimezone !== undefined &&
+      !isValidTimeZone(parsed.data.automationTimezone)
+    ) {
+      return reply.code(400).send({ error: 'Invalid IANA timezone identifier.' });
+    }
+    const settings = await store.saveEmailOutreachSettings(
+      req.authUser!.id,
+      parsed.data,
+      req.authUser!.email,
+    );
+    const summary = await buildDashboardSummary(store, scheduler, req.authUser!);
+    return { settings, automation: summary.automation };
+  });
+
+  app.post('/api/automation/run', { preHandler: [requireAuth] }, async (req, reply) => {
+    const parsed = RunAutomationSchema.safeParse(req.body ?? {});
+    if (!parsed.success) {
+      return reply.code(400).send({ error: 'Invalid automation run action.' });
+    }
+    const { action, skipDelay } = parsed.data;
+    const result =
+      action === 'scan'
+        ? await scheduler.runScanPhase(req.authUser!, { triggerType: 'manual_scan' })
+        : action === 'apply'
+          ? await scheduler.runApplyPhase(req.authUser!, {
+              triggerType: 'manual_apply',
+              skipDelay,
+            })
+          : await scheduler.runFullCycleNow(req.authUser!, { skipDelay });
+
+    if (result.busy) {
+      return reply.code(409).send({
+        error: 'An automation run is already in progress for your account.',
+      });
+    }
+
+    const summary = await buildDashboardSummary(store, scheduler, req.authUser!);
+    return { status: 'ok', report: result.report, summary };
+  });
+}

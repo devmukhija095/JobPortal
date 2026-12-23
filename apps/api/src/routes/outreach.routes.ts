@@ -6,18 +6,19 @@ import {
   SMTP_PRESETS,
   createNodemailerTransport,
   draftOutreachEmail,
+  extractLeadsAndPhoneLeadsFromPosts,
   getStartOfUtcDayIso,
   normalizeEmailAddress,
+  normalizePhoneNumber,
   parseOutreachCsv,
-  sendSingleOutreachEmail,
   splitPostsText,
-  extractOutreachLeadsFromPosts,
   verifySmtpSettings,
-  type ExtractedOutreachLead,
   type MailTransportFactory,
 } from '../services/email-outreach.service.js';
+import { draftAndStoreLeads, sendOutreachBatch } from '../services/outreach-runner.js';
 import {
   CreateManualOutreachSchema,
+  CreateManualPhoneLeadSchema,
   EmailOutreachStatusSchema,
   ImportOutreachCsvSchema,
   ImportOutreachTextSchema,
@@ -26,216 +27,9 @@ import {
   TestEmailOutreachSettingsSchema,
   UpdateEmailOutreachSettingsSchema,
   UpdateOutreachItemSchema,
-  type AuthUser,
-  type EmailOutreachItem,
+  UpdatePhoneLeadSchema,
+  type PhoneLeadStatus,
 } from '../types.js';
-
-function delayMs(ms: number): Promise<void> {
-  return new Promise((resolve) => setTimeout(resolve, ms));
-}
-
-async function draftAndStoreLeads(params: {
-  store: DataStoreService;
-  user: AuthUser;
-  leads: ExtractedOutreachLead[];
-  useLlm?: boolean;
-  approveNow?: boolean;
-}): Promise<{ added: EmailOutreachItem[]; skippedDuplicates: string[] }> {
-  if (params.leads.length === 0) {
-    return { added: [], skippedDuplicates: [] };
-  }
-
-  const [settings, agentConfig, profile] = await Promise.all([
-    params.store.getEmailOutreachSettingsView(params.user.id, params.user.email),
-    params.store.getDecryptedAgentConfig(params.user.id),
-    params.store.getProfile(params.user),
-  ]);
-
-  const drafted = [];
-  for (const lead of params.leads) {
-    const result = await draftOutreachEmail({
-      settings,
-      agentConfig,
-      profile,
-      role: lead.role,
-      company: lead.company,
-      recipientName: lead.recipientName,
-      sourceSnippet: lead.sourceSnippet,
-      forceLlm: params.useLlm,
-    });
-    drafted.push({
-      ...lead,
-      subject: result.subject,
-      body: result.body,
-      usedLlm: result.usedLlm,
-      status: params.approveNow ? ('approved' as const) : ('draft' as const),
-    });
-  }
-
-  return params.store.createEmailOutreachItems(params.user.id, drafted);
-}
-
-async function sendOutreachBatch(params: {
-  store: DataStoreService;
-  user: AuthUser;
-  transportFactory: MailTransportFactory;
-  itemIds?: string[];
-  allowAutoDrafts?: boolean;
-  skipDelay?: boolean;
-}): Promise<{
-  sent: number;
-  failed: number;
-  skipped: number;
-  limitReached: boolean;
-  sentToday: number;
-  dailyLimit: number;
-  items: EmailOutreachItem[];
-  error?: string;
-}> {
-  const settings = await params.store.getDecryptedEmailOutreachSettings(
-    params.user.id,
-    params.user.email,
-  );
-  const sinceIso = getStartOfUtcDayIso();
-  let sentToday = await params.store.countSentEmailOutreachSince(params.user.id, sinceIso);
-
-  if (!settings.isConfigured) {
-    const items = await params.store.listEmailOutreachItems(params.user.id);
-    return {
-      sent: 0,
-      failed: 0,
-      skipped: 0,
-      limitReached: false,
-      sentToday,
-      dailyLimit: settings.dailyLimit,
-      items,
-      error: 'Configure and save your SMTP email account first.',
-    };
-  }
-
-  const allItems = await params.store.listEmailOutreachItems(params.user.id);
-  const idFilter = params.itemIds && params.itemIds.length > 0 ? new Set(params.itemIds) : null;
-  const allowDrafts = Boolean(params.allowAutoDrafts && settings.sendMode === 'auto');
-
-  const candidates = allItems.filter((item) => {
-    if (item.status === 'sent' || item.status === 'skipped' || item.status === 'sending') {
-      return false;
-    }
-    if (idFilter) {
-      if (!idFilter.has(item.id)) return false;
-      return item.status === 'approved' || item.status === 'draft' || item.status === 'failed';
-    }
-    if (item.status === 'approved') return true;
-    return allowDrafts && item.status === 'draft';
-  });
-
-  if (candidates.length === 0) {
-    return {
-      sent: 0,
-      failed: 0,
-      skipped: 0,
-      limitReached: sentToday >= settings.dailyLimit,
-      sentToday,
-      dailyLimit: settings.dailyLimit,
-      items: allItems,
-    };
-  }
-
-  const resume = settings.attachResume ? await params.store.readResumeBuffer(params.user) : null;
-  const alreadySentEmails = new Set(
-    allItems
-      .filter((item) => item.status === 'sent')
-      .map((item) => normalizeEmailAddress(item.recipientEmail)),
-  );
-
-  const transport = params.transportFactory({
-    smtpHost: settings.smtpHost,
-    smtpPort: settings.smtpPort,
-    smtpSecure: settings.smtpSecure,
-    smtpUser: settings.smtpUser,
-    smtpPass: settings.smtpPass,
-  });
-
-  let sent = 0;
-  let failed = 0;
-  let skipped = 0;
-  let limitReached = false;
-
-  try {
-    for (let i = 0; i < candidates.length; i++) {
-      const item = candidates[i]!;
-      const normEmail = normalizeEmailAddress(item.recipientEmail);
-      if (alreadySentEmails.has(normEmail)) {
-        await params.store.updateEmailOutreachItem(params.user.id, item.id, {
-          status: 'skipped',
-          errorMessage: 'Duplicate guard: an email was already sent to this address.',
-        });
-        skipped++;
-        continue;
-      }
-
-      if (sentToday >= settings.dailyLimit) {
-        limitReached = true;
-        break;
-      }
-
-      await params.store.updateEmailOutreachItem(params.user.id, item.id, {
-        status: 'sending',
-        errorMessage: '',
-      });
-
-      try {
-        await sendSingleOutreachEmail({
-          settings,
-          to: item.recipientEmail,
-          subject: item.subject,
-          body: item.body,
-          attachment: resume
-            ? {
-                filename: resume.filename,
-                content: resume.buffer,
-                contentType: resume.mimeType,
-              }
-            : null,
-          transport,
-        });
-
-        alreadySentEmails.add(normEmail);
-        sent++;
-        sentToday++;
-        await params.store.updateEmailOutreachItem(params.user.id, item.id, {
-          status: 'sent',
-          sentAt: new Date().toISOString(),
-          attachedResumeName: resume?.filename ?? '',
-          errorMessage: '',
-        });
-      } catch (err) {
-        failed++;
-        await params.store.updateEmailOutreachItem(params.user.id, item.id, {
-          status: 'failed',
-          errorMessage: err instanceof Error ? err.message.slice(0, 300) : 'SMTP send failed.',
-        });
-      }
-
-      if (!params.skipDelay && settings.minDelaySeconds > 0 && i < candidates.length - 1 && sentToday < settings.dailyLimit) {
-        await delayMs(settings.minDelaySeconds * 1000);
-      }
-    }
-  } finally {
-    transport.close?.();
-  }
-
-  const updatedItems = await params.store.listEmailOutreachItems(params.user.id);
-  return {
-    sent,
-    failed,
-    skipped,
-    limitReached,
-    sentToday,
-    dailyLimit: settings.dailyLimit,
-    items: updatedItems,
-  };
-}
 
 export function registerOutreachRoutes(
   app: FastifyInstance,
@@ -326,6 +120,8 @@ export function registerOutreachRoutes(
           recipientName: parsed.data.recipientName,
           company: parsed.data.company,
           role: parsed.data.role,
+          location: parsed.data.location,
+          contactPhone: parsed.data.contactPhone,
           platform: parsed.data.platform,
           sourceType: 'manual',
           sourceUrl: parsed.data.sourceUrl,
@@ -354,7 +150,7 @@ export function registerOutreachRoutes(
       store.getProfile(req.authUser!),
     ]);
     const chunks = splitPostsText(parsed.data.text);
-    const leads = extractOutreachLeadsFromPosts({
+    const { emailLeads, phoneLeads } = extractLeadsAndPhoneLeadsFromPosts({
       posts: chunks.map((chunk) => ({ text: chunk, url: parsed.data.sourceUrl })),
       platform: parsed.data.platform,
       sourceType: 'paste',
@@ -362,17 +158,26 @@ export function registerOutreachRoutes(
       defaultCompany: parsed.data.defaultCompany,
       excludeEmails: [req.authUser!.email, profile.email, settings.fromEmail],
     });
-    const { added, skippedDuplicates } = await draftAndStoreLeads({
-      store,
-      user: req.authUser!,
-      leads,
-      useLlm: parsed.data.useLlm,
-    });
+    const [{ added, skippedDuplicates }, phoneResult] = await Promise.all([
+      draftAndStoreLeads({
+        store,
+        user: req.authUser!,
+        leads: emailLeads,
+        useLlm: parsed.data.useLlm,
+      }),
+      phoneLeads.length > 0
+        ? store.createPhoneOutreachLeads(req.authUser!.id, phoneLeads)
+        : Promise.resolve({ added: [], skippedDuplicates: [] }),
+    ]);
     return {
-      foundCount: leads.length,
+      foundCount: emailLeads.length,
       addedCount: added.length,
       added,
       skippedDuplicates,
+      phoneLeadsFoundCount: phoneLeads.length,
+      phoneLeadsAddedCount: phoneResult.added.length,
+      phoneLeadsAdded: phoneResult.added,
+      phoneSkippedDuplicates: phoneResult.skippedDuplicates,
     };
   });
 
@@ -430,15 +235,24 @@ export function registerOutreachRoutes(
         addedCount: 0,
         added: [],
         skippedDuplicates: [],
+        phoneLeadsFoundCount: 0,
+        phoneLeadsAddedCount: 0,
+        phoneLeadsAdded: [],
+        phoneSkippedDuplicates: [],
       };
     }
 
-    const { added, skippedDuplicates } = await draftAndStoreLeads({
-      store,
-      user: req.authUser!,
-      leads: scanResult.leads,
-      useLlm: parsed.data.useLlm,
-    });
+    const [{ added, skippedDuplicates }, phoneResult] = await Promise.all([
+      draftAndStoreLeads({
+        store,
+        user: req.authUser!,
+        leads: scanResult.leads,
+        useLlm: parsed.data.useLlm,
+      }),
+      scanResult.phoneLeads.length > 0
+        ? store.createPhoneOutreachLeads(req.authUser!.id, scanResult.phoneLeads)
+        : Promise.resolve({ added: [], skippedDuplicates: [] }),
+    ]);
 
     let sendSummary = null;
     if (parsed.data.autoSend && settings.sendMode === 'auto' && added.length > 0) {
@@ -459,6 +273,10 @@ export function registerOutreachRoutes(
       addedCount: added.length,
       added,
       skippedDuplicates,
+      phoneLeadsFoundCount: scanResult.phoneLeads.length,
+      phoneLeadsAddedCount: phoneResult.added.length,
+      phoneLeadsAdded: phoneResult.added,
+      phoneSkippedDuplicates: phoneResult.skippedDuplicates,
       sendSummary,
     };
   });
@@ -542,5 +360,72 @@ export function registerOutreachRoutes(
       return reply.code(400).send(summary);
     }
     return summary;
+  });
+
+  // ---- Phone-only Hiring Leads ----
+
+  app.get('/api/outreach/phone-leads', { preHandler: [requireAuth] }, async (req) => {
+    const rawStatus = (req.query as { status?: string }).status;
+    const statusFilter: PhoneLeadStatus | undefined =
+      rawStatus === 'new' || rawStatus === 'contacted' || rawStatus === 'skipped'
+        ? rawStatus
+        : undefined;
+    const leads = await store.listPhoneOutreachLeads(req.authUser!.id, statusFilter);
+    return { leads };
+  });
+
+  app.post('/api/outreach/phone-leads/manual', { preHandler: [requireAuth] }, async (req, reply) => {
+    const parsed = CreateManualPhoneLeadSchema.safeParse(req.body ?? {});
+    if (!parsed.success) {
+      return reply.code(400).send({ error: 'Enter a valid contact phone number.' });
+    }
+    const normalizedPhone = normalizePhoneNumber(parsed.data.phoneNumber);
+    if (!normalizedPhone) {
+      return reply.code(400).send({ error: 'Enter a valid phone number (7–15 digits).' });
+    }
+    const { added, skippedDuplicates } = await store.createPhoneOutreachLeads(req.authUser!.id, [
+      {
+        platform: parsed.data.platform,
+        sourceType: 'manual',
+        sourceUrl: parsed.data.sourceUrl,
+        sourceSnippet: parsed.data.sourceSnippet,
+        phoneNumber: parsed.data.phoneNumber.trim(),
+        normalizedPhone,
+        contactName: parsed.data.contactName,
+        company: parsed.data.company,
+        role: parsed.data.role,
+        location: parsed.data.location,
+        notes: parsed.data.notes,
+      },
+    ]);
+    if (added.length === 0 && skippedDuplicates.length > 0) {
+      return reply.code(409).send({
+        error: `${parsed.data.phoneNumber} is already saved in phone leads.`,
+        skippedDuplicates,
+      });
+    }
+    return { lead: added[0], added, skippedDuplicates };
+  });
+
+  app.patch('/api/outreach/phone-leads/:id', { preHandler: [requireAuth] }, async (req, reply) => {
+    const { id } = req.params as { id: string };
+    const parsed = UpdatePhoneLeadSchema.safeParse(req.body ?? {});
+    if (!parsed.success) {
+      return reply.code(400).send({ error: 'Invalid phone lead update payload.' });
+    }
+    const lead = await store.updatePhoneOutreachLead(req.authUser!.id, id, parsed.data);
+    if (!lead) {
+      return reply.code(404).send({ error: 'Phone lead not found.' });
+    }
+    return { lead };
+  });
+
+  app.delete('/api/outreach/phone-leads/:id', { preHandler: [requireAuth] }, async (req, reply) => {
+    const { id } = req.params as { id: string };
+    const deleted = await store.deletePhoneOutreachLead(req.authUser!.id, id);
+    if (!deleted) {
+      return reply.code(404).send({ error: 'Phone lead not found.' });
+    }
+    return { deleted: true };
   });
 }

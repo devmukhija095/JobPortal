@@ -14,6 +14,8 @@ import { registerProfileRoutes } from './routes/profile.routes.js';
 import { registerRunnerRoutes } from './routes/runner.routes.js';
 import { registerAgentRoutes } from './routes/agent.routes.js';
 import { registerOutreachRoutes } from './routes/outreach.routes.js';
+import { registerDashboardRoutes } from './routes/dashboard.routes.js';
+import { AutomationSchedulerService } from './services/automation-scheduler.service.js';
 import { BrowserAgentService } from './services/browser-agent.service.js';
 import { DataStoreService } from './services/data-store.service.js';
 import type { MailTransportFactory } from './services/email-outreach.service.js';
@@ -52,6 +54,7 @@ export interface BuildAppOptions {
   pgPool?: PgPoolLike;
   webDistDir?: string;
   mailTransportFactory?: MailTransportFactory;
+  enableScheduler?: boolean;
 }
 
 export async function buildApp(options: BuildAppOptions = {}): Promise<{
@@ -59,6 +62,7 @@ export async function buildApp(options: BuildAppOptions = {}): Promise<{
   store: DataStoreService;
   runner: PlaywrightRunnerService;
   agent: BrowserAgentService;
+  scheduler: AutomationSchedulerService;
 }> {
   const app = Fastify({ logger: options.logger ?? true });
   const store = new DataStoreService({
@@ -69,6 +73,9 @@ export async function buildApp(options: BuildAppOptions = {}): Promise<{
   await store.init();
   const runner = new PlaywrightRunnerService(store);
   const agent = new BrowserAgentService(store);
+  const scheduler = new AutomationSchedulerService(store, agent, {
+    mailTransportFactory: options.mailTransportFactory,
+  });
 
   await app.register(websocket);
 
@@ -102,6 +109,11 @@ export async function buildApp(options: BuildAppOptions = {}): Promise<{
   registerOutreachRoutes(app, store, agent, {
     mailTransportFactory: options.mailTransportFactory,
   });
+  registerDashboardRoutes(app, store, scheduler);
+
+  if (options.enableScheduler) {
+    scheduler.start();
+  }
 
   const webDistDir = options.webDistDir ?? path.join(REPO_ROOT, 'apps', 'web', 'dist');
   if (existsSync(path.join(webDistDir, 'index.html'))) {
@@ -124,6 +136,10 @@ export async function buildApp(options: BuildAppOptions = {}): Promise<{
   }
 
   app.addHook('onClose', async () => {
+    scheduler.stop();
+  });
+
+  app.addHook('onClose', async () => {
     await agent.closeAll();
   });
 
@@ -135,5 +151,5 @@ export async function buildApp(options: BuildAppOptions = {}): Promise<{
     await store.close();
   });
 
-  return { app, store, runner, agent };
+  return { app, store, runner, agent, scheduler };
 }

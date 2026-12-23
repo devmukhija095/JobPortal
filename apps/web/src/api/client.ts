@@ -6,7 +6,10 @@ import type {
   AgentSessionSnapshot,
   AgentTrainedAnswer,
   AuthSession,
+  AutomationRunReport,
   CandidateProfile,
+  DashboardAutomationState,
+  DashboardSummaryResponse,
   EmailOutreachItem,
   EmailOutreachSendSummary,
   EmailOutreachSettingsView,
@@ -14,6 +17,8 @@ import type {
   EmailSendMode,
   JobOpening,
   JobStatus,
+  PhoneLeadStatus,
+  PhoneOutreachLead,
   PlatformName,
   PlatformSummary,
   RunnerStateSnapshot,
@@ -474,6 +479,8 @@ export const api = {
     recipientName?: string;
     company?: string;
     role?: string;
+    location?: string;
+    contactPhone?: string;
     platform?: PlatformName;
     sourceUrl?: string;
     sourceSnippet?: string;
@@ -498,6 +505,10 @@ export const api = {
       addedCount: number;
       added: EmailOutreachItem[];
       skippedDuplicates: string[];
+      phoneLeadsFoundCount?: number;
+      phoneLeadsAddedCount?: number;
+      phoneLeadsAdded?: PhoneOutreachLead[];
+      phoneSkippedDuplicates?: string[];
     }>('/api/outreach/items/import-text', {
       method: 'POST',
       body: JSON.stringify(payload),
@@ -530,6 +541,10 @@ export const api = {
       addedCount: number;
       added: EmailOutreachItem[];
       skippedDuplicates: string[];
+      phoneLeadsFoundCount?: number;
+      phoneLeadsAddedCount?: number;
+      phoneLeadsAdded?: PhoneOutreachLead[];
+      phoneSkippedDuplicates?: string[];
       sendSummary?: EmailOutreachSendSummary | null;
     }>('/api/outreach/scan', {
       method: 'POST',
@@ -548,6 +563,8 @@ export const api = {
       recipientName?: string;
       company?: string;
       role?: string;
+      location?: string;
+      contactPhone?: string;
       subject?: string;
       body?: string;
       status?: 'draft' | 'approved' | 'skipped';
@@ -567,5 +584,84 @@ export const api = {
     request<EmailOutreachSendSummary>('/api/outreach/send', {
       method: 'POST',
       body: JSON.stringify(payload),
+    }),
+
+  // ---- Dashboard, Automation & Phone Leads API ----
+
+  dashboardGetSummary: () => request<DashboardSummaryResponse>('/api/dashboard/summary'),
+
+  automationSaveConfig: (payload: {
+    automationEnabled: boolean;
+    automationTimezone?: string;
+    scanStartHour?: number;
+    scanEndHour?: number;
+    automationPlatforms?: PlatformName[];
+    automationKeywords?: string[];
+    automationMaxScrolls?: number;
+    dailyLimit?: number;
+    minDelaySeconds?: number;
+    attachResume?: boolean;
+    useLlmPersonalize?: boolean;
+  }) =>
+    request<{ settings: EmailOutreachSettingsView; automation: DashboardAutomationState }>(
+      '/api/automation/config',
+      {
+        method: 'PUT',
+        body: JSON.stringify(payload),
+      },
+    ),
+
+  automationRun: (payload: { action: 'scan' | 'apply' | 'full'; skipDelay?: boolean }) =>
+    request<{
+      status: string;
+      report: AutomationRunReport | null;
+      summary: DashboardSummaryResponse;
+    }>('/api/automation/run', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    }),
+
+  phoneLeadsList: (status?: PhoneLeadStatus) =>
+    request<{ leads: PhoneOutreachLead[] }>(
+      status
+        ? `/api/outreach/phone-leads?status=${encodeURIComponent(status)}`
+        : '/api/outreach/phone-leads',
+    ),
+
+  phoneLeadsAddManual: (payload: {
+    phoneNumber: string;
+    contactName?: string;
+    company?: string;
+    role?: string;
+    location?: string;
+    platform?: PlatformName;
+    sourceUrl?: string;
+    sourceSnippet?: string;
+    notes?: string;
+  }) =>
+    request<{ lead: PhoneOutreachLead; added: PhoneOutreachLead[]; skippedDuplicates: string[] }>(
+      '/api/outreach/phone-leads/manual',
+      { method: 'POST', body: JSON.stringify(payload) },
+    ),
+
+  phoneLeadsUpdate: (
+    id: string,
+    payload: {
+      contactName?: string;
+      company?: string;
+      role?: string;
+      location?: string;
+      status?: PhoneLeadStatus;
+      notes?: string;
+    },
+  ) =>
+    request<{ lead: PhoneOutreachLead }>(`/api/outreach/phone-leads/${encodeURIComponent(id)}`, {
+      method: 'PATCH',
+      body: JSON.stringify(payload),
+    }),
+
+  phoneLeadsDelete: (id: string) =>
+    request<{ deleted: boolean }>(`/api/outreach/phone-leads/${encodeURIComponent(id)}`, {
+      method: 'DELETE',
     }),
 };

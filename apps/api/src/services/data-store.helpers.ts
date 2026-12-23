@@ -6,6 +6,9 @@ import {
   type AgentTrainedAnswer,
   type ApplyEvent,
   type ApplyRun,
+  type AutomationPhase,
+  type AutomationRunReport,
+  type AutomationTriggerType,
   type CandidateProfile,
   type EmailOutreachItem,
   type EmailOutreachSettingsView,
@@ -14,7 +17,11 @@ import {
   type EmailSendMode,
   type JobOpening,
   type JobStatus,
+  type PhoneLeadStatus,
+  type PhoneOutreachLead,
   type PlatformName,
+  type ReportAppliedCompany,
+  type ReportNotAppliedItem,
   type RunStatus,
 } from '../types.js';
 
@@ -358,6 +365,49 @@ export function normalizeEmailOutreachSourceType(value: unknown): EmailOutreachS
     : 'paste';
 }
 
+export const DEFAULT_AUTOMATION_TIMEZONE = 'Asia/Kolkata';
+
+export function normalizeAutomationPhase(value: unknown): AutomationPhase {
+  const allowed: readonly AutomationPhase[] = [
+    'idle',
+    'scanning',
+    'applying',
+    'completed',
+    'paused',
+  ];
+  return allowed.includes(value as AutomationPhase) ? (value as AutomationPhase) : 'idle';
+}
+
+export function normalizePhoneLeadStatus(value: unknown): PhoneLeadStatus {
+  return value === 'contacted' || value === 'skipped' ? value : 'new';
+}
+
+export function normalizeAutomationTriggerType(value: unknown): AutomationTriggerType {
+  const allowed: readonly AutomationTriggerType[] = [
+    'scheduled',
+    'manual_scan',
+    'manual_apply',
+    'manual_full',
+  ];
+  return allowed.includes(value as AutomationTriggerType)
+    ? (value as AutomationTriggerType)
+    : 'scheduled';
+}
+
+export function normalizePlatformsArray(value: unknown): PlatformName[] {
+  if (!Array.isArray(value)) return ['linkedin'];
+  const parsed = value
+    .map((v) => PlatformSchema.safeParse(v))
+    .filter((r) => r.success)
+    .map((r) => r.data);
+  return parsed.length > 0 ? Array.from(new Set(parsed)) : ['linkedin'];
+}
+
+export function normalizeStringArray(value: unknown): string[] {
+  if (!Array.isArray(value)) return [];
+  return value.map((v) => String(v ?? '').trim()).filter(Boolean);
+}
+
 export function defaultEmailOutreachSettingsView(fallbackEmail = ''): EmailOutreachSettingsView {
   return {
     smtpHost: '',
@@ -375,6 +425,17 @@ export function defaultEmailOutreachSettingsView(fallbackEmail = ''): EmailOutre
     minDelaySeconds: 15,
     useLlmPersonalize: true,
     attachResume: true,
+    automationEnabled: false,
+    automationTimezone: DEFAULT_AUTOMATION_TIMEZONE,
+    scanStartHour: 4,
+    scanEndHour: 7,
+    automationPlatforms: ['linkedin'],
+    automationKeywords: [],
+    automationMaxScrolls: 3,
+    lastScanDate: '',
+    lastApplyDate: '',
+    automationPhase: 'idle',
+    automationStatusMessage: '',
     isConfigured: false,
     updatedAt: new Date().toISOString(),
   };
@@ -403,6 +464,20 @@ export function mapEmailOutreachSettingsView(
     minDelaySeconds: Math.max(0, Math.min(300, Number(row.min_delay_seconds ?? 15))),
     useLlmPersonalize: row.use_llm_personalize !== undefined ? Boolean(row.use_llm_personalize) : true,
     attachResume: row.attach_resume !== undefined ? Boolean(row.attach_resume) : true,
+    automationEnabled: Boolean(row.automation_enabled),
+    automationTimezone: String(row.automation_timezone ?? '').trim() || DEFAULT_AUTOMATION_TIMEZONE,
+    scanStartHour: Math.max(0, Math.min(23, row.scan_start_hour !== undefined ? Number(row.scan_start_hour) : 4)),
+    scanEndHour: Math.max(0, Math.min(23, row.scan_end_hour !== undefined ? Number(row.scan_end_hour) : 7)),
+    automationPlatforms: normalizePlatformsArray(row.automation_platforms),
+    automationKeywords: normalizeStringArray(row.automation_keywords),
+    automationMaxScrolls: Math.max(
+      0,
+      Math.min(6, row.automation_max_scrolls !== undefined ? Number(row.automation_max_scrolls) : 3),
+    ),
+    lastScanDate: String(row.last_scan_date ?? ''),
+    lastApplyDate: String(row.last_apply_date ?? ''),
+    automationPhase: normalizeAutomationPhase(row.automation_phase),
+    automationStatusMessage: String(row.automation_status_message ?? ''),
     isConfigured: Boolean(smtpHost && smtpUser && plainPass && fromEmail),
     updatedAt: toIsoString(row.updated_at),
   };
@@ -420,6 +495,8 @@ export function mapEmailOutreachItemRow(row: Record<string, unknown>): EmailOutr
     recipientName: String(row.recipient_name ?? ''),
     company: String(row.company ?? ''),
     role: String(row.role ?? ''),
+    location: String(row.location ?? ''),
+    contactPhone: String(row.contact_phone ?? ''),
     subject: String(row.subject ?? ''),
     body: String(row.body ?? ''),
     status: normalizeEmailOutreachStatus(row.status),
@@ -429,5 +506,60 @@ export function mapEmailOutreachItemRow(row: Record<string, unknown>): EmailOutr
     sentAt: row.sent_at ? toIsoString(row.sent_at) : null,
     createdAt: toIsoString(row.created_at),
     updatedAt: toIsoString(row.updated_at),
+  };
+}
+
+export function mapPhoneOutreachLeadRow(row: Record<string, unknown>): PhoneOutreachLead {
+  return {
+    id: String(row.id ?? ''),
+    userId: String(row.user_id ?? ''),
+    platform: normalizePlatform(row.platform),
+    sourceType: normalizeEmailOutreachSourceType(row.source_type),
+    sourceUrl: String(row.source_url ?? ''),
+    sourceSnippet: String(row.source_snippet ?? ''),
+    phoneNumber: String(row.phone_number ?? ''),
+    normalizedPhone: String(row.normalized_phone ?? ''),
+    contactName: String(row.contact_name ?? ''),
+    company: String(row.company ?? ''),
+    role: String(row.role ?? ''),
+    location: String(row.location ?? ''),
+    status: normalizePhoneLeadStatus(row.status),
+    notes: String(row.notes ?? ''),
+    createdAt: toIsoString(row.created_at),
+    updatedAt: toIsoString(row.updated_at),
+  };
+}
+
+export function mapAutomationRunReportRow(row: Record<string, unknown>): AutomationRunReport {
+  const phaseRaw = String(row.phase ?? 'completed');
+  const phase = (['scanning', 'applying', 'completed', 'paused', 'failed'].includes(phaseRaw)
+    ? phaseRaw
+    : 'completed') as AutomationRunReport['phase'];
+  return {
+    id: String(row.id ?? ''),
+    userId: String(row.user_id ?? ''),
+    runDate: String(row.run_date ?? ''),
+    triggerType: normalizeAutomationTriggerType(row.trigger_type),
+    phase,
+    startedAt: toIsoString(row.started_at),
+    finishedAt: row.finished_at ? toIsoString(row.finished_at) : null,
+    scanKeywords: normalizeStringArray(row.scan_keywords),
+    platformsScanned: normalizeStringArray(row.platforms_scanned),
+    emailsFound: Number(row.emails_found ?? 0),
+    draftsAdded: Number(row.drafts_added ?? 0),
+    phoneLeadsSaved: Number(row.phone_leads_saved ?? 0),
+    duplicatesSkipped: Number(row.duplicates_skipped ?? 0),
+    appliedCount: Number(row.applied_count ?? 0),
+    failedCount: Number(row.failed_count ?? 0),
+    skippedCount: Number(row.skipped_count ?? 0),
+    dailyCapHit: Boolean(row.daily_cap_hit),
+    appliedCompanies: Array.isArray(row.applied_companies)
+      ? (row.applied_companies as ReportAppliedCompany[])
+      : [],
+    notAppliedItems: Array.isArray(row.not_applied_items)
+      ? (row.not_applied_items as ReportNotAppliedItem[])
+      : [],
+    gateNotes: normalizeStringArray(row.gate_notes),
+    summary: String(row.summary ?? ''),
   };
 }

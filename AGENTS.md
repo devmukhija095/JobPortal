@@ -8,7 +8,7 @@ Canonical project instructions for coding agents (Antigravity, Cursor, Claude Co
 
 - **Web (`apps/web`, `@jobportal/web`)**: React 19, Vite 6, TypeScript, Tailwind CSS v4, `react-router-dom` v7, `motion`, `lucide-react`.
 - **API (`apps/api`, `@jobportal/api`)**: Fastify 5, TypeScript (ESM), Zod, Playwright, `nodemailer`, `pg`, `@supabase/supabase-js`, `@fastify/websocket`, `@fastify/multipart`, `@fastify/static`, `pdf-parse`, `mammoth`.
-- **Database (`supabase/migrations/`)**: 6 SQL migrations (`0001_initial_schema.sql` through `0006_email_outreach.sql`). PostgreSQL mode also auto-creates/updates schema on startup via `postgres-store.service.ts`.
+- **Database (`supabase/migrations/`)**: 7 SQL migrations (`0001_initial_schema.sql` through `0007_dashboard_automation_phone_leads.sql`). PostgreSQL mode also auto-creates/updates schema on startup via `postgres-store.service.ts`.
 - **Deploy**: `Dockerfile` (Node 22 + Playwright Chromium, serves built `apps/web/dist` from Fastify on `PORT=4000`) and `railway.json` (healthcheck `/api/health`).
 
 ## 2. Repository Map
@@ -23,7 +23,8 @@ Canonical project instructions for coding agents (Antigravity, Cursor, Claude Co
   - `jobs.routes.ts` — `GET/POST /api/jobs`, `POST /api/jobs/import-csv`, `PATCH/DELETE /api/jobs/:id`
   - `runner.routes.ts` — `GET /api/runner/{status,events}`, `POST /api/runner/{start,resume,skip,stop}`
   - `agent.routes.ts` — `GET/PUT /api/agent/config`, `POST /api/agent/config/test`, `GET/POST /api/agent/training`, `DELETE /api/agent/training/:id`, `GET /api/agent/:platform/ws` (WebSocket), `POST/GET/PATCH/DELETE /api/agent/:platform/...`
-  - `outreach.routes.ts` — `GET/PUT /api/outreach/settings`, `POST /api/outreach/settings/test`, `GET /api/outreach/items`, `POST /api/outreach/items/{manual,import-text,import-csv}`, `POST /api/outreach/scan`, `POST /api/outreach/items/:id/draft`, `PATCH/DELETE /api/outreach/items/:id`, `POST /api/outreach/send`
+  - `outreach.routes.ts` — `GET/PUT /api/outreach/settings`, `POST /api/outreach/settings/test`, `GET /api/outreach/items`, `POST /api/outreach/items/{manual,import-text,import-csv}`, `POST /api/outreach/scan`, `POST /api/outreach/items/:id/draft`, `PATCH/DELETE /api/outreach/items/:id`, `POST /api/outreach/send`, `GET /api/outreach/phone-leads`, `POST /api/outreach/phone-leads/manual`, `PATCH/DELETE /api/outreach/phone-leads/:id`
+  - `dashboard.routes.ts` — `GET /api/dashboard/summary` (date-wise email + portal applications, reports, phone leads, automation status), `PUT /api/automation/config`, `POST /api/automation/run`
 - Core services (`services/`):
   - `data-store.service.ts`, `postgres-store.service.ts`, `data-store.helpers.ts`
   - `platform-registry.ts` (14 platform definitions: `linkedin`, `workatastartup`, `instahyre`, `wellfound`, `cutshort`, `weekday`, `naukri`, `indeed`, `iimjobs`, `internshala`, `foundit`, `hirist`, `glassdoor`, `company_ats`)
@@ -33,9 +34,11 @@ Canonical project instructions for coding agents (Antigravity, Cursor, Claude Co
   - `som-dom-indexer.ts` (Set-of-Marks DOM indexer for Vision ReAct loop)
   - `ats-playbooks.ts` (ATS playbooks + honeypot guards)
   - `captcha-detector.ts`
-  - `email-outreach.service.ts` (SMTP presets, `nodemailer` transport, email extraction incl. obfuscated `[at]`/`[dot]` & `mailto:`, junk filtering, template drafting, header-injection guard)
+  - `email-outreach.service.ts` (SMTP presets, `nodemailer` transport, email & phone/location extraction incl. obfuscated `[at]`/`[dot]`, `mailto:`, `tel:`, junk filtering, template drafting, header-injection guard)
+  - `outreach-runner.ts` (shared lead drafting, capped batch sending with report data collection, and run-report builder)
+  - `automation-scheduler.service.ts` (per-account background scheduler enabled by toggle: scans in `scanStartHour`–`scanEndHour`, auto-applies after `scanEndHour`, saves phone-only leads, records gate pauses & daily run reports; `buildApp` defaults `enableScheduler: false`, `server.ts` passes `enableScheduler: true`)
   - `resume-parser.service.ts`
-- Tests: `apps/api/src/__tests__/api.test.ts` and `apps/api/src/__tests__/email-outreach.test.ts` (Node built-in test runner via `tsx --test`).
+- Tests: `apps/api/src/__tests__/api.test.ts`, `apps/api/src/__tests__/email-outreach.test.ts`, and `apps/api/src/__tests__/dashboard-automation.test.ts` (Node built-in test runner via `tsx --test`).
 
 ### Frontend (`apps/web/src/`)
 - Routes (`App.tsx`):
@@ -44,6 +47,7 @@ Canonical project instructions for coding agents (Antigravity, Cursor, Claude Co
   - `/platforms` → `PlatformSelectPage`
   - `/platform/:platform` → `PlatformAgentStudioPage` (`mode="studio"`)
   - `/platform/:platform/queue` → `WorkspacePage` (`mode="queue"`)
+  - `/dashboard` → `DashboardPage` (date-wise stacked chart & click-to-inspect details, 4 AM–7 AM → auto-apply enable/disable toggle & config, daily run reports showing applied vs not-applied companies, and phone-only leads queue)
   - `/outreach` → `EmailOutreachPage` (SMTP settings, template, LinkedIn/page scan, paste/CSV/manual import, draft review & send)
 - Shared components (`components/`): `SplashScreen`, `BrandMark`, `AgentConfigModal`, `AgentTrainingModal`, `PlatformBadge`, `StepHeader`.
 - API client & types: `api/client.ts`, `types.ts`, `lib/motion-tokens.ts`.

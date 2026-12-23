@@ -17,7 +17,8 @@ For architecture details, routes, invariants, and coding-agent instructions, see
 3. **Select Platform** (`/platforms`) — Pick any of the 14 platforms, optionally sync/save browser login cookies, and launch its workspace.
 4. **Agent Studio** (`/platform/:platform`) — Interactive live browser cockpit over WebSocket (`/api/agent/:platform/ws`) with Set-of-Marks Vision ReAct loop, ATS playbooks, honeypot guards, and BYOK provider configuration (`builtin`, `claude`, `antigravity`, `cursor`, `openai`, `custom`).
 5. **Queue & Runner** (`/platform/:platform/queue`) — Search openings, add job URLs, or import CSV rows, then run the Playwright assistant with human-in-the-loop pauses (`waiting_captcha`, `waiting_login`, `waiting_review`).
-6. **Email Outreach** (`/outreach`) — Connect your email via **SMTP + App Password** (`nodemailer`: Gmail, Outlook/365, Zoho, Yahoo, or Custom SMTP), save a sample message template, extract hiring emails from **LinkedIn posts**, any **open Studio page**, **pasted posts**, or **CSV**, personalize drafts (template + optional BYOK AI), attach your profile resume, and send with **review-before-send** or **capped auto-send** plus duplicate-recipient protection.
+6. **Email Outreach** (`/outreach`) — Connect your email via **SMTP + App Password** (`nodemailer`: Gmail, Outlook/365, Zoho, Yahoo, or Custom SMTP), save a sample message template, extract hiring emails from **LinkedIn posts**, any **open Studio page**, **pasted posts**, or **CSV**, personalize drafts (template + optional BYOK AI), attach your profile resume, and send with **review-before-send** or **capped auto-send** plus duplicate-recipient protection. Posts containing only a phone/WhatsApp number are captured automatically as phone-only leads.
+7. **Dashboard & Daily Automation** (`/dashboard`) — View date-wise application counts (email + portal) in a stacked chart, click any date to inspect full details (company, email, role, location, phone, resume attached, message body, source link, status), toggle the optional **background daily scheduler** (default **OFF**; scans during your configured window, e.g. **4:00 AM–7:00 AM IST**, then auto-applies after **7:00 AM** even while signed out of the UI as long as the API server stays running with saved portal cookies), inspect **Daily Run Reports** (applied vs. not-applied companies & gate notices), and manage **Phone-Only Leads** (Copy, Call, WhatsApp, notes, status).
 
 ## Storage Modes
 
@@ -34,6 +35,7 @@ SQL migrations for Supabase/PostgreSQL live in `supabase/migrations/`:
 - `0004_extended_profile_fields.sql`
 - `0005_agent_and_sessions.sql`
 - `0006_email_outreach.sql`
+- `0007_dashboard_automation_phone_leads.sql`
 
 ## Prerequisites
 

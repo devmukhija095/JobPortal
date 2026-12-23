@@ -13,6 +13,9 @@ import {
   type ApplyEvent,
   type ApplyRun,
   type AuthUser,
+  type AutomationPhase,
+  type AutomationRunReport,
+  type AutomationTriggerType,
   type CandidateProfile,
   type DecryptedEmailOutreachSettings,
   type EmailOutreachItem,
@@ -23,10 +26,15 @@ import {
   type EmailSendMode,
   type JobOpening,
   type JobStatus,
+  type PhoneLeadStatus,
+  type PhoneOutreachLead,
   type PlatformConnection,
   type PlatformName,
+  type ReportAppliedCompany,
+  type ReportNotAppliedItem,
 } from '../types.js';
 import {
+  DEFAULT_AUTOMATION_TIMEZONE,
   DEFAULT_OUTREACH_BODY,
   DEFAULT_OUTREACH_SUBJECT,
   decryptSecret,
@@ -34,17 +42,22 @@ import {
   defaultProfile,
   encryptSecret,
   hashPassword,
+  mapAutomationRunReportRow,
   mapEmailOutreachItemRow,
   mapEmailOutreachSettingsView,
   mapEventRow,
   mapJobRow,
+  mapPhoneOutreachLeadRow,
   mapProfileRow,
   mapRunRow,
   mapTrainedAnswerRow,
   maskSecret,
   normalizeAgentProvider,
+  normalizeAutomationPhase,
   normalizeEmailSendMode,
   normalizePlatform,
+  normalizePlatformsArray,
+  normalizeStringArray,
   signAuthToken,
   toIsoString,
   verifyAuthToken,
@@ -74,6 +87,8 @@ interface LocalDbSchema {
   trainedAnswers?: AgentTrainedAnswer[];
   emailOutreachSettings?: EmailOutreachSettingsStored[];
   emailOutreachItems?: EmailOutreachItem[];
+  phoneOutreachLeads?: PhoneOutreachLead[];
+  automationRunReports?: AutomationRunReport[];
 }
 
 const EMPTY_DB: LocalDbSchema = {
@@ -87,6 +102,8 @@ const EMPTY_DB: LocalDbSchema = {
   trainedAnswers: [],
   emailOutreachSettings: [],
   emailOutreachItems: [],
+  phoneOutreachLeads: [],
+  automationRunReports: [],
 };
 
 export class DataStoreService {
@@ -185,6 +202,8 @@ export class DataStoreService {
         trainedAnswers: parsed.trainedAnswers ?? [],
         emailOutreachSettings: parsed.emailOutreachSettings ?? [],
         emailOutreachItems: parsed.emailOutreachItems ?? [],
+        phoneOutreachLeads: parsed.phoneOutreachLeads ?? [],
+        automationRunReports: parsed.automationRunReports ?? [],
       };
     } catch {
       return structuredClone(EMPTY_DB);
@@ -1468,6 +1487,44 @@ export class DataStoreService {
 
   // ---- Email Outreach Settings & Queue ----
 
+  private mapLocalEmailOutreachSettingsView(
+    entry: EmailOutreachSettingsStored,
+    fallbackEmail: string,
+  ): EmailOutreachSettingsView {
+    const plainPass = decryptSecret(entry.encryptedSmtpPass);
+    const fromEmail = entry.fromEmail || entry.smtpUser || fallbackEmail;
+    return {
+      smtpHost: entry.smtpHost,
+      smtpPort: entry.smtpPort,
+      smtpSecure: entry.smtpSecure,
+      smtpUser: entry.smtpUser,
+      hasSmtpPassword: Boolean(plainPass),
+      smtpPasswordPreview: maskSecret(plainPass),
+      fromName: entry.fromName,
+      fromEmail,
+      templateSubject: entry.templateSubject || DEFAULT_OUTREACH_SUBJECT,
+      templateBody: entry.templateBody || DEFAULT_OUTREACH_BODY,
+      sendMode: normalizeEmailSendMode(entry.sendMode),
+      dailyLimit: entry.dailyLimit,
+      minDelaySeconds: entry.minDelaySeconds,
+      useLlmPersonalize: entry.useLlmPersonalize,
+      attachResume: entry.attachResume,
+      automationEnabled: Boolean(entry.automationEnabled),
+      automationTimezone: entry.automationTimezone?.trim() || DEFAULT_AUTOMATION_TIMEZONE,
+      scanStartHour: Math.max(0, Math.min(23, entry.scanStartHour ?? 4)),
+      scanEndHour: Math.max(0, Math.min(23, entry.scanEndHour ?? 7)),
+      automationPlatforms: normalizePlatformsArray(entry.automationPlatforms),
+      automationKeywords: normalizeStringArray(entry.automationKeywords),
+      automationMaxScrolls: Math.max(0, Math.min(6, entry.automationMaxScrolls ?? 3)),
+      lastScanDate: entry.lastScanDate ?? '',
+      lastApplyDate: entry.lastApplyDate ?? '',
+      automationPhase: normalizeAutomationPhase(entry.automationPhase),
+      automationStatusMessage: entry.automationStatusMessage ?? '',
+      isConfigured: Boolean(entry.smtpHost && entry.smtpUser && plainPass && fromEmail),
+      updatedAt: entry.updatedAt,
+    };
+  }
+
   async getEmailOutreachSettingsView(
     userId: string,
     fallbackEmail = '',
@@ -1489,27 +1546,7 @@ export class DataStoreService {
     const db = await this.readLocalDb();
     const entry = (db.emailOutreachSettings ?? []).find((s) => s.userId === userId);
     if (!entry) return defaultEmailOutreachSettingsView(fallbackEmail);
-    const plainPass = decryptSecret(entry.encryptedSmtpPass);
-    const fromEmail = entry.fromEmail || entry.smtpUser || fallbackEmail;
-    return {
-      smtpHost: entry.smtpHost,
-      smtpPort: entry.smtpPort,
-      smtpSecure: entry.smtpSecure,
-      smtpUser: entry.smtpUser,
-      hasSmtpPassword: Boolean(plainPass),
-      smtpPasswordPreview: maskSecret(plainPass),
-      fromName: entry.fromName,
-      fromEmail,
-      templateSubject: entry.templateSubject || DEFAULT_OUTREACH_SUBJECT,
-      templateBody: entry.templateBody || DEFAULT_OUTREACH_BODY,
-      sendMode: normalizeEmailSendMode(entry.sendMode),
-      dailyLimit: entry.dailyLimit,
-      minDelaySeconds: entry.minDelaySeconds,
-      useLlmPersonalize: entry.useLlmPersonalize,
-      attachResume: entry.attachResume,
-      isConfigured: Boolean(entry.smtpHost && entry.smtpUser && plainPass && fromEmail),
-      updatedAt: entry.updatedAt,
-    };
+    return this.mapLocalEmailOutreachSettingsView(entry, fallbackEmail);
   }
 
   async getDecryptedEmailOutreachSettings(
@@ -1537,27 +1574,10 @@ export class DataStoreService {
     const db = await this.readLocalDb();
     const entry = (db.emailOutreachSettings ?? []).find((s) => s.userId === userId);
     if (!entry) return { ...defaultEmailOutreachSettingsView(fallbackEmail), smtpPass: '' };
-    const plainPass = decryptSecret(entry.encryptedSmtpPass);
-    const fromEmail = entry.fromEmail || entry.smtpUser || fallbackEmail;
+    const view = this.mapLocalEmailOutreachSettingsView(entry, fallbackEmail);
     return {
-      smtpHost: entry.smtpHost,
-      smtpPort: entry.smtpPort,
-      smtpSecure: entry.smtpSecure,
-      smtpUser: entry.smtpUser,
-      hasSmtpPassword: Boolean(plainPass),
-      smtpPasswordPreview: maskSecret(plainPass),
-      fromName: entry.fromName,
-      fromEmail,
-      templateSubject: entry.templateSubject || DEFAULT_OUTREACH_SUBJECT,
-      templateBody: entry.templateBody || DEFAULT_OUTREACH_BODY,
-      sendMode: normalizeEmailSendMode(entry.sendMode),
-      dailyLimit: entry.dailyLimit,
-      minDelaySeconds: entry.minDelaySeconds,
-      useLlmPersonalize: entry.useLlmPersonalize,
-      attachResume: entry.attachResume,
-      isConfigured: Boolean(entry.smtpHost && entry.smtpUser && plainPass && fromEmail),
-      updatedAt: entry.updatedAt,
-      smtpPass: plainPass,
+      ...view,
+      smtpPass: decryptSecret(entry.encryptedSmtpPass),
     };
   }
 
@@ -1579,6 +1599,17 @@ export class DataStoreService {
       minDelaySeconds?: number;
       useLlmPersonalize?: boolean;
       attachResume?: boolean;
+      automationEnabled?: boolean;
+      automationTimezone?: string;
+      scanStartHour?: number;
+      scanEndHour?: number;
+      automationPlatforms?: PlatformName[];
+      automationKeywords?: string[];
+      automationMaxScrolls?: number;
+      lastScanDate?: string;
+      lastApplyDate?: string;
+      automationPhase?: AutomationPhase;
+      automationStatusMessage?: string;
     },
     fallbackEmail = '',
   ): Promise<EmailOutreachSettingsView> {
@@ -1660,6 +1691,55 @@ export class DataStoreService {
             : existing
               ? Boolean(existing.attach_resume)
               : true,
+        automation_enabled:
+          input.automationEnabled !== undefined
+            ? input.automationEnabled
+            : existing
+              ? Boolean(existing.automation_enabled)
+              : false,
+        automation_timezone:
+          input.automationTimezone !== undefined
+            ? input.automationTimezone.trim() || DEFAULT_AUTOMATION_TIMEZONE
+            : String(existing?.automation_timezone ?? '').trim() || DEFAULT_AUTOMATION_TIMEZONE,
+        scan_start_hour: Math.max(
+          0,
+          Math.min(23, input.scanStartHour ?? (existing ? Number(existing.scan_start_hour ?? 4) : 4)),
+        ),
+        scan_end_hour: Math.max(
+          0,
+          Math.min(23, input.scanEndHour ?? (existing ? Number(existing.scan_end_hour ?? 7) : 7)),
+        ),
+        automation_platforms:
+          input.automationPlatforms !== undefined
+            ? normalizePlatformsArray(input.automationPlatforms)
+            : normalizePlatformsArray(existing?.automation_platforms),
+        automation_keywords:
+          input.automationKeywords !== undefined
+            ? normalizeStringArray(input.automationKeywords)
+            : normalizeStringArray(existing?.automation_keywords),
+        automation_max_scrolls: Math.max(
+          0,
+          Math.min(
+            6,
+            input.automationMaxScrolls ??
+              (existing ? Number(existing.automation_max_scrolls ?? 3) : 3),
+          ),
+        ),
+        last_scan_date:
+          input.lastScanDate !== undefined
+            ? input.lastScanDate
+            : String(existing?.last_scan_date ?? ''),
+        last_apply_date:
+          input.lastApplyDate !== undefined
+            ? input.lastApplyDate
+            : String(existing?.last_apply_date ?? ''),
+        automation_phase: normalizeAutomationPhase(
+          input.automationPhase ?? existing?.automation_phase,
+        ),
+        automation_status_message:
+          input.automationStatusMessage !== undefined
+            ? input.automationStatusMessage
+            : String(existing?.automation_status_message ?? ''),
         updated_at: now,
       };
       const { error } = await sb.from('email_outreach_settings').upsert(payload);
@@ -1695,6 +1775,17 @@ export class DataStoreService {
           minDelaySeconds: Math.max(0, Math.min(300, input.minDelaySeconds ?? 15)),
           useLlmPersonalize: input.useLlmPersonalize ?? true,
           attachResume: input.attachResume ?? true,
+          automationEnabled: input.automationEnabled ?? false,
+          automationTimezone: input.automationTimezone?.trim() || DEFAULT_AUTOMATION_TIMEZONE,
+          scanStartHour: Math.max(0, Math.min(23, input.scanStartHour ?? 4)),
+          scanEndHour: Math.max(0, Math.min(23, input.scanEndHour ?? 7)),
+          automationPlatforms: normalizePlatformsArray(input.automationPlatforms),
+          automationKeywords: normalizeStringArray(input.automationKeywords),
+          automationMaxScrolls: Math.max(0, Math.min(6, input.automationMaxScrolls ?? 3)),
+          lastScanDate: input.lastScanDate ?? '',
+          lastApplyDate: input.lastApplyDate ?? '',
+          automationPhase: normalizeAutomationPhase(input.automationPhase),
+          automationStatusMessage: input.automationStatusMessage ?? '',
           updatedAt: now,
         };
         list.push(entry);
@@ -1723,30 +1814,39 @@ export class DataStoreService {
           entry.useLlmPersonalize = input.useLlmPersonalize;
         }
         if (input.attachResume !== undefined) entry.attachResume = input.attachResume;
+        if (input.automationEnabled !== undefined) {
+          entry.automationEnabled = input.automationEnabled;
+        }
+        if (input.automationTimezone !== undefined) {
+          entry.automationTimezone = input.automationTimezone.trim() || DEFAULT_AUTOMATION_TIMEZONE;
+        }
+        if (input.scanStartHour !== undefined) {
+          entry.scanStartHour = Math.max(0, Math.min(23, input.scanStartHour));
+        }
+        if (input.scanEndHour !== undefined) {
+          entry.scanEndHour = Math.max(0, Math.min(23, input.scanEndHour));
+        }
+        if (input.automationPlatforms !== undefined) {
+          entry.automationPlatforms = normalizePlatformsArray(input.automationPlatforms);
+        }
+        if (input.automationKeywords !== undefined) {
+          entry.automationKeywords = normalizeStringArray(input.automationKeywords);
+        }
+        if (input.automationMaxScrolls !== undefined) {
+          entry.automationMaxScrolls = Math.max(0, Math.min(6, input.automationMaxScrolls));
+        }
+        if (input.lastScanDate !== undefined) entry.lastScanDate = input.lastScanDate;
+        if (input.lastApplyDate !== undefined) entry.lastApplyDate = input.lastApplyDate;
+        if (input.automationPhase !== undefined) {
+          entry.automationPhase = normalizeAutomationPhase(input.automationPhase);
+        }
+        if (input.automationStatusMessage !== undefined) {
+          entry.automationStatusMessage = input.automationStatusMessage;
+        }
         entry.updatedAt = now;
       }
 
-      const plainPass = decryptSecret(entry.encryptedSmtpPass);
-      const fromEmail = entry.fromEmail || entry.smtpUser || fallbackEmail;
-      return {
-        smtpHost: entry.smtpHost,
-        smtpPort: entry.smtpPort,
-        smtpSecure: entry.smtpSecure,
-        smtpUser: entry.smtpUser,
-        hasSmtpPassword: Boolean(plainPass),
-        smtpPasswordPreview: maskSecret(plainPass),
-        fromName: entry.fromName,
-        fromEmail,
-        templateSubject: entry.templateSubject || DEFAULT_OUTREACH_SUBJECT,
-        templateBody: entry.templateBody || DEFAULT_OUTREACH_BODY,
-        sendMode: normalizeEmailSendMode(entry.sendMode),
-        dailyLimit: entry.dailyLimit,
-        minDelaySeconds: entry.minDelaySeconds,
-        useLlmPersonalize: entry.useLlmPersonalize,
-        attachResume: entry.attachResume,
-        isConfigured: Boolean(entry.smtpHost && entry.smtpUser && plainPass && fromEmail),
-        updatedAt: entry.updatedAt,
-      };
+      return this.mapLocalEmailOutreachSettingsView(entry, fallbackEmail);
     });
   }
 
@@ -1805,6 +1905,8 @@ export class DataStoreService {
       recipientName: string;
       company: string;
       role: string;
+      location?: string;
+      contactPhone?: string;
       subject: string;
       body: string;
       status?: EmailOutreachStatus;
@@ -1851,6 +1953,8 @@ export class DataStoreService {
             recipient_name: item.recipientName,
             company: item.company,
             role: item.role,
+            location: item.location ?? '',
+            contact_phone: item.contactPhone ?? '',
             subject: item.subject,
             body: item.body,
             status: item.status ?? 'draft',
@@ -1901,6 +2005,8 @@ export class DataStoreService {
           recipientName: item.recipientName,
           company: item.company,
           role: item.role,
+          location: item.location ?? '',
+          contactPhone: item.contactPhone ?? '',
           subject: item.subject,
           body: item.body,
           status: item.status ?? 'draft',
@@ -1928,6 +2034,8 @@ export class DataStoreService {
         | 'recipientName'
         | 'company'
         | 'role'
+        | 'location'
+        | 'contactPhone'
         | 'subject'
         | 'body'
         | 'status'
@@ -1949,6 +2057,8 @@ export class DataStoreService {
       if (patch.recipientName !== undefined) updates.recipient_name = patch.recipientName;
       if (patch.company !== undefined) updates.company = patch.company;
       if (patch.role !== undefined) updates.role = patch.role;
+      if (patch.location !== undefined) updates.location = patch.location;
+      if (patch.contactPhone !== undefined) updates.contact_phone = patch.contactPhone;
       if (patch.subject !== undefined) updates.subject = patch.subject;
       if (patch.body !== undefined) updates.body = patch.body;
       if (patch.status !== undefined) updates.status = patch.status;
@@ -1974,6 +2084,8 @@ export class DataStoreService {
       if (patch.recipientName !== undefined) item.recipientName = patch.recipientName;
       if (patch.company !== undefined) item.company = patch.company;
       if (patch.role !== undefined) item.role = patch.role;
+      if (patch.location !== undefined) item.location = patch.location;
+      if (patch.contactPhone !== undefined) item.contactPhone = patch.contactPhone;
       if (patch.subject !== undefined) item.subject = patch.subject;
       if (patch.body !== undefined) item.body = patch.body;
       if (patch.status !== undefined) item.status = patch.status;
@@ -2033,5 +2145,368 @@ export class DataStoreService {
         item.status === 'sent' &&
         Boolean(item.sentAt && item.sentAt >= sinceIso),
     ).length;
+  }
+
+  // ---- Phone-only Hiring Leads ----
+
+  async listPhoneOutreachLeads(
+    userId: string,
+    status?: PhoneLeadStatus,
+  ): Promise<PhoneOutreachLead[]> {
+    if (this.mode === 'postgres') {
+      return this.postgres!.listPhoneOutreachLeads(userId, status);
+    }
+    if (this.mode === 'supabase') {
+      const sb = this.createServiceSupabase();
+      let query = sb
+        .from('phone_outreach_leads')
+        .select('*')
+        .eq('user_id', userId)
+        .order('created_at', { ascending: false });
+      if (status) query = query.eq('status', status);
+      const { data } = await query;
+      return (data ?? []).map((r) => mapPhoneOutreachLeadRow(r as Record<string, unknown>));
+    }
+
+    const db = await this.readLocalDb();
+    return (db.phoneOutreachLeads ?? [])
+      .filter((lead) => lead.userId === userId && (!status || lead.status === status))
+      .sort((a, b) => b.createdAt.localeCompare(a.createdAt));
+  }
+
+  async createPhoneOutreachLeads(
+    userId: string,
+    leads: Array<{
+      platform: PlatformName;
+      sourceType: EmailOutreachSourceType;
+      sourceUrl: string;
+      sourceSnippet: string;
+      phoneNumber: string;
+      normalizedPhone: string;
+      contactName: string;
+      company: string;
+      role: string;
+      location: string;
+      notes?: string;
+    }>,
+  ): Promise<{ added: PhoneOutreachLead[]; skippedDuplicates: string[] }> {
+    if (this.mode === 'postgres') {
+      return this.postgres!.createPhoneOutreachLeads(userId, leads);
+    }
+    const now = new Date().toISOString();
+
+    if (this.mode === 'supabase') {
+      const sb = this.createServiceSupabase();
+      const { data: existingRows } = await sb
+        .from('phone_outreach_leads')
+        .select('normalized_phone')
+        .eq('user_id', userId);
+      const seen = new Set(
+        (existingRows ?? []).map((r) =>
+          String((r as Record<string, unknown>).normalized_phone ?? '').trim(),
+        ),
+      );
+      const added: PhoneOutreachLead[] = [];
+      const skippedDuplicates: string[] = [];
+
+      for (const lead of leads) {
+        const norm = lead.normalizedPhone.trim();
+        if (!norm) continue;
+        if (seen.has(norm)) {
+          skippedDuplicates.push(norm);
+          continue;
+        }
+        seen.add(norm);
+        const { data, error } = await sb
+          .from('phone_outreach_leads')
+          .insert({
+            id: crypto.randomUUID(),
+            user_id: userId,
+            platform: lead.platform,
+            source_type: lead.sourceType,
+            source_url: lead.sourceUrl,
+            source_snippet: lead.sourceSnippet,
+            phone_number: lead.phoneNumber,
+            normalized_phone: norm,
+            contact_name: lead.contactName,
+            company: lead.company,
+            role: lead.role,
+            location: lead.location,
+            status: 'new',
+            notes: lead.notes ?? '',
+            created_at: now,
+            updated_at: now,
+          })
+          .select('*')
+          .single();
+        if (error) {
+          skippedDuplicates.push(norm);
+          continue;
+        }
+        added.push(mapPhoneOutreachLeadRow(data as Record<string, unknown>));
+      }
+      return { added, skippedDuplicates };
+    }
+
+    return this.mutateLocalDb((db) => {
+      const list = db.phoneOutreachLeads ?? (db.phoneOutreachLeads = []);
+      const seen = new Set(
+        list.filter((l) => l.userId === userId).map((l) => l.normalizedPhone.trim()),
+      );
+      const added: PhoneOutreachLead[] = [];
+      const skippedDuplicates: string[] = [];
+
+      for (const lead of leads) {
+        const norm = lead.normalizedPhone.trim();
+        if (!norm) continue;
+        if (seen.has(norm)) {
+          skippedDuplicates.push(norm);
+          continue;
+        }
+        seen.add(norm);
+        const created: PhoneOutreachLead = {
+          id: crypto.randomUUID(),
+          userId,
+          platform: lead.platform,
+          sourceType: lead.sourceType,
+          sourceUrl: lead.sourceUrl,
+          sourceSnippet: lead.sourceSnippet,
+          phoneNumber: lead.phoneNumber,
+          normalizedPhone: norm,
+          contactName: lead.contactName,
+          company: lead.company,
+          role: lead.role,
+          location: lead.location,
+          status: 'new',
+          notes: lead.notes ?? '',
+          createdAt: now,
+          updatedAt: now,
+        };
+        list.push(created);
+        added.push(created);
+      }
+
+      return { added, skippedDuplicates };
+    });
+  }
+
+  async updatePhoneOutreachLead(
+    userId: string,
+    id: string,
+    patch: Partial<
+      Pick<PhoneOutreachLead, 'contactName' | 'company' | 'role' | 'location' | 'status' | 'notes'>
+    >,
+  ): Promise<PhoneOutreachLead | null> {
+    if (this.mode === 'postgres') {
+      return this.postgres!.updatePhoneOutreachLead(userId, id, patch);
+    }
+    const now = new Date().toISOString();
+
+    if (this.mode === 'supabase') {
+      const sb = this.createServiceSupabase();
+      const updates: Record<string, unknown> = { updated_at: now };
+      if (patch.contactName !== undefined) updates.contact_name = patch.contactName;
+      if (patch.company !== undefined) updates.company = patch.company;
+      if (patch.role !== undefined) updates.role = patch.role;
+      if (patch.location !== undefined) updates.location = patch.location;
+      if (patch.status !== undefined) updates.status = patch.status;
+      if (patch.notes !== undefined) updates.notes = patch.notes;
+      const { data } = await sb
+        .from('phone_outreach_leads')
+        .update(updates)
+        .eq('user_id', userId)
+        .eq('id', id)
+        .select('*')
+        .maybeSingle();
+      return data ? mapPhoneOutreachLeadRow(data as Record<string, unknown>) : null;
+    }
+
+    return this.mutateLocalDb((db) => {
+      const lead = (db.phoneOutreachLeads ?? []).find((x) => x.userId === userId && x.id === id);
+      if (!lead) return null;
+      if (patch.contactName !== undefined) lead.contactName = patch.contactName;
+      if (patch.company !== undefined) lead.company = patch.company;
+      if (patch.role !== undefined) lead.role = patch.role;
+      if (patch.location !== undefined) lead.location = patch.location;
+      if (patch.status !== undefined) lead.status = patch.status;
+      if (patch.notes !== undefined) lead.notes = patch.notes;
+      lead.updatedAt = now;
+      return lead;
+    });
+  }
+
+  async deletePhoneOutreachLead(userId: string, id: string): Promise<boolean> {
+    if (this.mode === 'postgres') {
+      return this.postgres!.deletePhoneOutreachLead(userId, id);
+    }
+    if (this.mode === 'supabase') {
+      const sb = this.createServiceSupabase();
+      const { error, count } = await sb
+        .from('phone_outreach_leads')
+        .delete({ count: 'exact' })
+        .eq('user_id', userId)
+        .eq('id', id);
+      if (error) throw new Error(error.message);
+      return (count ?? 0) > 0;
+    }
+
+    return this.mutateLocalDb((db) => {
+      const list = db.phoneOutreachLeads ?? [];
+      const before = list.length;
+      db.phoneOutreachLeads = list.filter((x) => !(x.userId === userId && x.id === id));
+      return db.phoneOutreachLeads.length !== before;
+    });
+  }
+
+  // ---- Automation Run Reports & Enabled Users ----
+
+  async listAutomationRunReports(userId: string, limit = 20): Promise<AutomationRunReport[]> {
+    if (this.mode === 'postgres') {
+      return this.postgres!.listAutomationRunReports(userId, limit);
+    }
+    const safeLimit = Math.max(1, Math.min(100, limit));
+    if (this.mode === 'supabase') {
+      const sb = this.createServiceSupabase();
+      const { data } = await sb
+        .from('automation_run_reports')
+        .select('*')
+        .eq('user_id', userId)
+        .order('started_at', { ascending: false })
+        .limit(safeLimit);
+      return (data ?? []).map((r) => mapAutomationRunReportRow(r as Record<string, unknown>));
+    }
+
+    const db = await this.readLocalDb();
+    return (db.automationRunReports ?? [])
+      .filter((r) => r.userId === userId)
+      .sort((a, b) => b.startedAt.localeCompare(a.startedAt))
+      .slice(0, safeLimit);
+  }
+
+  async createAutomationRunReport(
+    userId: string,
+    report: {
+      runDate: string;
+      triggerType: AutomationTriggerType;
+      phase: AutomationRunReport['phase'];
+      startedAt: string;
+      finishedAt: string | null;
+      scanKeywords: string[];
+      platformsScanned: string[];
+      emailsFound: number;
+      draftsAdded: number;
+      phoneLeadsSaved: number;
+      duplicatesSkipped: number;
+      appliedCount: number;
+      failedCount: number;
+      skippedCount: number;
+      dailyCapHit: boolean;
+      appliedCompanies: ReportAppliedCompany[];
+      notAppliedItems: ReportNotAppliedItem[];
+      gateNotes: string[];
+      summary: string;
+    },
+  ): Promise<AutomationRunReport> {
+    if (this.mode === 'postgres') {
+      return this.postgres!.createAutomationRunReport(userId, report);
+    }
+
+    if (this.mode === 'supabase') {
+      const sb = this.createServiceSupabase();
+      const { data, error } = await sb
+        .from('automation_run_reports')
+        .insert({
+          id: crypto.randomUUID(),
+          user_id: userId,
+          run_date: report.runDate,
+          trigger_type: report.triggerType,
+          phase: report.phase,
+          started_at: report.startedAt,
+          finished_at: report.finishedAt,
+          scan_keywords: report.scanKeywords,
+          platforms_scanned: report.platformsScanned,
+          emails_found: report.emailsFound,
+          drafts_added: report.draftsAdded,
+          phone_leads_saved: report.phoneLeadsSaved,
+          duplicates_skipped: report.duplicatesSkipped,
+          applied_count: report.appliedCount,
+          failed_count: report.failedCount,
+          skipped_count: report.skippedCount,
+          daily_cap_hit: report.dailyCapHit,
+          applied_companies: report.appliedCompanies,
+          not_applied_items: report.notAppliedItems,
+          gate_notes: report.gateNotes,
+          summary: report.summary,
+        })
+        .select('*')
+        .single();
+      if (error) throw new Error(error.message);
+      return mapAutomationRunReportRow(data as Record<string, unknown>);
+    }
+
+    return this.mutateLocalDb((db) => {
+      const list = db.automationRunReports ?? (db.automationRunReports = []);
+      const created: AutomationRunReport = {
+        id: crypto.randomUUID(),
+        userId,
+        ...report,
+      };
+      list.push(created);
+      if (list.length > 250) {
+        list.sort((a, b) => b.startedAt.localeCompare(a.startedAt));
+        list.length = 250;
+      }
+      return created;
+    });
+  }
+
+  async listEnabledAutomationUsers(): Promise<Array<{ id: string; email: string }>> {
+    if (this.mode === 'postgres') {
+      return this.postgres!.listEnabledAutomationUsers();
+    }
+    if (this.mode === 'supabase') {
+      const sb = this.createServiceSupabase();
+      const { data } = await sb
+        .from('email_outreach_settings')
+        .select('user_id, from_email, smtp_user')
+        .eq('automation_enabled', true);
+      const users: Array<{ id: string; email: string }> = [];
+      for (const row of data ?? []) {
+        const userId = String((row as Record<string, unknown>).user_id ?? '');
+        if (!userId) continue;
+        let email = '';
+        if (env.SUPABASE_SERVICE_ROLE_KEY) {
+          const authRes = await sb.auth.admin.getUserById(userId).catch(() => null);
+          email = authRes?.data?.user?.email ?? '';
+        }
+        if (!email) {
+          const { data: prof } = await sb
+            .from('profiles')
+            .select('email')
+            .eq('user_id', userId)
+            .maybeSingle();
+          email = String(prof?.email ?? '');
+        }
+        if (!email) {
+          email = String(
+            (row as Record<string, unknown>).from_email ??
+              (row as Record<string, unknown>).smtp_user ??
+              '',
+          );
+        }
+        users.push({ id: userId, email });
+      }
+      return users;
+    }
+
+    const db = await this.readLocalDb();
+    const userMap = new Map(db.users.map((u) => [u.id, u.email]));
+    return (db.emailOutreachSettings ?? [])
+      .filter((s) => Boolean(s.automationEnabled))
+      .map((s) => ({
+        id: s.userId,
+        email: userMap.get(s.userId) ?? s.fromEmail ?? s.smtpUser ?? '',
+      }))
+      .filter((u) => Boolean(u.id));
   }
 }
