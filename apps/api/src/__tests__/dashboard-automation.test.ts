@@ -15,6 +15,7 @@ import {
   type MailTransportFactory,
   type OutreachMailMessage,
 } from '../services/email-outreach.service.js';
+import { isInsidePreferredSendWindow } from '../services/email-safety.service.js';
 
 test('extractPhoneNumbersFromText parses valid numbers and skips noise', () => {
   const sample = [
@@ -170,6 +171,306 @@ test('getLocalDateParts and evaluateScheduleAction handle 4 AM-7 AM IST and over
       lastApplyDate: '',
     }),
     'apply',
+  );
+});
+
+test('evaluateScheduleAction and isInsidePreferredSendWindow support exact minute-level HH:MM scheduling', () => {
+  // Exact-time trigger 20:15 -> 20:15
+  assert.equal(
+    evaluateScheduleAction({
+      enabled: true,
+      dateKey: '2026-12-23',
+      hour: 20,
+      minute: 14,
+      scanStartHour: 20,
+      scanStartMinute: 15,
+      scanEndHour: 20,
+      scanEndMinute: 15,
+      lastScanDate: '',
+      lastApplyDate: '',
+    }),
+    'none',
+  );
+  assert.equal(
+    evaluateScheduleAction({
+      enabled: true,
+      dateKey: '2026-12-23',
+      hour: 20,
+      minute: 15,
+      scanStartHour: 20,
+      scanStartMinute: 15,
+      scanEndHour: 20,
+      scanEndMinute: 15,
+      lastScanDate: '',
+      lastApplyDate: '',
+    }),
+    'scan',
+  );
+  assert.equal(
+    evaluateScheduleAction({
+      enabled: true,
+      dateKey: '2026-12-23',
+      hour: 20,
+      minute: 15,
+      scanStartHour: 20,
+      scanStartMinute: 15,
+      scanEndHour: 20,
+      scanEndMinute: 15,
+      lastScanDate: '2026-12-23',
+      lastApplyDate: '',
+    }),
+    'apply',
+  );
+  assert.equal(
+    evaluateScheduleAction({
+      enabled: true,
+      dateKey: '2026-12-23',
+      hour: 21,
+      minute: 0,
+      scanStartHour: 20,
+      scanStartMinute: 15,
+      scanEndHour: 20,
+      scanEndMinute: 15,
+      lastScanDate: '2026-12-23',
+      lastApplyDate: '2026-12-23',
+    }),
+    'none',
+  );
+
+  // Same-day window 20:15 -> 20:30
+  assert.equal(
+    evaluateScheduleAction({
+      enabled: true,
+      dateKey: '2026-12-23',
+      hour: 20,
+      minute: 14,
+      scanStartHour: 20,
+      scanStartMinute: 15,
+      scanEndHour: 20,
+      scanEndMinute: 30,
+      lastScanDate: '',
+      lastApplyDate: '',
+    }),
+    'none',
+  );
+  assert.equal(
+    evaluateScheduleAction({
+      enabled: true,
+      dateKey: '2026-12-23',
+      hour: 20,
+      minute: 15,
+      scanStartHour: 20,
+      scanStartMinute: 15,
+      scanEndHour: 20,
+      scanEndMinute: 30,
+      lastScanDate: '',
+      lastApplyDate: '',
+    }),
+    'scan',
+  );
+  assert.equal(
+    evaluateScheduleAction({
+      enabled: true,
+      dateKey: '2026-12-23',
+      hour: 20,
+      minute: 29,
+      scanStartHour: 20,
+      scanStartMinute: 15,
+      scanEndHour: 20,
+      scanEndMinute: 30,
+      lastScanDate: '2026-12-23',
+      lastApplyDate: '',
+    }),
+    'none',
+  );
+  assert.equal(
+    evaluateScheduleAction({
+      enabled: true,
+      dateKey: '2026-12-23',
+      hour: 20,
+      minute: 30,
+      scanStartHour: 20,
+      scanStartMinute: 15,
+      scanEndHour: 20,
+      scanEndMinute: 30,
+      lastScanDate: '2026-12-23',
+      lastApplyDate: '',
+    }),
+    'apply',
+  );
+
+  // Overnight window 22:30 -> 06:15
+  assert.equal(
+    evaluateScheduleAction({
+      enabled: true,
+      dateKey: '2026-12-23',
+      hour: 22,
+      minute: 29,
+      scanStartHour: 22,
+      scanStartMinute: 30,
+      scanEndHour: 6,
+      scanEndMinute: 15,
+      lastScanDate: '2026-12-23',
+      lastApplyDate: '',
+    }),
+    'apply',
+  );
+  assert.equal(
+    evaluateScheduleAction({
+      enabled: true,
+      dateKey: '2026-12-23',
+      hour: 22,
+      minute: 30,
+      scanStartHour: 22,
+      scanStartMinute: 30,
+      scanEndHour: 6,
+      scanEndMinute: 15,
+      lastScanDate: '',
+      lastApplyDate: '',
+    }),
+    'scan',
+  );
+  assert.equal(
+    evaluateScheduleAction({
+      enabled: true,
+      dateKey: '2026-12-23',
+      hour: 6,
+      minute: 14,
+      scanStartHour: 22,
+      scanStartMinute: 30,
+      scanEndHour: 6,
+      scanEndMinute: 15,
+      lastScanDate: '2026-12-23',
+      lastApplyDate: '',
+    }),
+    'none',
+  );
+  assert.equal(
+    evaluateScheduleAction({
+      enabled: true,
+      dateKey: '2026-12-23',
+      hour: 6,
+      minute: 15,
+      scanStartHour: 22,
+      scanStartMinute: 30,
+      scanEndHour: 6,
+      scanEndMinute: 15,
+      lastScanDate: '2026-12-23',
+      lastApplyDate: '',
+    }),
+    'apply',
+  );
+
+  // Preferred send window minute boundaries
+  assert.equal(
+    isInsidePreferredSendWindow({
+      enabled: true,
+      currentHour: 20,
+      currentMinute: 14,
+      startHour: 20,
+      startMinute: 15,
+      endHour: 21,
+      endMinute: 45,
+    }),
+    false,
+  );
+  assert.equal(
+    isInsidePreferredSendWindow({
+      enabled: true,
+      currentHour: 20,
+      currentMinute: 15,
+      startHour: 20,
+      startMinute: 15,
+      endHour: 21,
+      endMinute: 45,
+    }),
+    true,
+  );
+  assert.equal(
+    isInsidePreferredSendWindow({
+      enabled: true,
+      currentHour: 21,
+      currentMinute: 44,
+      startHour: 20,
+      startMinute: 15,
+      endHour: 21,
+      endMinute: 45,
+    }),
+    true,
+  );
+  assert.equal(
+    isInsidePreferredSendWindow({
+      enabled: true,
+      currentHour: 21,
+      currentMinute: 45,
+      startHour: 20,
+      startMinute: 15,
+      endHour: 21,
+      endMinute: 45,
+    }),
+    false,
+  );
+  // Overnight send window 22:30 -> 06:15
+  assert.equal(
+    isInsidePreferredSendWindow({
+      enabled: true,
+      currentHour: 22,
+      currentMinute: 29,
+      startHour: 22,
+      startMinute: 30,
+      endHour: 6,
+      endMinute: 15,
+    }),
+    false,
+  );
+  assert.equal(
+    isInsidePreferredSendWindow({
+      enabled: true,
+      currentHour: 22,
+      currentMinute: 30,
+      startHour: 22,
+      startMinute: 30,
+      endHour: 6,
+      endMinute: 15,
+    }),
+    true,
+  );
+  assert.equal(
+    isInsidePreferredSendWindow({
+      enabled: true,
+      currentHour: 6,
+      currentMinute: 14,
+      startHour: 22,
+      startMinute: 30,
+      endHour: 6,
+      endMinute: 15,
+    }),
+    true,
+  );
+  assert.equal(
+    isInsidePreferredSendWindow({
+      enabled: true,
+      currentHour: 6,
+      currentMinute: 15,
+      startHour: 22,
+      startMinute: 30,
+      endHour: 6,
+      endMinute: 15,
+    }),
+    false,
+  );
+  // Equal send window means all day
+  assert.equal(
+    isInsidePreferredSendWindow({
+      enabled: true,
+      currentHour: 3,
+      currentMinute: 17,
+      startHour: 19,
+      startMinute: 30,
+      endHour: 19,
+      endMinute: 30,
+    }),
+    true,
   );
 });
 

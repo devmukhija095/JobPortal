@@ -8,6 +8,9 @@ interface SetupChecklistBannerProps {
   linkedInSessionSaved: boolean;
   automationEnabled: boolean;
   scanStartHour?: number;
+  scanStartMinute?: number;
+  scanEndHour?: number;
+  scanEndMinute?: number;
   timeZone?: string;
   onGoResume: () => void;
   onGoEmailSettings: () => void;
@@ -24,6 +27,9 @@ export function SetupChecklistBanner({
   linkedInSessionSaved,
   automationEnabled,
   scanStartHour = 4,
+  scanStartMinute = 0,
+  scanEndHour = 7,
+  scanEndMinute = 0,
   timeZone = 'Asia/Kolkata',
   onGoResume,
   onGoEmailSettings,
@@ -54,7 +60,7 @@ export function SetupChecklistBanner({
     {
       id: 'linkedin',
       label: 'Sign In to LinkedIn',
-      detail: linkedInSessionSaved ? 'Session saved for 4 AM scan' : 'Save session once in Studio',
+      detail: linkedInSessionSaved ? 'Session saved for daily scan' : 'Save session once in Studio',
       done: linkedInSessionSaved,
       cta: linkedInSessionSaved ? 'Open' : 'Sign In',
       icon: ShieldCheck,
@@ -67,7 +73,7 @@ export function SetupChecklistBanner({
 
   // Compact live armed strip when all 3 steps are ready AND autopilot is enabled
   if (allReady && automationEnabled) {
-    const countdown = getCountdownToHour(scanStartHour, timeZone);
+    const countdown = getCountdownToHour(scanStartHour, timeZone, scanStartMinute);
     return (
       <section className="ap-card flex flex-wrap items-center justify-between gap-3 px-4 py-2.5">
         <div className="flex flex-wrap items-center gap-3">
@@ -82,7 +88,7 @@ export function SetupChecklistBanner({
           </div>
           <span className="text-xs font-bold text-[#1A1B21]">3 of 3 ready · Autopilot Armed</span>
           <span className="text-xs text-[#444651] tabular-nums">
-            Next scan: {formatHourLabel(scanStartHour)} · {countdown}
+            Next scan: {formatHourLabel(scanStartHour, scanStartMinute)} · {countdown}
           </span>
         </div>
         {onGoSchedule && (
@@ -124,7 +130,7 @@ export function SetupChecklistBanner({
             </div>
             <p className="text-xs text-[#444651]">
               {allReady
-                ? 'Everything is connected. Arm daily autopilot to scan posts at 4 AM and apply after 7 AM.'
+                ? `Everything is connected. Arm daily autopilot to scan at ${formatHourLabel(scanStartHour, scanStartMinute)} and apply at ${formatHourLabel(scanEndHour, scanEndMinute)}.`
                 : 'Complete these 3 steps once to unlock automated discovery, email outreach, and reply tracking.'}
             </p>
           </div>
@@ -137,7 +143,7 @@ export function SetupChecklistBanner({
             onClick={onEnableAutopilot}
             className="ap-press inline-flex shrink-0 items-center gap-1.5 rounded-full bg-[#006C4A] px-4 py-2 text-xs font-bold text-white shadow-xs hover:bg-[#00553A] disabled:opacity-60"
           >
-            <span>Turn On 4 AM Autopilot</span>
+            <span>Turn On Autopilot</span>
             <ArrowRight className="h-3.5 w-3.5" />
           </button>
         )}

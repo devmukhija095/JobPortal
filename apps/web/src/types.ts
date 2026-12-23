@@ -383,7 +383,9 @@ export interface EmailOutreachSettingsView {
   automationEnabled: boolean;
   automationTimezone: string;
   scanStartHour: number;
+  scanStartMinute?: number;
   scanEndHour: number;
+  scanEndMinute?: number;
   automationPlatforms: PlatformName[];
   automationKeywords: string[];
   automationMaxScrolls: number;
@@ -408,7 +410,9 @@ export interface EmailOutreachSettingsView {
   warmupStepPerDay: number;
   sendWindowEnabled: boolean;
   sendWindowStartHour: number;
+  sendWindowStartMinute?: number;
   sendWindowEndHour: number;
+  sendWindowEndMinute?: number;
   preflightMxEnabled: boolean;
   autoAttachCoverLetter: boolean;
   autoPickResume: boolean;
@@ -577,7 +581,9 @@ export interface DashboardAutomationState {
   automationEnabled: boolean;
   automationTimezone: string;
   scanStartHour: number;
+  scanStartMinute?: number;
   scanEndHour: number;
+  scanEndMinute?: number;
   automationPlatforms: PlatformName[];
   automationKeywords: string[];
   automationMaxScrolls: number;
@@ -602,7 +608,9 @@ export interface DashboardAutomationState {
   effectiveDailyLimit?: number;
   sendWindowEnabled?: boolean;
   sendWindowStartHour?: number;
+  sendWindowStartMinute?: number;
   sendWindowEndHour?: number;
+  sendWindowEndMinute?: number;
   preflightMxEnabled?: boolean;
   autoAttachCoverLetter?: boolean;
   autoPickResume?: boolean;

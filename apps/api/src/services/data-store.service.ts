@@ -1548,7 +1548,9 @@ export class DataStoreService {
       automationEnabled: Boolean(entry.automationEnabled),
       automationTimezone: entry.automationTimezone?.trim() || DEFAULT_AUTOMATION_TIMEZONE,
       scanStartHour: Math.max(0, Math.min(23, entry.scanStartHour ?? 4)),
+      scanStartMinute: Math.max(0, Math.min(59, entry.scanStartMinute ?? 0)),
       scanEndHour: Math.max(0, Math.min(23, entry.scanEndHour ?? 7)),
+      scanEndMinute: Math.max(0, Math.min(59, entry.scanEndMinute ?? 0)),
       automationPlatforms: normalizePlatformsArray(entry.automationPlatforms),
       automationKeywords: normalizeStringArray(entry.automationKeywords),
       automationMaxScrolls: Math.max(0, Math.min(6, entry.automationMaxScrolls ?? 3)),
@@ -1573,7 +1575,9 @@ export class DataStoreService {
       warmupStepPerDay: Math.max(1, Math.min(50, entry.warmupStepPerDay ?? 3)),
       sendWindowEnabled: Boolean(entry.sendWindowEnabled),
       sendWindowStartHour: Math.max(0, Math.min(23, entry.sendWindowStartHour ?? 9)),
+      sendWindowStartMinute: Math.max(0, Math.min(59, entry.sendWindowStartMinute ?? 0)),
       sendWindowEndHour: Math.max(0, Math.min(23, entry.sendWindowEndHour ?? 12)),
+      sendWindowEndMinute: Math.max(0, Math.min(59, entry.sendWindowEndMinute ?? 0)),
       preflightMxEnabled: entry.preflightMxEnabled !== undefined ? Boolean(entry.preflightMxEnabled) : true,
       autoAttachCoverLetter: Boolean(entry.autoAttachCoverLetter),
       autoPickResume: entry.autoPickResume !== undefined ? Boolean(entry.autoPickResume) : true,
@@ -1684,7 +1688,9 @@ export class DataStoreService {
       automationEnabled?: boolean;
       automationTimezone?: string;
       scanStartHour?: number;
+      scanStartMinute?: number;
       scanEndHour?: number;
+      scanEndMinute?: number;
       automationPlatforms?: PlatformName[];
       automationKeywords?: string[];
       automationMaxScrolls?: number;
@@ -1709,7 +1715,9 @@ export class DataStoreService {
       warmupStepPerDay?: number;
       sendWindowEnabled?: boolean;
       sendWindowStartHour?: number;
+      sendWindowStartMinute?: number;
       sendWindowEndHour?: number;
+      sendWindowEndMinute?: number;
       preflightMxEnabled?: boolean;
       autoAttachCoverLetter?: boolean;
       autoPickResume?: boolean;
@@ -1818,9 +1826,17 @@ export class DataStoreService {
           0,
           Math.min(23, input.scanStartHour ?? (existing ? Number(existing.scan_start_hour ?? 4) : 4)),
         ),
+        scan_start_minute: Math.max(
+          0,
+          Math.min(59, input.scanStartMinute ?? (existing ? Number(existing.scan_start_minute ?? 0) : 0)),
+        ),
         scan_end_hour: Math.max(
           0,
           Math.min(23, input.scanEndHour ?? (existing ? Number(existing.scan_end_hour ?? 7) : 7)),
+        ),
+        scan_end_minute: Math.max(
+          0,
+          Math.min(59, input.scanEndMinute ?? (existing ? Number(existing.scan_end_minute ?? 0) : 0)),
         ),
         automation_platforms:
           input.automationPlatforms !== undefined
@@ -1926,11 +1942,25 @@ export class DataStoreService {
             input.sendWindowStartHour ?? (existing ? Number(existing.send_window_start_hour ?? 9) : 9),
           ),
         ),
+        send_window_start_minute: Math.max(
+          0,
+          Math.min(
+            59,
+            input.sendWindowStartMinute ?? (existing ? Number(existing.send_window_start_minute ?? 0) : 0),
+          ),
+        ),
         send_window_end_hour: Math.max(
           0,
           Math.min(
             23,
             input.sendWindowEndHour ?? (existing ? Number(existing.send_window_end_hour ?? 12) : 12),
+          ),
+        ),
+        send_window_end_minute: Math.max(
+          0,
+          Math.min(
+            59,
+            input.sendWindowEndMinute ?? (existing ? Number(existing.send_window_end_minute ?? 0) : 0),
           ),
         ),
         preflight_mx_enabled:
@@ -2024,7 +2054,9 @@ export class DataStoreService {
           automationEnabled: input.automationEnabled ?? false,
           automationTimezone: input.automationTimezone?.trim() || DEFAULT_AUTOMATION_TIMEZONE,
           scanStartHour: Math.max(0, Math.min(23, input.scanStartHour ?? 4)),
+          scanStartMinute: Math.max(0, Math.min(59, input.scanStartMinute ?? 0)),
           scanEndHour: Math.max(0, Math.min(23, input.scanEndHour ?? 7)),
+          scanEndMinute: Math.max(0, Math.min(59, input.scanEndMinute ?? 0)),
           automationPlatforms: normalizePlatformsArray(input.automationPlatforms),
           automationKeywords: normalizeStringArray(input.automationKeywords),
           automationMaxScrolls: Math.max(0, Math.min(6, input.automationMaxScrolls ?? 3)),
@@ -2049,7 +2081,9 @@ export class DataStoreService {
           warmupStepPerDay: Math.max(1, Math.min(50, input.warmupStepPerDay ?? 3)),
           sendWindowEnabled: input.sendWindowEnabled ?? false,
           sendWindowStartHour: Math.max(0, Math.min(23, input.sendWindowStartHour ?? 9)),
+          sendWindowStartMinute: Math.max(0, Math.min(59, input.sendWindowStartMinute ?? 0)),
           sendWindowEndHour: Math.max(0, Math.min(23, input.sendWindowEndHour ?? 12)),
+          sendWindowEndMinute: Math.max(0, Math.min(59, input.sendWindowEndMinute ?? 0)),
           preflightMxEnabled: input.preflightMxEnabled ?? true,
           autoAttachCoverLetter: input.autoAttachCoverLetter ?? false,
           autoPickResume: input.autoPickResume ?? true,
@@ -2102,8 +2136,14 @@ export class DataStoreService {
         if (input.scanStartHour !== undefined) {
           entry.scanStartHour = Math.max(0, Math.min(23, input.scanStartHour));
         }
+        if (input.scanStartMinute !== undefined) {
+          entry.scanStartMinute = Math.max(0, Math.min(59, input.scanStartMinute));
+        }
         if (input.scanEndHour !== undefined) {
           entry.scanEndHour = Math.max(0, Math.min(23, input.scanEndHour));
+        }
+        if (input.scanEndMinute !== undefined) {
+          entry.scanEndMinute = Math.max(0, Math.min(59, input.scanEndMinute));
         }
         if (input.automationPlatforms !== undefined) {
           entry.automationPlatforms = normalizePlatformsArray(input.automationPlatforms);
@@ -2167,8 +2207,14 @@ export class DataStoreService {
         if (input.sendWindowStartHour !== undefined) {
           entry.sendWindowStartHour = Math.max(0, Math.min(23, input.sendWindowStartHour));
         }
+        if (input.sendWindowStartMinute !== undefined) {
+          entry.sendWindowStartMinute = Math.max(0, Math.min(59, input.sendWindowStartMinute));
+        }
         if (input.sendWindowEndHour !== undefined) {
           entry.sendWindowEndHour = Math.max(0, Math.min(23, input.sendWindowEndHour));
+        }
+        if (input.sendWindowEndMinute !== undefined) {
+          entry.sendWindowEndMinute = Math.max(0, Math.min(59, input.sendWindowEndMinute));
         }
         if (input.preflightMxEnabled !== undefined) entry.preflightMxEnabled = input.preflightMxEnabled;
         if (input.autoAttachCoverLetter !== undefined) {

@@ -267,7 +267,9 @@ const SCHEMA_STATEMENTS = [
      ADD COLUMN IF NOT EXISTS automation_enabled boolean NOT NULL DEFAULT false,
      ADD COLUMN IF NOT EXISTS automation_timezone text NOT NULL DEFAULT 'Asia/Kolkata',
      ADD COLUMN IF NOT EXISTS scan_start_hour integer NOT NULL DEFAULT 4,
+     ADD COLUMN IF NOT EXISTS scan_start_minute integer NOT NULL DEFAULT 0,
      ADD COLUMN IF NOT EXISTS scan_end_hour integer NOT NULL DEFAULT 7,
+     ADD COLUMN IF NOT EXISTS scan_end_minute integer NOT NULL DEFAULT 0,
      ADD COLUMN IF NOT EXISTS automation_platforms text[] NOT NULL DEFAULT '{linkedin}',
      ADD COLUMN IF NOT EXISTS automation_keywords text[] NOT NULL DEFAULT '{}',
      ADD COLUMN IF NOT EXISTS automation_max_scrolls integer NOT NULL DEFAULT 3,
@@ -355,7 +357,9 @@ const SCHEMA_STATEMENTS = [
      ADD COLUMN IF NOT EXISTS warmup_step_per_day integer NOT NULL DEFAULT 3,
      ADD COLUMN IF NOT EXISTS send_window_enabled boolean NOT NULL DEFAULT false,
      ADD COLUMN IF NOT EXISTS send_window_start_hour integer NOT NULL DEFAULT 9,
+     ADD COLUMN IF NOT EXISTS send_window_start_minute integer NOT NULL DEFAULT 0,
      ADD COLUMN IF NOT EXISTS send_window_end_hour integer NOT NULL DEFAULT 12,
+     ADD COLUMN IF NOT EXISTS send_window_end_minute integer NOT NULL DEFAULT 0,
      ADD COLUMN IF NOT EXISTS preflight_mx_enabled boolean NOT NULL DEFAULT true,
      ADD COLUMN IF NOT EXISTS auto_attach_cover_letter boolean NOT NULL DEFAULT false,
      ADD COLUMN IF NOT EXISTS auto_pick_resume boolean NOT NULL DEFAULT true,
@@ -1328,7 +1332,9 @@ export class PostgresStoreService {
       automationEnabled?: boolean;
       automationTimezone?: string;
       scanStartHour?: number;
+      scanStartMinute?: number;
       scanEndHour?: number;
+      scanEndMinute?: number;
       automationPlatforms?: PlatformName[];
       automationKeywords?: string[];
       automationMaxScrolls?: number;
@@ -1353,7 +1359,9 @@ export class PostgresStoreService {
       warmupStepPerDay?: number;
       sendWindowEnabled?: boolean;
       sendWindowStartHour?: number;
+      sendWindowStartMinute?: number;
       sendWindowEndHour?: number;
+      sendWindowEndMinute?: number;
       preflightMxEnabled?: boolean;
       autoAttachCoverLetter?: boolean;
       autoPickResume?: boolean;
@@ -1617,8 +1625,32 @@ export class PostgresStoreService {
     addExt('warmup_start_cap', input.warmupStartCap);
     addExt('warmup_step_per_day', input.warmupStepPerDay);
     addExt('send_window_enabled', input.sendWindowEnabled);
+    addExt(
+      'scan_start_minute',
+      input.scanStartMinute !== undefined
+        ? Math.max(0, Math.min(59, Math.trunc(input.scanStartMinute)))
+        : undefined,
+    );
+    addExt(
+      'scan_end_minute',
+      input.scanEndMinute !== undefined
+        ? Math.max(0, Math.min(59, Math.trunc(input.scanEndMinute)))
+        : undefined,
+    );
     addExt('send_window_start_hour', input.sendWindowStartHour);
+    addExt(
+      'send_window_start_minute',
+      input.sendWindowStartMinute !== undefined
+        ? Math.max(0, Math.min(59, Math.trunc(input.sendWindowStartMinute)))
+        : undefined,
+    );
     addExt('send_window_end_hour', input.sendWindowEndHour);
+    addExt(
+      'send_window_end_minute',
+      input.sendWindowEndMinute !== undefined
+        ? Math.max(0, Math.min(59, Math.trunc(input.sendWindowEndMinute)))
+        : undefined,
+    );
     addExt('preflight_mx_enabled', input.preflightMxEnabled);
     addExt('auto_attach_cover_letter', input.autoAttachCoverLetter);
     addExt('auto_pick_resume', input.autoPickResume);

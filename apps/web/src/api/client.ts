@@ -500,7 +500,9 @@ export const api = {
     warmupStepPerDay?: number;
     sendWindowEnabled?: boolean;
     sendWindowStartHour?: number;
+    sendWindowStartMinute?: number;
     sendWindowEndHour?: number;
+    sendWindowEndMinute?: number;
     preflightMxEnabled?: boolean;
     autoAttachCoverLetter?: boolean;
     autoPickResume?: boolean;
@@ -681,7 +683,9 @@ export const api = {
     automationEnabled: boolean;
     automationTimezone?: string;
     scanStartHour?: number;
+    scanStartMinute?: number;
     scanEndHour?: number;
+    scanEndMinute?: number;
     automationPlatforms?: PlatformName[];
     automationKeywords?: string[];
     automationMaxScrolls?: number;
@@ -705,7 +709,9 @@ export const api = {
     warmupStepPerDay?: number;
     sendWindowEnabled?: boolean;
     sendWindowStartHour?: number;
+    sendWindowStartMinute?: number;
     sendWindowEndHour?: number;
+    sendWindowEndMinute?: number;
     preflightMxEnabled?: boolean;
     autoAttachCoverLetter?: boolean;
     autoPickResume?: boolean;

@@ -86,37 +86,44 @@ export function evaluateScheduleAction(params: {
   enabled: boolean;
   dateKey: string;
   hour: number;
+  minute?: number;
   scanStartHour: number;
+  scanStartMinute?: number;
   scanEndHour: number;
+  scanEndMinute?: number;
   lastScanDate: string;
   lastApplyDate: string;
 }): 'none' | 'scan' | 'apply' {
   if (!params.enabled) return 'none';
-  const start = Math.max(0, Math.min(23, params.scanStartHour));
-  const end = Math.max(0, Math.min(23, params.scanEndHour));
-  const hour = Math.max(0, Math.min(23, params.hour));
+  const clamp = (val: number, max: number) => Math.max(0, Math.min(max, Math.trunc(val)));
+  const startMin = clamp(params.scanStartHour, 23) * 60 + clamp(params.scanStartMinute ?? 0, 59);
+  const endMin = clamp(params.scanEndHour, 23) * 60 + clamp(params.scanEndMinute ?? 0, 59);
+  const nowMin = clamp(params.hour, 23) * 60 + clamp(params.minute ?? 0, 59);
 
-  if (start < end) {
-    if (hour >= start && hour < end) {
+  if (startMin < endMin) {
+    if (nowMin >= startMin && nowMin < endMin) {
       return params.lastScanDate !== params.dateKey ? 'scan' : 'none';
     }
-    if (hour >= end) {
+    if (nowMin >= endMin) {
       return params.lastApplyDate !== params.dateKey ? 'apply' : 'none';
     }
     return 'none';
   }
 
-  if (start > end) {
-    // Overnight scan window, e.g. 22:00 -> 06:00
-    if (hour >= start || hour < end) {
+  if (startMin > endMin) {
+    // Overnight scan window, e.g. 22:30 -> 06:15
+    if (nowMin >= startMin || nowMin < endMin) {
       return params.lastScanDate !== params.dateKey ? 'scan' : 'none';
     }
     return params.lastApplyDate !== params.dateKey ? 'apply' : 'none';
   }
 
-  // Degenerate window where start === end
-  if (hour === start && params.lastScanDate !== params.dateKey) return 'scan';
-  if (hour >= end && params.lastApplyDate !== params.dateKey) return 'apply';
+  // Exact-time trigger where start === end (e.g. 20:15 -> 20:15):
+  // run scan first once time is reached, then apply on the next tick.
+  if (nowMin >= startMin) {
+    if (params.lastScanDate !== params.dateKey) return 'scan';
+    if (params.lastApplyDate !== params.dateKey) return 'apply';
+  }
   return 'none';
 }
 
@@ -236,8 +243,11 @@ export class AutomationSchedulerService {
             enabled: settings.automationEnabled,
             dateKey: local.dateKey,
             hour: local.hour,
+            minute: local.minute,
             scanStartHour: settings.scanStartHour,
+            scanStartMinute: settings.scanStartMinute,
             scanEndHour: settings.scanEndHour,
+            scanEndMinute: settings.scanEndMinute,
             lastScanDate: settings.lastScanDate,
             lastApplyDate: settings.lastApplyDate,
           });
@@ -251,8 +261,11 @@ export class AutomationSchedulerService {
               isInsidePreferredSendWindow({
                 enabled: settings.sendWindowEnabled,
                 currentHour: local.hour,
+                currentMinute: local.minute,
                 startHour: settings.sendWindowStartHour,
+                startMinute: settings.sendWindowStartMinute,
                 endHour: settings.sendWindowEndHour,
+                endMinute: settings.sendWindowEndMinute,
               })
             ) {
               await this.runApplyPhase(

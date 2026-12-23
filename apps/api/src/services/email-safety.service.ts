@@ -179,16 +179,23 @@ export function computeEffectiveDailyCap(params: {
 export function isInsidePreferredSendWindow(params: {
   enabled: boolean;
   currentHour: number;
+  currentMinute?: number;
   startHour: number;
+  startMinute?: number;
   endHour: number;
+  endMinute?: number;
 }): boolean {
   if (!params.enabled) return true;
-  const h = ((params.currentHour % 24) + 24) % 24;
-  const s = ((params.startHour % 24) + 24) % 24;
-  const e = ((params.endHour % 24) + 24) % 24;
-  if (s === e) return true;
-  if (s < e) return h >= s && h < e;
-  return h >= s || h < e;
+  const wrap = (h: number, m = 0) => {
+    const mins = Math.trunc(h) * 60 + Math.trunc(m);
+    return ((mins % 1440) + 1440) % 1440;
+  };
+  const nowMin = wrap(params.currentHour, params.currentMinute ?? 0);
+  const startMin = wrap(params.startHour, params.startMinute ?? 0);
+  const endMin = wrap(params.endHour, params.endMinute ?? 0);
+  if (startMin === endMin) return true;
+  if (startMin < endMin) return nowMin >= startMin && nowMin < endMin;
+  return nowMin >= startMin || nowMin < endMin;
 }
 
 // ---- Salary / Compensation Band Guardrail ----

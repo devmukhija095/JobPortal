@@ -131,15 +131,36 @@ export function getCompanyMonogram(company: string): { text: string; className: 
   return { text, className: MONOGRAM_PALETTE[hash % MONOGRAM_PALETTE.length]! };
 }
 
-export function formatHourLabel(hour: number): string {
-  const h = ((hour % 24) + 24) % 24;
-  if (h === 0) return '12 AM';
-  if (h < 12) return `${h} AM`;
-  if (h === 12) return '12 PM';
-  return `${h - 12} PM`;
+export function formatHourLabel(hour: number, minute = 0): string {
+  const h = ((Math.trunc(hour) % 24) + 24) % 24;
+  const m = Math.max(0, Math.min(59, Math.trunc(minute)));
+  const suffix = h < 12 ? 'AM' : 'PM';
+  const h12 = h % 12 === 0 ? 12 : h % 12;
+  return m === 0 ? `${h12} ${suffix}` : `${h12}:${String(m).padStart(2, '0')} ${suffix}`;
 }
 
-export function getCountdownToHour(targetHour: number, timeZone: string): string {
+export function formatTimeLabel(hour: number, minute = 0): string {
+  return formatHourLabel(hour, minute);
+}
+
+export function toTimeInputValue(hour: number, minute = 0): string {
+  const h = ((Math.trunc(hour) % 24) + 24) % 24;
+  const m = Math.max(0, Math.min(59, Math.trunc(minute)));
+  return `${String(h).padStart(2, '0')}:${String(m).padStart(2, '0')}`;
+}
+
+export function parseTimeInputValue(value: string): { hour: number; minute: number } | null {
+  const match = /^(\d{1,2}):(\d{2})$/.exec(value.trim());
+  if (!match) return null;
+  const hour = Number(match[1]);
+  const minute = Number(match[2]);
+  if (Number.isNaN(hour) || Number.isNaN(minute) || hour < 0 || hour > 23 || minute < 0 || minute > 59) {
+    return null;
+  }
+  return { hour, minute };
+}
+
+export function getCountdownToHour(targetHour: number, timeZone: string, targetMinute = 0): string {
   try {
     const now = new Date();
     const parts = new Intl.DateTimeFormat('en-US', {
@@ -151,12 +172,12 @@ export function getCountdownToHour(targetHour: number, timeZone: string): string
     const curHour = Number(parts.find((p) => p.type === 'hour')?.value ?? 0) % 24;
     const curMin = Number(parts.find((p) => p.type === 'minute')?.value ?? 0);
     const curTotal = curHour * 60 + curMin;
-    const tgtTotal = ((targetHour % 24) + 24) % 24 * 60;
+    const tgtTotal = (((Math.trunc(targetHour) % 24) + 24) % 24) * 60 + Math.max(0, Math.min(59, Math.trunc(targetMinute)));
     let diff = tgtTotal - curTotal;
     if (diff <= 0) diff += 24 * 60;
     const h = Math.floor(diff / 60);
     const m = diff % 60;
-    return `in ${h}h ${String(m).padStart(2, '0')}m`;
+    return h === 0 ? `in ${m}m` : `in ${h}h ${String(m).padStart(2, '0')}m`;
   } catch {
     return 'daily';
   }

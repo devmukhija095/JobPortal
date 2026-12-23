@@ -243,10 +243,17 @@ export function DashboardPage({
         automationEnabled: !summary.automation.automationEnabled,
       });
       setSummary((prev) => (prev ? { ...prev, automation: res.automation } : prev));
+      const startLbl = formatHourLabel(res.automation.scanStartHour, res.automation.scanStartMinute);
+      const endLbl = formatHourLabel(res.automation.scanEndHour, res.automation.scanEndMinute);
+      const sameTime =
+        res.automation.scanStartHour === res.automation.scanEndHour &&
+        (res.automation.scanStartMinute ?? 0) === (res.automation.scanEndMinute ?? 0);
       setNotice({
         kind: res.automation.automationEnabled ? 'success' : 'warning',
         text: res.automation.automationEnabled
-          ? `Autopilot ON: scans ${formatHourLabel(res.automation.scanStartHour)}–${formatHourLabel(res.automation.scanEndHour)} (${res.automation.automationTimezone}), then applies automatically.`
+          ? sameTime
+            ? `Autopilot ON: runs daily at ${startLbl} (${res.automation.automationTimezone}) to scan and apply automatically.`
+            : `Autopilot ON: scans ${startLbl}–${endLbl} (${res.automation.automationTimezone}), then applies automatically.`
           : 'Autopilot paused.',
       });
     } catch (err) {
@@ -599,7 +606,10 @@ export function DashboardPage({
               <span>
                 Autopilot{' '}
                 {auto.automationEnabled
-                  ? `ON · ${formatHourLabel(auto.scanStartHour)}–${formatHourLabel(auto.scanEndHour)}`
+                  ? auto.scanStartHour === auto.scanEndHour &&
+                    (auto.scanStartMinute ?? 0) === (auto.scanEndMinute ?? 0)
+                    ? `ON · ${formatHourLabel(auto.scanStartHour, auto.scanStartMinute)}`
+                    : `ON · ${formatHourLabel(auto.scanStartHour, auto.scanStartMinute)}–${formatHourLabel(auto.scanEndHour, auto.scanEndMinute)}`
                   : 'OFF'}
               </span>
             </button>
@@ -725,6 +735,9 @@ export function DashboardPage({
           linkedInSessionSaved={linkedInSaved}
           automationEnabled={auto.automationEnabled}
           scanStartHour={auto.scanStartHour}
+          scanStartMinute={auto.scanStartMinute}
+          scanEndHour={auto.scanEndHour}
+          scanEndMinute={auto.scanEndMinute}
           timeZone={tz}
           onGoResume={onNavigateProfile}
           onGoEmailSettings={() => navigate('/settings')}

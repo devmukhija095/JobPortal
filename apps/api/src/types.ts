@@ -342,7 +342,9 @@ export interface EmailOutreachSettingsStored {
   automationEnabled: boolean;
   automationTimezone: string;
   scanStartHour: number;
+  scanStartMinute: number;
   scanEndHour: number;
+  scanEndMinute: number;
   automationPlatforms: PlatformName[];
   automationKeywords: string[];
   automationMaxScrolls: number;
@@ -367,7 +369,9 @@ export interface EmailOutreachSettingsStored {
   warmupStepPerDay: number;
   sendWindowEnabled: boolean;
   sendWindowStartHour: number;
+  sendWindowStartMinute: number;
   sendWindowEndHour: number;
+  sendWindowEndMinute: number;
   preflightMxEnabled: boolean;
   autoAttachCoverLetter: boolean;
   autoPickResume: boolean;
@@ -470,7 +474,9 @@ export interface EmailOutreachSettingsView {
   automationEnabled: boolean;
   automationTimezone: string;
   scanStartHour: number;
+  scanStartMinute: number;
   scanEndHour: number;
+  scanEndMinute: number;
   automationPlatforms: PlatformName[];
   automationKeywords: string[];
   automationMaxScrolls: number;
@@ -495,7 +501,9 @@ export interface EmailOutreachSettingsView {
   warmupStepPerDay: number;
   sendWindowEnabled: boolean;
   sendWindowStartHour: number;
+  sendWindowStartMinute: number;
   sendWindowEndHour: number;
+  sendWindowEndMinute: number;
   preflightMxEnabled: boolean;
   autoAttachCoverLetter: boolean;
   autoPickResume: boolean;
@@ -638,7 +646,9 @@ export const UpdateEmailOutreachSettingsSchema = z.object({
   automationEnabled: z.boolean().optional(),
   automationTimezone: z.string().trim().min(2).max(64).optional(),
   scanStartHour: z.coerce.number().int().min(0).max(23).optional(),
+  scanStartMinute: z.coerce.number().int().min(0).max(59).optional(),
   scanEndHour: z.coerce.number().int().min(0).max(23).optional(),
+  scanEndMinute: z.coerce.number().int().min(0).max(59).optional(),
   automationPlatforms: z.array(PlatformSchema).min(1).max(14).optional(),
   automationKeywords: z.array(z.string().trim().min(1).max(120)).max(12).optional(),
   automationMaxScrolls: z.coerce.number().int().min(0).max(6).optional(),
@@ -658,7 +668,9 @@ export const UpdateEmailOutreachSettingsSchema = z.object({
   warmupStepPerDay: z.coerce.number().int().min(1).max(50).optional(),
   sendWindowEnabled: z.boolean().optional(),
   sendWindowStartHour: z.coerce.number().int().min(0).max(23).optional(),
+  sendWindowStartMinute: z.coerce.number().int().min(0).max(59).optional(),
   sendWindowEndHour: z.coerce.number().int().min(0).max(23).optional(),
+  sendWindowEndMinute: z.coerce.number().int().min(0).max(59).optional(),
   preflightMxEnabled: z.boolean().optional(),
   autoAttachCoverLetter: z.boolean().optional(),
   autoPickResume: z.boolean().optional(),
@@ -678,7 +690,9 @@ export const UpdateAutomationConfigSchema = z.object({
   automationEnabled: z.boolean(),
   automationTimezone: z.string().trim().min(2).max(64).optional(),
   scanStartHour: z.coerce.number().int().min(0).max(23).optional(),
+  scanStartMinute: z.coerce.number().int().min(0).max(59).optional(),
   scanEndHour: z.coerce.number().int().min(0).max(23).optional(),
+  scanEndMinute: z.coerce.number().int().min(0).max(59).optional(),
   automationPlatforms: z.array(PlatformSchema).min(1).max(14).optional(),
   automationKeywords: z.array(z.string().trim().min(1).max(120)).max(12).optional(),
   automationMaxScrolls: z.coerce.number().int().min(0).max(6).optional(),
@@ -702,7 +716,9 @@ export const UpdateAutomationConfigSchema = z.object({
   warmupStepPerDay: z.coerce.number().int().min(1).max(50).optional(),
   sendWindowEnabled: z.boolean().optional(),
   sendWindowStartHour: z.coerce.number().int().min(0).max(23).optional(),
+  sendWindowStartMinute: z.coerce.number().int().min(0).max(59).optional(),
   sendWindowEndHour: z.coerce.number().int().min(0).max(23).optional(),
+  sendWindowEndMinute: z.coerce.number().int().min(0).max(59).optional(),
   preflightMxEnabled: z.boolean().optional(),
   autoAttachCoverLetter: z.boolean().optional(),
   autoPickResume: z.boolean().optional(),
