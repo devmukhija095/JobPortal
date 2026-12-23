@@ -344,6 +344,16 @@ export type AutomationPhase = 'idle' | 'scanning' | 'applying' | 'completed' | '
 export type PhoneLeadStatus = 'new' | 'contacted' | 'skipped';
 export type AutomationTriggerType = 'scheduled' | 'manual_scan' | 'manual_apply' | 'manual_full';
 export type EmailReplyStatus = 'none' | 'replied' | 'bounced';
+export type EmailReplyCategory =
+  | 'none'
+  | 'replied'
+  | 'interview_invite'
+  | 'assessment'
+  | 'question'
+  | 'rejection'
+  | 'ooo'
+  | 'bounced';
+export type PublicFeedId = 'hn_hiring' | 'arbeitnow' | 'remotive' | 'remoteok';
 
 export interface SmtpPreset {
   id: 'gmail' | 'outlook' | 'zoho' | 'yahoo' | 'custom';
@@ -389,6 +399,28 @@ export interface EmailOutreachSettingsView {
   imapSecure: boolean;
   lastImapSyncAt: string | null;
   minMatchScore: number;
+  followUpEnabled: boolean;
+  followUpDays: number;
+  maxFollowUps: number;
+  followUpTemplate: string;
+  warmupEnabled: boolean;
+  warmupStartCap: number;
+  warmupStepPerDay: number;
+  sendWindowEnabled: boolean;
+  sendWindowStartHour: number;
+  sendWindowEndHour: number;
+  preflightMxEnabled: boolean;
+  autoAttachCoverLetter: boolean;
+  autoPickResume: boolean;
+  minExpectedInrLpa: number;
+  minExpectedUsdAnnual: number;
+  maxJobAgeDays: number;
+  atsBoardTargets: string[];
+  publicFeedsEnabled: string[];
+  jobAlertImapEnabled: boolean;
+  hasTelegramBotToken: boolean;
+  telegramChatId: string;
+  alertWebhookUrl: string;
   isConfigured: boolean;
   updatedAt: string;
 }
@@ -414,7 +446,15 @@ export interface EmailOutreachItem {
   errorMessage: string;
   messageId: string;
   replyStatus: EmailReplyStatus;
+  replyCategory?: EmailReplyCategory;
   replySnippet: string;
+  suggestedReply?: string;
+  meetingUrl?: string;
+  interviewAt?: string | null;
+  followUpCount?: number;
+  lastFollowUpAt?: string | null;
+  resumeVariantId?: string;
+  coverLetterAttached?: boolean;
   repliedAt: string | null;
   matchScore: number;
   matchReasons: string[];
@@ -438,6 +478,7 @@ export interface PhoneOutreachLead {
   location: string;
   status: PhoneLeadStatus;
   notes: string;
+  whatsappUrl?: string;
   createdAt: string;
   updatedAt: string;
 }
@@ -507,7 +548,15 @@ export interface DashboardApplicationEntry {
   matchScore: number;
   matchReasons: string[];
   replyStatus: EmailReplyStatus;
+  replyCategory?: EmailReplyCategory;
   replySnippet: string;
+  suggestedReply?: string;
+  meetingUrl?: string;
+  interviewAt?: string | null;
+  followUpCount?: number;
+  lastFollowUpAt?: string | null;
+  resumeVariantId?: string;
+  coverLetterAttached?: boolean;
   repliedAt: string | null;
   timestamp: string;
 }
@@ -544,6 +593,28 @@ export interface DashboardAutomationState {
   imapSecure: boolean;
   lastImapSyncAt: string | null;
   minMatchScore: number;
+  followUpEnabled?: boolean;
+  followUpDays?: number;
+  maxFollowUps?: number;
+  warmupEnabled?: boolean;
+  warmupStartCap?: number;
+  warmupStepPerDay?: number;
+  effectiveDailyLimit?: number;
+  sendWindowEnabled?: boolean;
+  sendWindowStartHour?: number;
+  sendWindowEndHour?: number;
+  preflightMxEnabled?: boolean;
+  autoAttachCoverLetter?: boolean;
+  autoPickResume?: boolean;
+  minExpectedInrLpa?: number;
+  minExpectedUsdAnnual?: number;
+  maxJobAgeDays?: number;
+  atsBoardTargets?: string[];
+  publicFeedsEnabled?: string[];
+  jobAlertImapEnabled?: boolean;
+  hasTelegramBotToken?: boolean;
+  telegramChatId?: string;
+  alertWebhookUrl?: string;
   isRunningNow: boolean;
   smtpConfigured: boolean;
   hasResume: boolean;
@@ -590,4 +661,159 @@ export interface EmailOutreachSendSummary {
   dailyLimit: number;
   items: EmailOutreachItem[];
   error?: string;
+}
+
+export interface ResumeVariant {
+  id: string;
+  userId: string;
+  label: string;
+  targetRole: string;
+  skills: string[];
+  filename: string;
+  mimeType: string;
+  sizeBytes: number;
+  isDefault: boolean;
+  createdAt: string;
+}
+
+export interface CandidateProject {
+  id: string;
+  userId: string;
+  name: string;
+  url: string;
+  description: string;
+  tags: string[];
+  createdAt: string;
+}
+
+export interface LinkedInConnection {
+  id: string;
+  userId: string;
+  fullName: string;
+  company: string;
+  companyNormalized: string;
+  position: string;
+  email: string;
+  profileUrl: string;
+  connectedOn: string;
+  createdAt: string;
+}
+
+export interface CallRecallSnapshot {
+  id: string;
+  userId: string;
+  outreachItemId: string;
+  company: string;
+  role: string;
+  location: string;
+  salaryText: string;
+  recruiterEmail: string;
+  contactPhone: string;
+  sourceUrl: string;
+  resumeUsed: string;
+  emailSubject: string;
+  emailBody: string;
+  jdSnapshot: string;
+  appliedAt: string;
+}
+
+export interface AnalyticsBucketStats {
+  key: string;
+  sent: number;
+  replied: number;
+  interviews: number;
+  bounced: number;
+  failed: number;
+  replyRatePct: number;
+  bounceRatePct: number;
+}
+
+export interface WeeklyAnalyticsResponse {
+  windowDays: number;
+  totals: {
+    sent: number;
+    replied: number;
+    ooo?: number;
+    interviews: number;
+    bounced: number;
+    replyRatePct: number;
+    bounceRatePct: number;
+  };
+  byPlatform: AnalyticsBucketStats[];
+  bySource: AnalyticsBucketStats[];
+  byMatchBracket: AnalyticsBucketStats[];
+  byResume: AnalyticsBucketStats[];
+  byFollowUp: AnalyticsBucketStats[];
+  recommendations: string[];
+}
+
+export interface DailyActionSheetResponse {
+  totalActionItems: number;
+  estimatedMinutes: number;
+  repliesToHandle: Array<{
+    id: string;
+    company: string;
+    role: string;
+    recruiterEmail: string;
+    category: EmailReplyCategory;
+    replySnippet: string;
+    suggestedReply: string;
+    meetingUrl: string;
+    interviewAt: string | null;
+    calendarIcsUrl: string;
+    prepSheetUrl: string;
+  }>;
+  whatsappLeadsToPing: Array<{
+    id: string;
+    company: string;
+    role: string;
+    contactName: string;
+    phoneNumber: string;
+    location: string;
+    whatsappUrl: string;
+    sourceUrl: string;
+  }>;
+  activeGateNotes: string[];
+  referralOpportunities: Array<{
+    company: string;
+    role: string;
+    contactName: string;
+    position: string;
+    profileUrl: string;
+    dmDraft: string;
+  }>;
+}
+
+export interface InterviewPrepSheet {
+  company: string;
+  role: string;
+  recruiterEmail: string;
+  meetingUrl: string;
+  interviewAt: string | null;
+  keyTopics: string[];
+  talkingPoints: string[];
+  likelyQuestions: string[];
+  questionsToAsk: string[];
+  resumeUsed: string;
+}
+
+export interface DiscoveredJobItem {
+  platform: PlatformName;
+  sourceName: string;
+  title: string;
+  company: string;
+  location: string;
+  salary: string;
+  jobUrl: string;
+  description: string;
+  emails: string[];
+  postedAt: string | null;
+  matchScore: number;
+  matchReasons: string[];
+}
+
+export interface GeneratedQaItem {
+  questionPattern: string;
+  category: string;
+  answer: string;
 }

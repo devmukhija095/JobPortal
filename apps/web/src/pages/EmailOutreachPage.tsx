@@ -1,6 +1,8 @@
 import {
   AlertTriangle,
+  Calendar,
   CheckCircle2,
+  Download,
   Edit3,
   ExternalLink,
   FileText,
@@ -21,6 +23,7 @@ import {
 import { useCallback, useEffect, useMemo, useState, type ChangeEvent, type FormEvent } from 'react';
 import { Link, useSearchParams } from 'react-router-dom';
 import { api } from '../api/client';
+import { AtsFeedsCard, DomainAndSafetyToolsCard } from '../components/OutreachDiscoveryCards';
 import type {
   CandidateProfile,
   EmailOutreachItem,
@@ -46,6 +49,7 @@ const PLACEHOLDERS = [
   '{{noticePeriod}}',
   '{{linksLine}}',
   '{{contactLine}}',
+  '{{projectsLine}}',
   '{{postSnippet}}',
 ];
 
@@ -128,9 +132,11 @@ export function EmailOutreachPage({
   const [busyItemId, setBusyItemId] = useState<string | null>(null);
   const [sendingBatch, setSendingBatch] = useState(false);
   const [syncingReplies, setSyncingReplies] = useState(false);
+  const [runningFollowUps, setRunningFollowUps] = useState(false);
+  const [manualVerifyNote, setManualVerifyNote] = useState<{ ok: boolean; reason: string } | null>(null);
 
   // Discovery / Import state
-  const [importMode, setImportMode] = useState<'linkedin' | 'page' | 'paste' | 'manual'>('linkedin');
+  const [importMode, setImportMode] = useState<'linkedin' | 'page' | 'paste' | 'manual' | 'ats' | 'tools'>('linkedin');
   const [scanPlatform, setScanPlatform] = useState<PlatformName>(initialPlatform);
   const [linkedInQuery, setLinkedInQuery] = useState(
     profile.preferredRoles[0] ? `hiring ${profile.preferredRoles[0]} email` : 'hiring software engineer email',
@@ -543,6 +549,35 @@ export function EmailOutreachPage({
     }
   };
 
+  const handleRunFollowUps = async () => {
+    setRunningFollowUps(true);
+    setNotice(null);
+    try {
+      const res = await api.outreachRunFollowUps({ force: true });
+      const itemsRes = await api.outreachListItems();
+      setItems(itemsRes.items);
+      setNotice({ kind: res.failed > 0 ? 'warning' : 'success', text: res.message });
+    } catch (err) {
+      setNotice({
+        kind: 'error',
+        text: err instanceof Error ? err.message : 'Follow-up run failed.',
+      });
+    } finally {
+      setRunningFollowUps(false);
+    }
+  };
+
+  const handleVerifyManualEmail = async () => {
+    if (!manualEmail.trim()) return;
+    setManualVerifyNote(null);
+    try {
+      const res = await api.outreachVerifyEmail(manualEmail.trim());
+      setManualVerifyNote({ ok: res.ok, reason: res.reason });
+    } catch (err) {
+      setManualVerifyNote({ ok: false, reason: err instanceof Error ? err.message : 'Verify failed.' });
+    }
+  };
+
   const handleSendBatch = async (options: { itemIds?: string[]; allowAutoDrafts?: boolean }) => {
     setSendingBatch(true);
     setNotice(null);
@@ -729,6 +764,15 @@ export function EmailOutreachPage({
             </button>
             <button
               type="button"
+              disabled={runningFollowUps || counts.sent === 0}
+              onClick={() => void handleRunFollowUps()}
+              className="ap-press inline-flex items-center gap-1.5 rounded-full bg-white px-3.5 py-2 text-xs font-semibold text-slate-700 ring-1 ring-slate-200 hover:bg-slate-50 disabled:cursor-not-allowed disabled:opacity-50"
+            >
+              {runningFollowUps ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <Mail className="h-3.5 w-3.5" />}
+              <span>Follow-Ups</span>
+            </button>
+            <button
+              type="button"
               disabled={sendingBatch || counts.approved === 0}
               onClick={() => void handleSendBatch({ allowAutoDrafts: false })}
               className="ap-press inline-flex items-center gap-1.5 rounded-full bg-[#204887] px-4 py-2 text-xs font-semibold text-white shadow-sm disabled:cursor-not-allowed disabled:opacity-50"
@@ -832,8 +876,20 @@ export function EmailOutreachPage({
                             </span>
                           )}
                           {item.replyStatus === 'replied' && (
-                            <span className="rounded-full bg-emerald-600 px-2 py-0.5 text-[10px] font-bold text-white">
-                              Replied
+                            <span className="rounded-full bg-emerald-600 px-2 py-0.5 text-[10px] font-bold capitalize text-white">
+                              {item.replyCategory && item.replyCategory !== 'none' && item.replyCategory !== 'replied'
+                                ? item.replyCategory.replace(/_/g, ' ')
+                                : 'Replied'}
+                            </span>
+                          )}
+                          {(item.followUpCount ?? 0) > 0 && (
+                            <span className="rounded-full bg-[#eef4ff] px-2 py-0.5 text-[10px] font-bold text-[#204887]">
+                              Re: ×{item.followUpCount}
+                            </span>
+                          )}
+                          {item.coverLetterAttached && (
+                            <span className="rounded-full bg-slate-100 px-2 py-0.5 text-[10px] font-semibold text-slate-600">
+                              + Cover PDF
                             </span>
                           )}
                           {item.replyStatus === 'bounced' && (
@@ -870,9 +926,32 @@ export function EmailOutreachPage({
                           <div className="text-xs font-medium text-rose-600">{item.errorMessage}</div>
                         )}
                         {item.sentAt && (
-                          <div className="text-[11px] text-emerald-700">
-                            Sent {new Date(item.sentAt).toLocaleString()}
-                            {item.attachedResumeName ? ` · Attached ${item.attachedResumeName}` : ''}
+                          <div className="flex flex-wrap items-center gap-2 text-[11px] text-emerald-700">
+                            <span>
+                              Sent {new Date(item.sentAt).toLocaleString()}
+                              {item.attachedResumeName ? ` · Attached ${item.attachedResumeName}` : ''}
+                            </span>
+                            <button
+                              type="button"
+                              onClick={() => void api.outreachDownloadCoverLetter(item.id, item.company || 'company')}
+                              className="inline-flex items-center gap-1 rounded-full bg-slate-100 px-2 py-0.5 text-[10px] font-semibold text-slate-700 hover:bg-slate-200"
+                            >
+                              <Download className="h-2.5 w-2.5" /> Cover PDF
+                            </button>
+                            {(item.replyCategory === 'interview_invite' || item.meetingUrl) && (
+                              <button
+                                type="button"
+                                onClick={() => void api.interviewDownloadIcs(item.id, item.company || 'call')}
+                                className="inline-flex items-center gap-1 rounded-full bg-[#eef4ff] px-2 py-0.5 text-[10px] font-semibold text-[#204887]"
+                              >
+                                <Calendar className="h-2.5 w-2.5" /> .ics
+                              </button>
+                            )}
+                          </div>
+                        )}
+                        {item.suggestedReply && (
+                          <div className="rounded-xl bg-[#f5f8ff] px-3 py-2 text-[11px] text-slate-700 ring-1 ring-[#204887]/15">
+                            <span className="font-bold text-[#204887]">Suggested reply:</span> {item.suggestedReply}
                           </div>
                         )}
                       </div>
@@ -1028,6 +1107,8 @@ export function EmailOutreachPage({
               { id: 'page' as const, label: 'Open Page' },
               { id: 'paste' as const, label: 'Paste Posts & CSV' },
               { id: 'manual' as const, label: 'Add One Manually' },
+              { id: 'ats' as const, label: 'ATS & Public Feeds' },
+              { id: 'tools' as const, label: 'Domain & MX Tools' },
             ].map((m) => (
               <button
                 key={m.id}
@@ -1205,14 +1286,32 @@ export function EmailOutreachPage({
               <p className="text-xs text-slate-500">
                 Enter a recruiter email directly and generate a tailored draft using your saved sample message &amp; resume.
               </p>
-              <input
-                type="email"
-                required
-                value={manualEmail}
-                onChange={(e) => setManualEmail(e.target.value)}
-                placeholder="recruiter@company.com"
-                className="w-full rounded-xl border border-slate-200 px-3 py-2 text-xs outline-none focus:border-[#204887]"
-              />
+              <div className="flex gap-2">
+                <input
+                  type="email"
+                  required
+                  value={manualEmail}
+                  onChange={(e) => {
+                    setManualEmail(e.target.value);
+                    setManualVerifyNote(null);
+                  }}
+                  placeholder="recruiter@company.com"
+                  className="flex-1 rounded-xl border border-slate-200 px-3 py-2 text-xs outline-none focus:border-[#204887]"
+                />
+                <button
+                  type="button"
+                  disabled={!manualEmail.trim()}
+                  onClick={() => void handleVerifyManualEmail()}
+                  className="shrink-0 rounded-full bg-slate-100 px-3 py-2 text-xs font-semibold text-slate-700 hover:bg-slate-200 disabled:opacity-50"
+                >
+                  Verify MX
+                </button>
+              </div>
+              {manualVerifyNote && (
+                <div className={`text-[11px] font-medium ${manualVerifyNote.ok ? 'text-emerald-700' : 'text-rose-600'}`}>
+                  {manualVerifyNote.reason}
+                </div>
+              )}
               <div className="grid gap-2.5 sm:grid-cols-3">
                 <input
                   type="text"
@@ -1268,6 +1367,26 @@ export function EmailOutreachPage({
                 Add &amp; Draft
               </button>
             </form>
+            )}
+
+            {importMode === 'ats' && (
+              <AtsFeedsCard
+                onComplete={async (n) => {
+                  setNotice(n);
+                  const res = await api.outreachListItems();
+                  setItems(res.items);
+                }}
+              />
+            )}
+
+            {importMode === 'tools' && (
+              <DomainAndSafetyToolsCard
+                onDrafted={async (n) => {
+                  setNotice(n);
+                  const res = await api.outreachListItems();
+                  setItems(res.items);
+                }}
+              />
             )}
           </div>
         </section>

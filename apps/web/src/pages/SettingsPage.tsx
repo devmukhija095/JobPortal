@@ -5,25 +5,29 @@ import {
   ChevronDown,
   ChevronUp,
   FileText,
+  FolderGit2,
   Loader2,
   Mail,
   Save,
   ShieldCheck,
   Sparkles,
+  Users,
 } from 'lucide-react';
 import { useCallback, useEffect, useState, type FormEvent } from 'react';
 import { useNavigate, useSearchParams } from 'react-router-dom';
 import { api } from '../api/client';
+import { ReferralsAndQaTab, ResumesAndProjectsTab } from '../components/SettingsPowerTabs';
 import type {
   CandidateProfile,
   EmailOutreachSettingsView,
   EmailSendMode,
   PlatformName,
   PlatformSummary,
+  PublicFeedId,
   SmtpPreset,
 } from '../types';
 
-type SettingsSection = 'email' | 'autopilot' | 'template';
+type SettingsSection = 'email' | 'autopilot' | 'template' | 'resumes' | 'referrals';
 
 const COMMON_TIMEZONES = [
   { value: 'Asia/Kolkata', label: 'India (IST · Asia/Kolkata)' },
@@ -54,6 +58,7 @@ const TEMPLATE_CHIPS = [
   { label: 'Name', token: '{{candidateName}}' },
   { label: 'Links', token: '{{linksLine}}' },
   { label: 'Contact', token: '{{contactLine}}' },
+  { label: 'Projects', token: '{{projectsLine}}' },
 ];
 
 interface SettingsPageProps {
@@ -66,7 +71,12 @@ export function SettingsPage({ platforms, profile }: SettingsPageProps) {
   const [searchParams, setSearchParams] = useSearchParams();
   const initialTab = searchParams.get('tab');
   const [section, setSection] = useState<SettingsSection>(
-    initialTab === 'autopilot' || initialTab === 'template' ? initialTab : 'email',
+    initialTab === 'autopilot' ||
+      initialTab === 'template' ||
+      initialTab === 'resumes' ||
+      initialTab === 'referrals'
+      ? initialTab
+      : 'email',
   );
 
   const [loading, setLoading] = useState(true);
@@ -107,6 +117,31 @@ export function SettingsPage({ platforms, profile }: SettingsPageProps) {
   const [maxScrolls, setMaxScrolls] = useState(3);
   const [minMatchScore, setMinMatchScore] = useState(0);
   const [showAdvancedAutopilot, setShowAdvancedAutopilot] = useState(false);
+
+  // Power Automation Suite (0009)
+  const [followUpEnabled, setFollowUpEnabled] = useState(false);
+  const [followUpDays, setFollowUpDays] = useState(4);
+  const [maxFollowUps, setMaxFollowUps] = useState(1);
+  const [followUpTemplate, setFollowUpTemplate] = useState('');
+  const [warmupEnabled, setWarmupEnabled] = useState(false);
+  const [warmupStartCap, setWarmupStartCap] = useState(5);
+  const [warmupStepPerDay, setWarmupStepPerDay] = useState(3);
+  const [sendWindowEnabled, setSendWindowEnabled] = useState(false);
+  const [sendWindowStartHour, setSendWindowStartHour] = useState(9);
+  const [sendWindowEndHour, setSendWindowEndHour] = useState(12);
+  const [preflightMxEnabled, setPreflightMxEnabled] = useState(true);
+  const [autoAttachCoverLetter, setAutoAttachCoverLetter] = useState(false);
+  const [autoPickResume, setAutoPickResume] = useState(true);
+  const [minExpectedInrLpa, setMinExpectedInrLpa] = useState(0);
+  const [minExpectedUsdAnnual, setMinExpectedUsdAnnual] = useState(0);
+  const [maxJobAgeDays, setMaxJobAgeDays] = useState(30);
+  const [atsTargetsText, setAtsTargetsText] = useState('');
+  const [publicFeedsEnabled, setPublicFeedsEnabled] = useState<PublicFeedId[]>([]);
+  const [jobAlertImapEnabled, setJobAlertImapEnabled] = useState(false);
+  const [telegramBotToken, setTelegramBotToken] = useState('');
+  const [telegramChatId, setTelegramChatId] = useState('');
+  const [alertWebhookUrl, setAlertWebhookUrl] = useState('');
+  const [testingAlerts, setTestingAlerts] = useState(false);
 
   // Template
   const [templateSubject, setTemplateSubject] = useState('');
@@ -150,6 +185,32 @@ export function SettingsPage({ platforms, profile }: SettingsPageProps) {
       setMinDelaySeconds(s.minDelaySeconds);
       setMaxScrolls(s.automationMaxScrolls);
       setMinMatchScore(s.minMatchScore || 0);
+
+      setFollowUpEnabled(Boolean(s.followUpEnabled));
+      setFollowUpDays(s.followUpDays ?? 4);
+      setMaxFollowUps(s.maxFollowUps ?? 1);
+      setFollowUpTemplate(s.followUpTemplate ?? '');
+      setWarmupEnabled(Boolean(s.warmupEnabled));
+      setWarmupStartCap(s.warmupStartCap ?? 5);
+      setWarmupStepPerDay(s.warmupStepPerDay ?? 3);
+      setSendWindowEnabled(Boolean(s.sendWindowEnabled));
+      setSendWindowStartHour(s.sendWindowStartHour ?? 9);
+      setSendWindowEndHour(s.sendWindowEndHour ?? 12);
+      setPreflightMxEnabled(s.preflightMxEnabled ?? true);
+      setAutoAttachCoverLetter(Boolean(s.autoAttachCoverLetter));
+      setAutoPickResume(s.autoPickResume ?? true);
+      setMinExpectedInrLpa(s.minExpectedInrLpa ?? 0);
+      setMinExpectedUsdAnnual(s.minExpectedUsdAnnual ?? 0);
+      setMaxJobAgeDays(s.maxJobAgeDays ?? 30);
+      setAtsTargetsText((s.atsBoardTargets ?? []).join(', '));
+      setPublicFeedsEnabled(
+        (s.publicFeedsEnabled ?? []).filter((f): f is PublicFeedId =>
+          ['hn_hiring', 'arbeitnow', 'remotive', 'remoteok'].includes(f),
+        ),
+      );
+      setJobAlertImapEnabled(Boolean(s.jobAlertImapEnabled));
+      setTelegramChatId(s.telegramChatId ?? '');
+      setAlertWebhookUrl(s.alertWebhookUrl ?? '');
 
       setTemplateSubject(s.templateSubject);
       setTemplateBody(s.templateBody);
@@ -256,6 +317,11 @@ export function SettingsPage({ platforms, profile }: SettingsPageProps) {
         .map((s) => s.trim())
         .filter(Boolean)
         .slice(0, 12);
+      const atsBoardTargets = atsTargetsText
+        .split(/[,\n]+/)
+        .map((s) => s.trim())
+        .filter(Boolean)
+        .slice(0, 30);
       const res = await api.automationSaveConfig({
         automationEnabled: nextEnabled,
         automationTimezone,
@@ -275,7 +341,30 @@ export function SettingsPage({ platforms, profile }: SettingsPageProps) {
         imapPort: Number(imapPort) || 993,
         imapSecure: true,
         minMatchScore: Number(minMatchScore) || 0,
+        followUpEnabled,
+        followUpDays: Number(followUpDays) || 4,
+        maxFollowUps: Number(maxFollowUps) || 1,
+        followUpTemplate: followUpTemplate.trim() || undefined,
+        warmupEnabled,
+        warmupStartCap: Number(warmupStartCap) || 5,
+        warmupStepPerDay: Number(warmupStepPerDay) || 3,
+        sendWindowEnabled,
+        sendWindowStartHour: Number(sendWindowStartHour),
+        sendWindowEndHour: Number(sendWindowEndHour),
+        preflightMxEnabled,
+        autoAttachCoverLetter,
+        autoPickResume,
+        minExpectedInrLpa: Number(minExpectedInrLpa) || 0,
+        minExpectedUsdAnnual: Number(minExpectedUsdAnnual) || 0,
+        maxJobAgeDays: Number(maxJobAgeDays) || 30,
+        atsBoardTargets,
+        publicFeedsEnabled,
+        jobAlertImapEnabled,
+        telegramBotToken: telegramBotToken.trim() ? telegramBotToken.trim() : undefined,
+        telegramChatId: telegramChatId.trim(),
+        alertWebhookUrl: alertWebhookUrl.trim(),
       });
+      setTelegramBotToken('');
       hydrate(res.settings);
       setNotice({
         kind: nextEnabled ? 'success' : 'warning',
@@ -329,6 +418,35 @@ export function SettingsPage({ platforms, profile }: SettingsPageProps) {
     } finally {
       setTestingDigest(false);
     }
+  };
+
+  const handleTestPushAlerts = async () => {
+    setTestingAlerts(true);
+    setNotice(null);
+    try {
+      const res = await api.alertsTest();
+      const ch = [
+        res.results.email ? 'Email' : null,
+        res.results.telegram ? 'Telegram' : null,
+        res.results.webhook ? 'Webhook' : null,
+      ].filter(Boolean);
+      setNotice({
+        kind: res.ok ? 'success' : 'warning',
+        text: res.ok
+          ? `Push alert delivered via: ${ch.join(', ')}.`
+          : 'No push alerts succeeded — save SMTP, Telegram, or Webhook settings first.',
+      });
+    } catch (err) {
+      setNotice({ kind: 'error', text: err instanceof Error ? err.message : 'Push alert test failed.' });
+    } finally {
+      setTestingAlerts(false);
+    }
+  };
+
+  const togglePublicFeed = (id: PublicFeedId) => {
+    setPublicFeedsEnabled((prev) =>
+      prev.includes(id) ? prev.filter((x) => x !== id) : [...prev, id],
+    );
   };
 
   const togglePlatform = (id: PlatformName) => {
@@ -412,13 +530,15 @@ export function SettingsPage({ platforms, profile }: SettingsPageProps) {
         </div>
       )}
 
-      {/* Clean 3-Tab Layout */}
+      {/* Clean 5-Tab Layout */}
       <div className="grid gap-5 md:grid-cols-12">
-        <nav className="flex gap-1.5 md:col-span-3 md:flex-col">
+        <nav className="flex gap-1.5 overflow-x-auto pb-1 md:col-span-3 md:flex-col md:overflow-visible md:pb-0">
           {[
             { id: 'email' as const, label: 'Email Connection', desc: 'Gmail / Outlook', icon: Mail },
             { id: 'autopilot' as const, label: '4 AM Autopilot', desc: automationEnabled ? 'Active' : 'Off', icon: Bot },
             { id: 'template' as const, label: 'Message Template', desc: 'Sample email', icon: Sparkles },
+            { id: 'resumes' as const, label: 'Resumes & Projects', desc: 'Auto-pick & proof', icon: FolderGit2 },
+            { id: 'referrals' as const, label: 'Referrals & Q&A', desc: 'CSV & pitches', icon: Users },
           ].map((item) => {
             const Icon = item.icon;
             const active = section === item.id;
@@ -750,6 +870,13 @@ export function SettingsPage({ platforms, profile }: SettingsPageProps) {
               <div className="grid gap-2.5 sm:grid-cols-2">
                 {[
                   { label: 'Attach my resume PDF', checked: attachResume, onChange: setAttachResume },
+                  { label: 'Auto-pick best matching resume variant', checked: autoPickResume, onChange: setAutoPickResume },
+                  { label: 'Auto-attach tailored cover letter PDF', checked: autoAttachCoverLetter, onChange: setAutoAttachCoverLetter },
+                  { label: 'Auto-follow-up unanswered threads', checked: followUpEnabled, onChange: setFollowUpEnabled },
+                  { label: 'Pre-flight DNS/MX & typo check', checked: preflightMxEnabled, onChange: setPreflightMxEnabled },
+                  { label: 'Warm-up daily cap ramp', checked: warmupEnabled, onChange: setWarmupEnabled },
+                  { label: 'Restrict scheduled sends to window', checked: sendWindowEnabled, onChange: setSendWindowEnabled },
+                  { label: 'Scan IMAP job-alert emails', checked: jobAlertImapEnabled, onChange: setJobAlertImapEnabled },
                   { label: 'Email me a morning summary & alerts', checked: digestEmailEnabled, onChange: setDigestEmailEnabled },
                   { label: 'Auto-check inbox for recruiter replies', checked: imapSyncEnabled, onChange: setImapSyncEnabled },
                   { label: 'Personalize messages with AI (if key set)', checked: useLlmPersonalize, onChange: setUseLlmPersonalize },
@@ -835,11 +962,97 @@ export function SettingsPage({ platforms, profile }: SettingsPageProps) {
                         className="w-full rounded-xl border border-slate-200 bg-white px-3 py-2 text-xs outline-none focus:border-[#204887]"
                       />
                     </div>
+                    <div>
+                      <label className="mb-1 block text-[11px] font-semibold text-slate-600">Follow-up After (days)</label>
+                      <input type="number" min={1} max={30} value={followUpDays} onChange={(e) => setFollowUpDays(Number(e.target.value))} className="w-full rounded-xl border border-slate-200 bg-white px-3 py-2 text-xs outline-none focus:border-[#204887]" />
+                    </div>
+                    <div>
+                      <label className="mb-1 block text-[11px] font-semibold text-slate-600">Max Follow-Ups (1–3)</label>
+                      <input type="number" min={1} max={3} value={maxFollowUps} onChange={(e) => setMaxFollowUps(Number(e.target.value))} className="w-full rounded-xl border border-slate-200 bg-white px-3 py-2 text-xs outline-none focus:border-[#204887]" />
+                    </div>
+                    <div>
+                      <label className="mb-1 block text-[11px] font-semibold text-slate-600">Max Job Age (days)</label>
+                      <input type="number" min={1} max={180} value={maxJobAgeDays} onChange={(e) => setMaxJobAgeDays(Number(e.target.value))} className="w-full rounded-xl border border-slate-200 bg-white px-3 py-2 text-xs outline-none focus:border-[#204887]" />
+                    </div>
+                    <div>
+                      <label className="mb-1 block text-[11px] font-semibold text-slate-600">Warm-up Start Cap</label>
+                      <input type="number" min={1} max={100} value={warmupStartCap} onChange={(e) => setWarmupStartCap(Number(e.target.value))} className="w-full rounded-xl border border-slate-200 bg-white px-3 py-2 text-xs outline-none focus:border-[#204887]" />
+                    </div>
+                    <div>
+                      <label className="mb-1 block text-[11px] font-semibold text-slate-600">Warm-up Step / Day</label>
+                      <input type="number" min={1} max={50} value={warmupStepPerDay} onChange={(e) => setWarmupStepPerDay(Number(e.target.value))} className="w-full rounded-xl border border-slate-200 bg-white px-3 py-2 text-xs outline-none focus:border-[#204887]" />
+                    </div>
+                    <div className="grid grid-cols-2 gap-2">
+                      <div>
+                        <label className="mb-1 block text-[11px] font-semibold text-slate-600">Window Start</label>
+                        <select value={sendWindowStartHour} onChange={(e) => setSendWindowStartHour(Number(e.target.value))} className="w-full rounded-xl border border-slate-200 bg-white px-2 py-2 text-xs outline-none focus:border-[#204887]">
+                          {HOURS.map((h) => <option key={h} value={h}>{formatHour(h)}</option>)}
+                        </select>
+                      </div>
+                      <div>
+                        <label className="mb-1 block text-[11px] font-semibold text-slate-600">Window End</label>
+                        <select value={sendWindowEndHour} onChange={(e) => setSendWindowEndHour(Number(e.target.value))} className="w-full rounded-xl border border-slate-200 bg-white px-2 py-2 text-xs outline-none focus:border-[#204887]">
+                          {HOURS.map((h) => <option key={h} value={h}>{formatHour(h)}</option>)}
+                        </select>
+                      </div>
+                    </div>
+                    <div>
+                      <label className="mb-1 block text-[11px] font-semibold text-slate-600">Min Salary (INR LPA)</label>
+                      <input type="number" min={0} max={200} value={minExpectedInrLpa} onChange={(e) => setMinExpectedInrLpa(Number(e.target.value))} className="w-full rounded-xl border border-slate-200 bg-white px-3 py-2 text-xs outline-none focus:border-[#204887]" />
+                    </div>
+                    <div>
+                      <label className="mb-1 block text-[11px] font-semibold text-slate-600">Min Salary (USD / yr)</label>
+                      <input type="number" min={0} max={1000000} value={minExpectedUsdAnnual} onChange={(e) => setMinExpectedUsdAnnual(Number(e.target.value))} className="w-full rounded-xl border border-slate-200 bg-white px-3 py-2 text-xs outline-none focus:border-[#204887]" />
+                    </div>
+                    <div className="sm:col-span-2 lg:col-span-3">
+                      <label className="mb-1 block text-[11px] font-semibold text-slate-600">ATS Board Targets (comma-separated: greenhouse:stripe, lever:postman, ashby:linear)</label>
+                      <input type="text" value={atsTargetsText} onChange={(e) => setAtsTargetsText(e.target.value)} placeholder="greenhouse:stripe, ashby:linear" className="w-full rounded-xl border border-slate-200 bg-white px-3 py-2 text-xs outline-none focus:border-[#204887]" />
+                    </div>
+                    <div className="sm:col-span-2 lg:col-span-3">
+                      <div className="mb-1 text-[11px] font-semibold text-slate-600">Scheduled Public Job Feeds</div>
+                      <div className="flex flex-wrap gap-1.5">
+                        {(['hn_hiring', 'arbeitnow', 'remotive', 'remoteok'] as const).map((feed) => {
+                          const active = publicFeedsEnabled.includes(feed);
+                          return (
+                            <button key={feed} type="button" onClick={() => togglePublicFeed(feed)} className={`rounded-full px-3 py-1 text-[11px] font-semibold ring-1 ${active ? 'bg-[#204887] text-white ring-[#204887]' : 'bg-white text-slate-600 ring-slate-200'}`}>
+                              {feed}
+                            </button>
+                          );
+                        })}
+                      </div>
+                    </div>
+                    <div className="sm:col-span-2 lg:col-span-3">
+                      <label className="mb-1 block text-[11px] font-semibold text-slate-600">Follow-Up Template (optional)</label>
+                      <textarea rows={3} value={followUpTemplate} onChange={(e) => setFollowUpTemplate(e.target.value)} placeholder="Hi {{greeting}}, gently following up on my application..." className="w-full rounded-xl border border-slate-200 bg-white px-3 py-2 text-xs outline-none focus:border-[#204887]" />
+                    </div>
+                    <div>
+                      <label className="mb-1 block text-[11px] font-semibold text-slate-600">
+                        Telegram Bot Token {settings?.hasTelegramBotToken && <span className="font-normal text-emerald-700">(saved)</span>}
+                      </label>
+                      <input type="password" value={telegramBotToken} onChange={(e) => setTelegramBotToken(e.target.value)} placeholder={settings?.hasTelegramBotToken ? 'Leave blank to keep saved' : '123456:ABC...'} className="w-full rounded-xl border border-slate-200 bg-white px-3 py-2 text-xs outline-none focus:border-[#204887]" />
+                    </div>
+                    <div>
+                      <label className="mb-1 block text-[11px] font-semibold text-slate-600">Telegram Chat ID</label>
+                      <input type="text" value={telegramChatId} onChange={(e) => setTelegramChatId(e.target.value)} placeholder="987654321" className="w-full rounded-xl border border-slate-200 bg-white px-3 py-2 text-xs outline-none focus:border-[#204887]" />
+                    </div>
+                    <div>
+                      <label className="mb-1 block text-[11px] font-semibold text-slate-600">Alert Webhook URL (Slack / Discord / ntfy)</label>
+                      <input type="url" value={alertWebhookUrl} onChange={(e) => setAlertWebhookUrl(e.target.value)} placeholder="https://ntfy.sh/your-topic" className="w-full rounded-xl border border-slate-200 bg-white px-3 py-2 text-xs outline-none focus:border-[#204887]" />
+                    </div>
                   </div>
                 )}
               </div>
 
-              <div className="flex justify-end">
+              <div className="flex flex-wrap justify-end gap-2">
+                <button
+                  type="button"
+                  disabled={testingAlerts}
+                  onClick={() => void handleTestPushAlerts()}
+                  className="ap-press inline-flex items-center gap-1.5 rounded-full bg-slate-100 px-4 py-2 text-xs font-semibold text-slate-700 hover:bg-slate-200 disabled:opacity-50"
+                >
+                  {testingAlerts && <Loader2 className="h-3.5 w-3.5 animate-spin" />}
+                  <span>Test Push Alerts</span>
+                </button>
                 <button
                   type="button"
                   disabled={saving}
@@ -926,6 +1139,11 @@ export function SettingsPage({ platforms, profile }: SettingsPageProps) {
               </div>
             </form>
           )}
+          {/* SECTION 4: RESUMES & PROJECTS */}
+          {section === 'resumes' && <ResumesAndProjectsTab onNotice={setNotice} />}
+
+          {/* SECTION 5: REFERRALS & Q&A */}
+          {section === 'referrals' && <ReferralsAndQaTab onNotice={setNotice} />}
         </div>
       </div>
     </div>

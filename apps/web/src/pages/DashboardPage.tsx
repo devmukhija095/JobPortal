@@ -1,5 +1,6 @@
 import {
   AlertTriangle,
+  BarChart3,
   Bot,
   Briefcase,
   Calendar,
@@ -20,6 +21,7 @@ import {
   Search,
   Send,
   Settings2,
+  Sparkles,
   Trash2,
   UserCheck,
   XCircle,
@@ -28,6 +30,7 @@ import { useCallback, useEffect, useMemo, useState, type FormEvent } from 'react
 import { useNavigate } from 'react-router-dom';
 import { api } from '../api/client';
 import { ApplicationDetailDrawer } from '../components/ApplicationDetailDrawer';
+import { ActionSheetTab, AnalyticsRecallTab } from '../components/DashboardPowerTabs';
 import { SetupChecklistBanner } from '../components/SetupChecklistBanner';
 import type {
   AutomationRunReport,
@@ -40,7 +43,7 @@ import type {
   PlatformSummary,
 } from '../types';
 
-type DashboardTab = 'dates' | 'phones' | 'reports';
+type DashboardTab = 'dates' | 'action' | 'analytics' | 'phones' | 'reports';
 type DateDetailFilter = 'all' | 'applied' | 'replied' | 'bounced' | 'queued' | 'failed';
 
 function formatHour(hour: number): string {
@@ -295,6 +298,45 @@ export function DashboardPage({
     }
   };
 
+  const handleRunFollowUps = async () => {
+    setShowMoreMenu(false);
+    setNotice(null);
+    try {
+      const res = await api.outreachRunFollowUps({ force: true });
+      setNotice({ kind: res.failed > 0 ? 'warning' : 'success', text: res.message });
+      await loadSummary(true);
+    } catch (err) {
+      setNotice({
+        kind: 'error',
+        text: err instanceof Error ? err.message : 'Follow-up run failed.',
+      });
+    }
+  };
+
+  const handleTestPushAlerts = async () => {
+    setShowMoreMenu(false);
+    setNotice(null);
+    try {
+      const res = await api.alertsTest();
+      const channels = [
+        res.results.email ? 'Email' : null,
+        res.results.telegram ? 'Telegram' : null,
+        res.results.webhook ? 'Webhook' : null,
+      ].filter(Boolean);
+      setNotice({
+        kind: res.ok ? 'success' : 'warning',
+        text: res.ok
+          ? `Test alert sent via: ${channels.join(', ')}.`
+          : 'No push channels delivered yet — configure SMTP, Telegram, or Webhook in Settings.',
+      });
+    } catch (err) {
+      setNotice({
+        kind: 'error',
+        text: err instanceof Error ? err.message : 'Push alert test failed.',
+      });
+    }
+  };
+
   const handleAddManualPhone = async (e: FormEvent) => {
     e.preventDefault();
     if (!manualPhone.trim()) return;
@@ -545,10 +587,24 @@ export function DashboardPage({
                   </button>
                   <button
                     type="button"
+                    onClick={() => void handleRunFollowUps()}
+                    className="flex w-full items-center gap-2 rounded-xl px-3 py-2 text-left text-xs font-medium text-slate-700 hover:bg-slate-50"
+                  >
+                    <Mail className="h-3.5 w-3.5 text-slate-400" /> Send Follow-Ups
+                  </button>
+                  <button
+                    type="button"
                     onClick={() => void handleTestDigest()}
                     className="flex w-full items-center gap-2 rounded-xl px-3 py-2 text-left text-xs font-medium text-slate-700 hover:bg-slate-50"
                   >
                     <Mail className="h-3.5 w-3.5 text-slate-400" /> Send Test Digest
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => void handleTestPushAlerts()}
+                    className="flex w-full items-center gap-2 rounded-xl px-3 py-2 text-left text-xs font-medium text-slate-700 hover:bg-slate-50"
+                  >
+                    <Sparkles className="h-3.5 w-3.5 text-slate-400" /> Test Push Alerts
                   </button>
                   <button
                     type="button"
@@ -687,10 +743,12 @@ export function DashboardPage({
         </div>
       </section>
 
-      {/* Clean 3-Tab Switcher */}
+      {/* Clean Tab Switcher */}
       <div className="flex flex-wrap items-center gap-2">
         {[
           { id: 'dates' as const, label: 'By Date', icon: Calendar, count: summary?.byDate.length ?? 0 },
+          { id: 'action' as const, label: 'Action Sheet', icon: Sparkles, count: (kpis?.repliedCount ?? 0) + (kpis?.phoneLeadsNew ?? 0) },
+          { id: 'analytics' as const, label: 'Analytics & Recall', icon: BarChart3, count: kpis?.emailSent ?? 0 },
           { id: 'phones' as const, label: 'Phone Leads', icon: Phone, count: summary?.phoneLeads.length ?? 0 },
           { id: 'reports' as const, label: 'Daily Reports', icon: FileBarChart2, count: summary?.reports.length ?? 0 },
         ].map((tab) => {
@@ -862,8 +920,15 @@ export function DashboardPage({
                             {prettyStatus(app.status)}
                           </span>
                           {app.replyStatus === 'replied' && (
-                            <span className="rounded-full bg-emerald-600 px-2 py-0.5 text-[10px] font-bold text-white">
-                              Replied
+                            <span className="rounded-full bg-emerald-600 px-2 py-0.5 text-[10px] font-bold capitalize text-white">
+                              {app.replyCategory && app.replyCategory !== 'none' && app.replyCategory !== 'replied'
+                                ? app.replyCategory.replace(/_/g, ' ')
+                                : 'Replied'}
+                            </span>
+                          )}
+                          {(app.followUpCount ?? 0) > 0 && (
+                            <span className="rounded-full bg-[#eef4ff] px-2 py-0.5 text-[10px] font-bold text-[#204887]">
+                              Re: ×{app.followUpCount}
                             </span>
                           )}
                           {app.replyStatus === 'bounced' && (
@@ -906,6 +971,10 @@ export function DashboardPage({
           </div>
         </div>
       )}
+
+      {/* TAB: ACTION SHEET & ANALYTICS/RECALL */}
+      {activeTab === 'action' && <ActionSheetTab />}
+      {activeTab === 'analytics' && <AnalyticsRecallTab />}
 
       {/* TAB 2: PHONE LEADS */}
       {activeTab === 'phones' && (
@@ -1015,7 +1084,7 @@ export function DashboardPage({
           ) : (
             <div className="grid gap-4 lg:grid-cols-2">
               {filteredPhones.map((lead) => {
-                const waHref = formatWhatsAppHref(lead.phoneNumber);
+                const waHref = lead.whatsappUrl || formatWhatsAppHref(lead.phoneNumber);
                 const busy = busyPhoneId === lead.id;
                 const draft = noteDrafts[lead.id] ?? lead.notes;
                 return (

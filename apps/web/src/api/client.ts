@@ -7,22 +7,32 @@ import type {
   AgentTrainedAnswer,
   AuthSession,
   AutomationRunReport,
+  CallRecallSnapshot,
   CandidateProfile,
+  CandidateProject,
+  DailyActionSheetResponse,
   DashboardAutomationState,
   DashboardSummaryResponse,
+  DiscoveredJobItem,
   EmailOutreachItem,
   EmailOutreachSendSummary,
   EmailOutreachSettingsView,
   EmailOutreachStatus,
   EmailSendMode,
+  GeneratedQaItem,
+  InterviewPrepSheet,
   JobOpening,
   JobStatus,
+  LinkedInConnection,
   PhoneLeadStatus,
   PhoneOutreachLead,
   PlatformName,
   PlatformSummary,
+  PublicFeedId,
+  ResumeVariant,
   RunnerStateSnapshot,
   SmtpPreset,
+  WeeklyAnalyticsResponse,
 } from '../types';
 
 const TOKEN_KEY = 'jobportal_session';
@@ -71,6 +81,35 @@ async function request<T>(path: string, init: RequestInit = {}): Promise<T> {
     throw new ApiError(res.status, data.error || data.message || `Request failed (${res.status})`);
   }
   return data;
+}
+
+export async function downloadAuthenticatedFile(
+  path: string,
+  init: RequestInit = {},
+  fallbackFilename = 'download',
+): Promise<void> {
+  const session = getStoredSession();
+  const headers = new Headers(init.headers);
+  if (session?.accessToken && !headers.has('Authorization')) {
+    headers.set('Authorization', `Bearer ${session.accessToken}`);
+  }
+  const res = await fetch(path, { ...init, headers });
+  if (!res.ok) {
+    const errBody = (await res.json().catch(() => ({}))) as { error?: string; message?: string };
+    throw new ApiError(res.status, errBody.error || errBody.message || `Download failed (${res.status})`);
+  }
+  const blob = await res.blob();
+  const disp = res.headers.get('content-disposition') ?? '';
+  const nameMatch = disp.match(/filename="?([^"]+)"?/i);
+  const filename = nameMatch?.[1] || fallbackFilename;
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement('a');
+  a.href = url;
+  a.download = filename;
+  document.body.appendChild(a);
+  a.click();
+  a.remove();
+  window.setTimeout(() => URL.revokeObjectURL(url), 1000);
 }
 
 export const api = {
@@ -452,6 +491,29 @@ export const api = {
     imapPort?: number;
     imapSecure?: boolean;
     minMatchScore?: number;
+    followUpEnabled?: boolean;
+    followUpDays?: number;
+    maxFollowUps?: number;
+    followUpTemplate?: string;
+    warmupEnabled?: boolean;
+    warmupStartCap?: number;
+    warmupStepPerDay?: number;
+    sendWindowEnabled?: boolean;
+    sendWindowStartHour?: number;
+    sendWindowEndHour?: number;
+    preflightMxEnabled?: boolean;
+    autoAttachCoverLetter?: boolean;
+    autoPickResume?: boolean;
+    minExpectedInrLpa?: number;
+    minExpectedUsdAnnual?: number;
+    maxJobAgeDays?: number;
+    atsBoardTargets?: string[];
+    publicFeedsEnabled?: PublicFeedId[];
+    jobAlertImapEnabled?: boolean;
+    telegramBotToken?: string;
+    clearTelegramToken?: boolean;
+    telegramChatId?: string;
+    alertWebhookUrl?: string;
   }) =>
     request<{ settings: EmailOutreachSettingsView; presets: SmtpPreset[] }>(
       '/api/outreach/settings',
@@ -634,6 +696,29 @@ export const api = {
     imapPort?: number;
     imapSecure?: boolean;
     minMatchScore?: number;
+    followUpEnabled?: boolean;
+    followUpDays?: number;
+    maxFollowUps?: number;
+    followUpTemplate?: string;
+    warmupEnabled?: boolean;
+    warmupStartCap?: number;
+    warmupStepPerDay?: number;
+    sendWindowEnabled?: boolean;
+    sendWindowStartHour?: number;
+    sendWindowEndHour?: number;
+    preflightMxEnabled?: boolean;
+    autoAttachCoverLetter?: boolean;
+    autoPickResume?: boolean;
+    minExpectedInrLpa?: number;
+    minExpectedUsdAnnual?: number;
+    maxJobAgeDays?: number;
+    atsBoardTargets?: string[];
+    publicFeedsEnabled?: PublicFeedId[];
+    jobAlertImapEnabled?: boolean;
+    telegramBotToken?: string;
+    clearTelegramToken?: boolean;
+    telegramChatId?: string;
+    alertWebhookUrl?: string;
   }) =>
     request<{ settings: EmailOutreachSettingsView; automation: DashboardAutomationState }>(
       '/api/automation/config',
@@ -696,4 +781,174 @@ export const api = {
     request<{ deleted: boolean }>(`/api/outreach/phone-leads/${encodeURIComponent(id)}`, {
       method: 'DELETE',
     }),
+
+  // ---- Power Automation Suite API ----
+
+  outreachRunFollowUps: (payload: { force?: boolean; skipDelay?: boolean } = {}) =>
+    request<{ sent: number; failed: number; eligible: number; message: string }>(
+      '/api/outreach/follow-ups/run',
+      { method: 'POST', body: JSON.stringify(payload) },
+    ),
+
+  outreachVerifyEmail: (email: string) =>
+    request<{
+      ok: boolean;
+      email: string;
+      domain: string;
+      reason: string;
+      suggestion?: string | null;
+      mxChecked: boolean;
+    }>('/api/outreach/verify-email', { method: 'POST', body: JSON.stringify({ email }) }),
+
+  outreachDownloadCoverLetter: (itemId: string, company = 'company') =>
+    downloadAuthenticatedFile(
+      `/api/outreach/items/${encodeURIComponent(itemId)}/cover-letter`,
+      { method: 'POST' },
+      `Cover_Letter_${company.replace(/[^a-zA-Z0-9]+/g, '_')}.pdf`,
+    ),
+
+  resumesList: () => request<{ resumes: ResumeVariant[] }>('/api/resumes'),
+
+  resumesUpload: (payload: {
+    file: File;
+    label?: string;
+    targetRole?: string;
+    skills?: string;
+    isDefault?: boolean;
+  }) => {
+    const form = new FormData();
+    if (payload.label) form.append('label', payload.label);
+    if (payload.targetRole) form.append('targetRole', payload.targetRole);
+    if (payload.skills) form.append('skills', payload.skills);
+    form.append('isDefault', payload.isDefault ? 'true' : 'false');
+    form.append('file', payload.file);
+    return request<{ resume: ResumeVariant }>('/api/resumes', { method: 'POST', body: form });
+  },
+
+  resumesDownload: (id: string, filename = 'resume.pdf') =>
+    downloadAuthenticatedFile(`/api/resumes/${encodeURIComponent(id)}/download`, {}, filename),
+
+  resumesDelete: (id: string) =>
+    request<{ deleted: boolean }>(`/api/resumes/${encodeURIComponent(id)}`, { method: 'DELETE' }),
+
+  projectsList: () => request<{ projects: CandidateProject[] }>('/api/projects'),
+
+  projectsAdd: (payload: { name: string; url: string; description?: string; tags?: string[] }) =>
+    request<{ project: CandidateProject }>('/api/projects', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    }),
+
+  projectsDelete: (id: string) =>
+    request<{ deleted: boolean }>(`/api/projects/${encodeURIComponent(id)}`, { method: 'DELETE' }),
+
+  discoverAts: (payload: { targets: string[]; saveJobs?: boolean; draftEmails?: boolean }) =>
+    request<{
+      foundCount: number;
+      savedJobsCount: number;
+      draftedCount: number;
+      jobs: DiscoveredJobItem[];
+      errors: string[];
+    }>('/api/discovery/ats', { method: 'POST', body: JSON.stringify(payload) }),
+
+  discoverFeeds: (payload: {
+    feeds?: PublicFeedId[];
+    maxPerFeed?: number;
+    saveJobs?: boolean;
+    draftEmails?: boolean;
+  }) =>
+    request<{
+      foundCount: number;
+      emailsFound: number;
+      savedJobsCount: number;
+      draftedCount: number;
+      jobs: DiscoveredJobItem[];
+      errors: string[];
+    }>('/api/discovery/feeds', { method: 'POST', body: JSON.stringify(payload) }),
+
+  discoverCompanyEmails: (payload: {
+    domainOrUrl: string;
+    draftLeads?: boolean;
+    role?: string;
+    company?: string;
+  }) =>
+    request<{
+      domain: string;
+      emails: string[];
+      checkedUrls: string[];
+      draftedCount: number;
+    }>('/api/discovery/company-emails', { method: 'POST', body: JSON.stringify(payload) }),
+
+  discoverCheckLink: (url: string) =>
+    request<{ alive: boolean; status: number; reason: string }>('/api/discovery/check-link', {
+      method: 'POST',
+      body: JSON.stringify({ url }),
+    }),
+
+  discoverJobAlerts: () =>
+    request<{
+      ok: boolean;
+      scanned: number;
+      jobsFound: number;
+      emailsFound: number;
+      savedJobsCount: number;
+      draftedCount: number;
+      message: string;
+    }>('/api/discovery/job-alerts', { method: 'POST' }),
+
+  qaGenerate: (payload: {
+    company?: string;
+    role?: string;
+    jobDescription?: string;
+    saveToMemory?: boolean;
+  }) =>
+    request<{ items: GeneratedQaItem[]; savedCount: number }>('/api/qa/generate', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    }),
+
+  analyticsWeekly: (days = 7) =>
+    request<WeeklyAnalyticsResponse>(`/api/analytics/weekly?days=${encodeURIComponent(days)}`),
+
+  recallSearch: (q = '') =>
+    request<{ snapshots: CallRecallSnapshot[] }>(
+      q.trim() ? `/api/recall?q=${encodeURIComponent(q.trim())}` : '/api/recall',
+    ),
+
+  interviewDownloadIcs: (id: string, company = 'call') =>
+    downloadAuthenticatedFile(
+      `/api/interviews/${encodeURIComponent(id)}/calendar.ics`,
+      {},
+      `interview_${company.replace(/[^a-zA-Z0-9]+/g, '_')}.ics`,
+    ),
+
+  interviewPrep: (id: string) =>
+    request<{ prep: InterviewPrepSheet }>(`/api/interviews/${encodeURIComponent(id)}/prep`),
+
+  referralsList: () =>
+    request<{ count: number; connections: LinkedInConnection[] }>('/api/referrals'),
+
+  referralsImport: (csv: string) =>
+    request<{ importedCount: number }>('/api/referrals/import', {
+      method: 'POST',
+      body: JSON.stringify({ csv }),
+    }),
+
+  referralsMatch: (company: string, role?: string, jobUrl?: string) => {
+    const params = new URLSearchParams({ company });
+    if (role) params.set('role', role);
+    if (jobUrl) params.set('jobUrl', jobUrl);
+    return request<{
+      company: string;
+      matches: Array<{ connection: LinkedInConnection; dmDraft: string }>;
+    }>(`/api/referrals/match?${params.toString()}`);
+  },
+
+  actionSheetGet: () => request<DailyActionSheetResponse>('/api/action-sheet'),
+
+  alertsTest: () =>
+    request<{
+      ok: boolean;
+      results: { email: boolean; telegram: boolean; webhook: boolean };
+    }>('/api/alerts/test', { method: 'POST' }),
 };

@@ -1,17 +1,23 @@
 import {
   Building2,
+  Calendar,
   Check,
   Copy,
+  Download,
   ExternalLink,
   FileText,
+  Loader2,
   Mail,
   MapPin,
   MessageCircle,
   Phone,
+  Sparkles,
+  Users,
   X,
 } from 'lucide-react';
 import { useEffect, useState } from 'react';
-import type { DashboardApplicationEntry } from '../types';
+import { api } from '../api/client';
+import type { DashboardApplicationEntry, InterviewPrepSheet, LinkedInConnection } from '../types';
 
 interface ApplicationDetailDrawerProps {
   entry: DashboardApplicationEntry | null;
@@ -63,7 +69,17 @@ export function ApplicationDetailDrawer({
   timeZone,
   onClose,
 }: ApplicationDetailDrawerProps) {
-  const [copied, setCopied] = useState<'email' | 'phone' | null>(null);
+  const [copied, setCopied] = useState<'email' | 'phone' | 'reply' | string | null>(null);
+  const [busyAction, setBusyAction] = useState<'cl' | 'ics' | 'prep' | 'ref' | null>(null);
+  const [prepSheet, setPrepSheet] = useState<InterviewPrepSheet | null>(null);
+  const [referralMatches, setReferralMatches] = useState<Array<{ connection: LinkedInConnection; dmDraft: string }> | null>(null);
+  const [actionMsg, setActionMsg] = useState<string | null>(null);
+
+  useEffect(() => {
+    setPrepSheet(null);
+    setReferralMatches(null);
+    setActionMsg(null);
+  }, [entry?.id]);
 
   useEffect(() => {
     if (!entry) return;
@@ -76,13 +92,68 @@ export function ApplicationDetailDrawer({
 
   if (!entry) return null;
 
-  const copy = async (value: string, field: 'email' | 'phone') => {
+  const copy = async (value: string, field: string) => {
     try {
       await navigator.clipboard.writeText(value);
       setCopied(field);
       setTimeout(() => setCopied((prev) => (prev === field ? null : prev)), 1500);
     } catch {
       // ignore clipboard errors
+    }
+  };
+
+  const handleCoverLetter = async () => {
+    setBusyAction('cl');
+    setActionMsg(null);
+    try {
+      await api.outreachDownloadCoverLetter(entry.id, entry.company || 'company');
+    } catch (err) {
+      setActionMsg(err instanceof Error ? err.message : 'Cover letter download failed.');
+    } finally {
+      setBusyAction(null);
+    }
+  };
+
+  const handleIcs = async () => {
+    setBusyAction('ics');
+    setActionMsg(null);
+    try {
+      await api.interviewDownloadIcs(entry.id, entry.company || 'call');
+    } catch (err) {
+      setActionMsg(err instanceof Error ? err.message : 'Calendar invite download failed.');
+    } finally {
+      setBusyAction(null);
+    }
+  };
+
+  const handleLoadPrep = async () => {
+    if (prepSheet) {
+      setPrepSheet(null);
+      return;
+    }
+    setBusyAction('prep');
+    setActionMsg(null);
+    try {
+      const res = await api.interviewPrep(entry.id);
+      setPrepSheet(res.prep);
+    } catch (err) {
+      setActionMsg(err instanceof Error ? err.message : 'Could not load prep sheet.');
+    } finally {
+      setBusyAction(null);
+    }
+  };
+
+  const handleCheckReferrals = async () => {
+    if (!entry.company) return;
+    setBusyAction('ref');
+    setActionMsg(null);
+    try {
+      const res = await api.referralsMatch(entry.company, entry.role, entry.sourceUrl);
+      setReferralMatches(res.matches);
+    } catch (err) {
+      setActionMsg(err instanceof Error ? err.message : 'Could not check referrals.');
+    } finally {
+      setBusyAction(null);
     }
   };
 
@@ -126,13 +197,25 @@ export function ApplicationDetailDrawer({
                 </span>
               )}
               {entry.replyStatus === 'replied' && (
-                <span className="rounded-full bg-emerald-600 px-2.5 py-0.5 text-[10px] font-bold text-white">
-                  Replied
+                <span className="rounded-full bg-emerald-600 px-2.5 py-0.5 text-[10px] font-bold text-white capitalize">
+                  {entry.replyCategory && entry.replyCategory !== 'none' && entry.replyCategory !== 'replied'
+                    ? entry.replyCategory.replace(/_/g, ' ')
+                    : 'Replied'}
                 </span>
               )}
               {entry.replyStatus === 'bounced' && (
                 <span className="rounded-full bg-rose-600 px-2.5 py-0.5 text-[10px] font-bold text-white">
                   Bounced
+                </span>
+              )}
+              {(entry.followUpCount ?? 0) > 0 && (
+                <span className="rounded-full bg-[#eef4ff] px-2.5 py-0.5 text-[10px] font-bold text-[#204887]">
+                  Re: ×{entry.followUpCount}
+                </span>
+              )}
+              {entry.coverLetterAttached && (
+                <span className="rounded-full bg-slate-100 px-2.5 py-0.5 text-[10px] font-semibold text-slate-600">
+                  + Cover PDF
                 </span>
               )}
             </div>
@@ -257,9 +340,161 @@ export function ApplicationDetailDrawer({
               }`}
             >
               <div className="font-bold">
-                {entry.replyStatus === 'bounced' ? 'Delivery Bounce Notice' : 'Recruiter Reply'}
+                {entry.replyStatus === 'bounced'
+                  ? 'Delivery Bounce Notice'
+                  : entry.replyCategory && entry.replyCategory !== 'none'
+                    ? `Recruiter Reply · ${entry.replyCategory.replace(/_/g, ' ')}`
+                    : 'Recruiter Reply'}
               </div>
               <p className="mt-1 leading-relaxed">{entry.replySnippet}</p>
+              {entry.meetingUrl && (
+                <a
+                  href={entry.meetingUrl}
+                  target="_blank"
+                  rel="noreferrer"
+                  className="mt-2 inline-flex items-center gap-1 font-semibold underline"
+                >
+                  <ExternalLink className="h-3 w-3" /> Join Meeting Link
+                </a>
+              )}
+            </div>
+          )}
+
+          {/* Suggested Reply Draft */}
+          {entry.suggestedReply && (
+            <div className="space-y-1.5 rounded-2xl bg-[#f5f8ff] p-4 text-xs ring-1 ring-[#204887]/15">
+              <div className="flex items-center justify-between gap-2">
+                <span className="inline-flex items-center gap-1 font-bold text-[#204887]">
+                  <Sparkles className="h-3.5 w-3.5" /> Suggested Reply Draft
+                </span>
+                <button
+                  type="button"
+                  onClick={() => void copy(entry.suggestedReply!, 'reply')}
+                  className="inline-flex items-center gap-1 rounded-full bg-white px-2.5 py-1 text-[10px] font-semibold text-[#204887] ring-1 ring-[#204887]/20"
+                >
+                  {copied === 'reply' ? <Check className="h-3 w-3 text-emerald-600" /> : <Copy className="h-3 w-3" />}
+                  {copied === 'reply' ? 'Copied' : 'Copy'}
+                </button>
+              </div>
+              <pre className="whitespace-pre-wrap font-sans text-xs leading-relaxed text-slate-700">
+                {entry.suggestedReply}
+              </pre>
+            </div>
+          )}
+
+          {/* Power Actions: Cover Letter PDF, .ics Calendar, 1-Page Prep Sheet, Warm Referrals */}
+          <div className="flex flex-wrap gap-2">
+            {entry.channel === 'email' && (
+              <>
+                <button
+                  type="button"
+                  disabled={busyAction !== null}
+                  onClick={() => void handleCoverLetter()}
+                  className="ap-press inline-flex items-center gap-1.5 rounded-full bg-white px-3 py-1.5 text-[11px] font-semibold text-slate-700 ring-1 ring-slate-200 hover:bg-slate-50 disabled:opacity-50"
+                >
+                  {busyAction === 'cl' ? <Loader2 className="h-3 w-3 animate-spin" /> : <Download className="h-3 w-3" />}
+                  Cover Letter PDF
+                </button>
+                <button
+                  type="button"
+                  disabled={busyAction !== null}
+                  onClick={() => void handleIcs()}
+                  className="ap-press inline-flex items-center gap-1.5 rounded-full bg-white px-3 py-1.5 text-[11px] font-semibold text-slate-700 ring-1 ring-slate-200 hover:bg-slate-50 disabled:opacity-50"
+                >
+                  {busyAction === 'ics' ? <Loader2 className="h-3 w-3 animate-spin" /> : <Calendar className="h-3 w-3" />}
+                  Calendar .ics
+                </button>
+                <button
+                  type="button"
+                  disabled={busyAction !== null}
+                  onClick={() => void handleLoadPrep()}
+                  className="ap-press inline-flex items-center gap-1.5 rounded-full bg-white px-3 py-1.5 text-[11px] font-semibold text-slate-700 ring-1 ring-slate-200 hover:bg-slate-50 disabled:opacity-50"
+                >
+                  {busyAction === 'prep' ? <Loader2 className="h-3 w-3 animate-spin" /> : <FileText className="h-3 w-3" />}
+                  {prepSheet ? 'Hide Prep Sheet' : '1-Page Prep Sheet'}
+                </button>
+              </>
+            )}
+            {entry.company && (
+              <button
+                type="button"
+                disabled={busyAction !== null}
+                onClick={() => void handleCheckReferrals()}
+                className="ap-press inline-flex items-center gap-1.5 rounded-full bg-white px-3 py-1.5 text-[11px] font-semibold text-slate-700 ring-1 ring-slate-200 hover:bg-slate-50 disabled:opacity-50"
+              >
+                {busyAction === 'ref' ? <Loader2 className="h-3 w-3 animate-spin" /> : <Users className="h-3 w-3" />}
+                Check Referrals
+              </button>
+            )}
+          </div>
+
+          {actionMsg && (
+            <div className="rounded-xl bg-amber-50 px-3 py-2 text-[11px] font-medium text-amber-800 ring-1 ring-amber-200">
+              {actionMsg}
+            </div>
+          )}
+
+          {prepSheet && (
+            <div className="space-y-2.5 rounded-2xl bg-slate-50 p-4 text-xs ring-1 ring-slate-200/70">
+              <div className="font-bold text-slate-900">1-Page Interview Prep · {prepSheet.company}</div>
+              {prepSheet.keyTopics.length > 0 && (
+                <div className="flex flex-wrap gap-1">
+                  {prepSheet.keyTopics.map((t, i) => (
+                    <span key={i} className="rounded-full bg-[#eef4ff] px-2 py-0.5 text-[10px] font-semibold text-[#204887]">
+                      {t}
+                    </span>
+                  ))}
+                </div>
+              )}
+              <div>
+                <div className="font-semibold text-slate-700">Talking Points</div>
+                <ul className="mt-1 list-disc space-y-0.5 pl-4 text-slate-600">
+                  {prepSheet.talkingPoints.map((p, i) => <li key={i}>{p}</li>)}
+                </ul>
+              </div>
+              <div>
+                <div className="font-semibold text-slate-700">Likely Questions</div>
+                <ul className="mt-1 list-disc space-y-0.5 pl-4 text-slate-600">
+                  {prepSheet.likelyQuestions.map((q, i) => <li key={i}>{q}</li>)}
+                </ul>
+              </div>
+              <div>
+                <div className="font-semibold text-slate-700">Questions to Ask</div>
+                <ul className="mt-1 list-disc space-y-0.5 pl-4 text-slate-600">
+                  {prepSheet.questionsToAsk.map((q, i) => <li key={i}>{q}</li>)}
+                </ul>
+              </div>
+            </div>
+          )}
+
+          {referralMatches && (
+            <div className="space-y-2 rounded-2xl bg-slate-50 p-4 text-xs ring-1 ring-slate-200/70">
+              <div className="font-bold text-slate-900">
+                LinkedIn Referrals at {entry.company} ({referralMatches.length})
+              </div>
+              {referralMatches.length === 0 ? (
+                <p className="text-slate-500">
+                  No matches in your imported Connections.csv. Import connections in Settings → Referrals &amp; Q&amp;A.
+                </p>
+              ) : (
+                referralMatches.map((m) => (
+                  <div key={m.connection.id} className="space-y-1.5 rounded-xl bg-white p-3 ring-1 ring-slate-200/70">
+                    <div className="flex items-center justify-between gap-2">
+                      <div>
+                        <div className="font-bold text-slate-900">{m.connection.fullName}</div>
+                        <div className="text-[11px] text-slate-500">{m.connection.position || m.connection.company}</div>
+                      </div>
+                      <button
+                        type="button"
+                        onClick={() => void copy(m.dmDraft, `ref-${m.connection.id}`)}
+                        className="rounded-full bg-[#eef4ff] px-2.5 py-1 text-[10px] font-semibold text-[#204887]"
+                      >
+                        {copied === `ref-${m.connection.id}` ? 'Copied DM' : 'Copy DM'}
+                      </button>
+                    </div>
+                  </div>
+                ))
+              )}
             </div>
           )}
 
