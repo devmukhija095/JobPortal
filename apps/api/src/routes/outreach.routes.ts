@@ -16,12 +16,18 @@ import {
   type MailTransportFactory,
 } from '../services/email-outreach.service.js';
 import { sendDigestAlertEmail } from '../services/digest-alert.service.js';
+import type { MxResolver } from '../services/email-safety.service.js';
 import {
   inferImapFromSmtpHost,
   syncUserImapReplies,
   type ImapClientFactory,
 } from '../services/imap-sync.service.js';
 import { draftAndStoreLeads, sendOutreachBatch } from '../services/outreach-runner.js';
+import {
+  buildPrefilledWhatsAppUrl,
+  formatProjectsLine,
+  pickRelevantProjects,
+} from '../services/whatsapp-projects.service.js';
 import {
   CreateManualOutreachSchema,
   CreateManualPhoneLeadSchema,
@@ -41,7 +47,11 @@ export function registerOutreachRoutes(
   app: FastifyInstance,
   store: DataStoreService,
   agent: BrowserAgentService,
-  options: { mailTransportFactory?: MailTransportFactory; imapClientFactory?: ImapClientFactory } = {},
+  options: {
+    mailTransportFactory?: MailTransportFactory;
+    imapClientFactory?: ImapClientFactory;
+    mxResolver?: MxResolver;
+  } = {},
 ): void {
   const requireAuth = createAuthGuard(store);
   const transportFactory: MailTransportFactory =
@@ -269,6 +279,7 @@ export function registerOutreachRoutes(
         transportFactory,
         itemIds: added.map((a) => a.id),
         allowAutoDrafts: true,
+        mxResolver: options.mxResolver,
       });
     }
 
@@ -298,11 +309,19 @@ export function registerOutreachRoutes(
       return reply.code(400).send({ error: 'Cannot re-draft an already sent email.' });
     }
     const useLlmRaw = (req.body as { useLlm?: boolean } | undefined)?.useLlm;
-    const [settings, agentConfig, profile] = await Promise.all([
+    const [settings, agentConfig, profile, projects] = await Promise.all([
       store.getEmailOutreachSettingsView(req.authUser!.id, req.authUser!.email),
       store.getDecryptedAgentConfig(req.authUser!.id),
       store.getProfile(req.authUser!),
+      store.listCandidateProjects(req.authUser!.id),
     ]);
+    const projectsLine = formatProjectsLine(
+      pickRelevantProjects({
+        projects,
+        jobText: `${existing.role} ${existing.company} ${existing.sourceSnippet}`,
+        limit: 2,
+      }),
+    );
     const drafted = await draftOutreachEmail({
       settings,
       agentConfig,
@@ -312,6 +331,7 @@ export function registerOutreachRoutes(
       location: existing.location,
       recipientName: existing.recipientName,
       sourceSnippet: existing.sourceSnippet,
+      projectsLine,
       forceLlm: useLlmRaw,
     });
     const item = await store.updateEmailOutreachItem(req.authUser!.id, id, {
@@ -365,6 +385,7 @@ export function registerOutreachRoutes(
       itemIds: parsed.data.itemIds,
       allowAutoDrafts: parsed.data.allowAutoDrafts,
       skipDelay: parsed.data.skipDelay,
+      mxResolver: options.mxResolver,
     });
     if (summary.error) {
       return reply.code(400).send(summary);
@@ -435,8 +456,20 @@ export function registerOutreachRoutes(
       rawStatus === 'new' || rawStatus === 'contacted' || rawStatus === 'skipped'
         ? rawStatus
         : undefined;
-    const leads = await store.listPhoneOutreachLeads(req.authUser!.id, statusFilter);
-    return { leads };
+    const [leads, profile] = await Promise.all([
+      store.listPhoneOutreachLeads(req.authUser!.id, statusFilter),
+      store.getProfile(req.authUser!),
+    ]);
+    return {
+      leads: leads.map((lead) => ({
+        ...lead,
+        whatsappUrl: buildPrefilledWhatsAppUrl({
+          phone: lead.phoneNumber,
+          lead,
+          profile,
+        }),
+      })),
+    };
   });
 
   app.post('/api/outreach/phone-leads/manual', { preHandler: [requireAuth] }, async (req, reply) => {

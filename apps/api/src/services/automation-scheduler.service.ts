@@ -1,17 +1,24 @@
 import crypto from 'node:crypto';
 import os from 'node:os';
+import { dispatchAllPushAlerts } from './alert-notifier.service.js';
 import type { BrowserAgentService } from './browser-agent.service.js';
 import { DEFAULT_AUTOMATION_TIMEZONE } from './data-store.helpers.js';
 import type { DataStoreService } from './data-store.service.js';
-import { sendDigestAlertEmail } from './digest-alert.service.js';
+import { crawlPublicAtsBoards, fetchPublicJobFeeds } from './discovery.service.js';
 import {
   createNodemailerTransport,
   type MailTransportFactory,
 } from './email-outreach.service.js';
-import { syncUserImapReplies, type ImapClientFactory } from './imap-sync.service.js';
+import { isInsidePreferredSendWindow, type MxResolver } from './email-safety.service.js';
+import {
+  syncJobAlertEmails,
+  syncUserImapReplies,
+  type ImapClientFactory,
+} from './imap-sync.service.js';
 import {
   buildAutomationRunReportPayload,
   draftAndStoreLeads,
+  runFollowUpBatch,
   sendOutreachBatch,
   type SendOutreachBatchResult,
 } from './outreach-runner.js';
@@ -150,6 +157,8 @@ export class AutomationSchedulerService {
   private readonly inFlightUsers = new Set<string>();
   private readonly transportFactory: MailTransportFactory;
   private readonly imapClientFactory?: ImapClientFactory;
+  private readonly fetchFn?: typeof fetch;
+  private readonly mxResolver?: MxResolver;
   private readonly nowFn: () => Date;
   readonly instanceId: string;
 
@@ -159,11 +168,15 @@ export class AutomationSchedulerService {
     options: {
       mailTransportFactory?: MailTransportFactory;
       imapClientFactory?: ImapClientFactory;
+      fetchFn?: typeof fetch;
+      mxResolver?: MxResolver;
       now?: () => Date;
     } = {},
   ) {
     this.transportFactory = options.mailTransportFactory ?? createNodemailerTransport;
     this.imapClientFactory = options.imapClientFactory;
+    this.fetchFn = options.fetchFn;
+    this.mxResolver = options.mxResolver;
     this.nowFn = options.now ?? (() => new Date());
     this.instanceId = `${os.hostname()}-${process.pid}-${crypto.randomUUID().slice(0, 8)}`;
   }
@@ -174,6 +187,14 @@ export class AutomationSchedulerService {
 
   getMailTransportFactory(): MailTransportFactory {
     return this.transportFactory;
+  }
+
+  getFetchFn(): typeof fetch | undefined {
+    return this.fetchFn;
+  }
+
+  getMxResolver(): MxResolver | undefined {
+    return this.mxResolver;
   }
 
   start(intervalMs = 60_000): void {
@@ -225,10 +246,19 @@ export class AutomationSchedulerService {
               { triggerType: 'scheduled', dateKey: local.dateKey },
             );
           } else if (action === 'apply') {
-            await this.runApplyPhase(
-              { id: user.id, email: user.email, accessToken: '' },
-              { triggerType: 'scheduled', dateKey: local.dateKey },
-            );
+            if (
+              isInsidePreferredSendWindow({
+                enabled: settings.sendWindowEnabled,
+                currentHour: local.hour,
+                startHour: settings.sendWindowStartHour,
+                endHour: settings.sendWindowEndHour,
+              })
+            ) {
+              await this.runApplyPhase(
+                { id: user.id, email: user.email, accessToken: '' },
+                { triggerType: 'scheduled', dateKey: local.dateKey },
+              );
+            }
           } else if (settings.imapSyncEnabled && settings.isConfigured) {
             const lastSyncMs = settings.lastImapSyncAt
               ? new Date(settings.lastImapSyncAt).getTime()
@@ -331,6 +361,136 @@ export class AutomationSchedulerService {
       }
     }
 
+    // Zero-CAPTCHA Discovery: Public ATS Boards (Greenhouse/Lever/Ashby)
+    if (settings.atsBoardTargets.length > 0) {
+      platformsScanned.push('company_ats');
+      const atsRes = await crawlPublicAtsBoards({
+        targets: settings.atsBoardTargets,
+        profile,
+        excludeEmails,
+        maxJobAgeDays: settings.maxJobAgeDays,
+        minExpectedInrLpa: settings.minExpectedInrLpa,
+        minExpectedUsdAnnual: settings.minExpectedUsdAnnual,
+        fetchFn: this.fetchFn,
+      });
+      if (atsRes.jobs.length > 0) {
+        await this.store.createJobs(
+          user,
+          atsRes.jobs.map((j) => ({
+            platform: j.platform,
+            title: j.title,
+            company: j.company,
+            location: j.location,
+            salary: j.salary,
+            jobUrl: j.jobUrl,
+            description: j.description,
+            status: 'queued' as const,
+          })),
+        );
+        const atsLeads = atsRes.jobs.flatMap((j) =>
+          j.emails.map((email) => ({
+            recipientEmail: email,
+            recipientName: '',
+            company: j.company,
+            role: j.title,
+            location: j.location,
+            contactPhone: '',
+            sourceUrl: j.jobUrl,
+            sourceSnippet: j.description.slice(0, 900),
+            sourceType: 'page_scan' as const,
+            platform: 'company_ats' as const,
+          })),
+        );
+        if (atsLeads.length > 0) {
+          emailsFound += atsLeads.length;
+          const drafted = await draftAndStoreLeads({ store: this.store, user, leads: atsLeads });
+          draftsAdded += drafted.added.length;
+          duplicatesSkipped += drafted.skippedDuplicates.length;
+        }
+      }
+      gateNotes.push(...atsRes.errors.slice(0, 5));
+    }
+
+    // Zero-CAPTCHA Discovery: Free Public Job Feeds
+    if (settings.publicFeedsEnabled.length > 0) {
+      const validFeeds = settings.publicFeedsEnabled.filter((f): f is 'hn_hiring' | 'arbeitnow' | 'remotive' | 'remoteok' =>
+        ['hn_hiring', 'arbeitnow', 'remotive', 'remoteok'].includes(f),
+      );
+      if (validFeeds.length > 0) {
+        platformsScanned.push('public_feeds');
+        const feedRes = await fetchPublicJobFeeds({
+          feeds: validFeeds,
+          profile,
+          excludeEmails,
+          maxJobAgeDays: settings.maxJobAgeDays,
+          minExpectedInrLpa: settings.minExpectedInrLpa,
+          minExpectedUsdAnnual: settings.minExpectedUsdAnnual,
+          fetchFn: this.fetchFn,
+        });
+        if (feedRes.jobs.length > 0) {
+          await this.store.createJobs(
+            user,
+            feedRes.jobs.map((j) => ({
+              platform: j.platform,
+              title: j.title,
+              company: j.company,
+              location: j.location,
+              salary: j.salary,
+              jobUrl: j.jobUrl,
+              description: j.description,
+              status: 'queued' as const,
+            })),
+          );
+        }
+        if (feedRes.emailLeads.length > 0) {
+          emailsFound += feedRes.emailLeads.length;
+          const drafted = await draftAndStoreLeads({
+            store: this.store,
+            user,
+            leads: feedRes.emailLeads,
+          });
+          draftsAdded += drafted.added.length;
+          duplicatesSkipped += drafted.skippedDuplicates.length;
+        }
+        gateNotes.push(...feedRes.errors.slice(0, 5));
+      }
+    }
+
+    // Zero-CAPTCHA Discovery: Job-Alert Email Inbox Parser (read-only IMAP)
+    if (settings.jobAlertImapEnabled && settings.isConfigured) {
+      platformsScanned.push('job_alerts_imap');
+      const alertRes = await syncJobAlertEmails({
+        store: this.store,
+        user,
+        imapClientFactory: this.imapClientFactory,
+      });
+      if (alertRes.jobs.length > 0) {
+        await this.store.createJobs(
+          user,
+          alertRes.jobs.map((j) => ({
+            platform: j.platform,
+            title: j.title,
+            company: j.company,
+            location: j.location,
+            salary: j.salary,
+            jobUrl: j.jobUrl,
+            description: j.description,
+            status: 'queued' as const,
+          })),
+        );
+      }
+      if (alertRes.directEmails.length > 0) {
+        emailsFound += alertRes.directEmails.length;
+        const drafted = await draftAndStoreLeads({
+          store: this.store,
+          user,
+          leads: alertRes.directEmails,
+        });
+        draftsAdded += drafted.added.length;
+        duplicatesSkipped += drafted.skippedDuplicates.length;
+      }
+    }
+
     return {
       dateKey,
       keywords,
@@ -356,7 +516,7 @@ export class AutomationSchedulerService {
       user.email,
     );
 
-    return sendOutreachBatch({
+    const batch = await sendOutreachBatch({
       store: this.store,
       user,
       transportFactory: this.transportFactory,
@@ -364,20 +524,35 @@ export class AutomationSchedulerService {
       forceIncludeDrafts: true,
       minMatchScore: options.minMatchScore,
       skipDelay: options.skipDelay,
+      mxResolver: this.mxResolver,
+      now: this.nowFn(),
     });
+    const settings = await this.store.getEmailOutreachSettingsView(user.id, user.email);
+    if (settings.followUpEnabled && settings.isConfigured) {
+      await runFollowUpBatch({
+        store: this.store,
+        user,
+        transportFactory: this.transportFactory,
+        skipDelay: options.skipDelay,
+        now: this.nowFn(),
+      }).catch((err) => {
+        console.error(`[ApplyPilot follow-up] user=${user.id} error:`, err);
+      });
+    }
+    return batch;
   }
 
   private async maybeSendDigest(user: AuthUser, report: AutomationRunReport): Promise<void> {
     try {
       const decrypted = await this.store.getDecryptedEmailOutreachSettings(user.id, user.email);
-      if (!decrypted.digestEmailEnabled || !decrypted.isConfigured) return;
-      await sendDigestAlertEmail({
+      await dispatchAllPushAlerts({
         settings: decrypted,
         report,
         transportFactory: this.transportFactory,
+        fetchFn: this.fetchFn,
       });
     } catch (err) {
-      console.error(`[ApplyPilot digest] user=${user.id} error:`, err);
+      console.error(`[ApplyPilot alerts] user=${user.id} error:`, err);
     }
   }
 

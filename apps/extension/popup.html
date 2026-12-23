@@ -1,0 +1,117 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>ApplyPilot Companion</title>
+    <style>
+      body {
+        width: 320px;
+        margin: 0;
+        padding: 14px;
+        font-family: system-ui, -apple-system, Segoe UI, Roboto, sans-serif;
+        font-size: 13px;
+        color: #18181b;
+        background: #ffffff;
+      }
+      h1 {
+        margin: 0 0 10px;
+        font-size: 15px;
+        font-weight: 700;
+      }
+      label {
+        display: block;
+        margin: 8px 0 3px;
+        font-size: 11px;
+        font-weight: 600;
+        color: #52525b;
+      }
+      input, select, button {
+        width: 100%;
+        box-sizing: border-box;
+        border-radius: 6px;
+        font-size: 12px;
+      }
+      input, select {
+        padding: 7px 8px;
+        border: 1px solid #d4d4d8;
+      }
+      .actions {
+        display: grid;
+        gap: 8px;
+        margin-top: 12px;
+      }
+      button {
+        padding: 9px 10px;
+        border: 0;
+        font-weight: 600;
+        cursor: pointer;
+        background: #18181b;
+        color: #ffffff;
+      }
+      button.secondary {
+        background: #f4f4f5;
+        color: #18181b;
+        border: 1px solid #d4d4d8;
+      }
+      button:disabled {
+        opacity: 0.6;
+        cursor: wait;
+      }
+      #status {
+        margin-top: 10px;
+        padding: 8px;
+        border-radius: 6px;
+        font-size: 12px;
+        line-height: 1.35;
+        display: none;
+        background: #f4f4f5;
+        color: #27272a;
+      }
+      #status.ok {
+        display: block;
+        background: #ecfdf5;
+        color: #065f46;
+        border: 1px solid #a7f3d0;
+      }
+      #status.err {
+        display: block;
+        background: #fef2f2;
+        color: #991b1b;
+        border: 1px solid #fecaca;
+      }
+    </style>
+  </head>
+  <body>
+    <h1>ApplyPilot Companion</h1>
+
+    <label for="apiUrl">ApplyPilot API URL</label>
+    <input id="apiUrl" type="url" placeholder="http://localhost:4000" />
+
+    <label for="token">Bearer Token</label>
+    <input id="token" type="password" placeholder="Paste your ApplyPilot access token" />
+
+    <label for="platform">Portal Platform</label>
+    <select id="platform">
+      <option value="linkedin">LinkedIn</option>
+      <option value="naukri">Naukri</option>
+      <option value="indeed">Indeed</option>
+      <option value="wellfound">Wellfound</option>
+      <option value="instahyre">Instahyre</option>
+      <option value="cutshort">Cutshort</option>
+      <option value="foundit">Foundit</option>
+      <option value="internshala">Internshala</option>
+      <option value="glassdoor">Glassdoor</option>
+      <option value="company_ats">Company ATS / Web</option>
+    </select>
+
+    <div class="actions">
+      <button id="syncCookiesBtn" type="button">1-Click Sync Active Tab Cookies</button>
+      <button id="sendPostBtn" class="secondary" type="button">Send Post / Selection to ApplyPilot</button>
+    </div>
+
+    <div id="status" role="status" aria-live="polite"></div>
+
+    <script src="popup.js"></script>
+  </body>
+</html>

@@ -2918,6 +2918,10 @@ test('postgres storageMode persists auth, profiles, resume BYTEA, portal session
       'phone_outreach_leads',
       'automation_run_reports',
       'automation_scheduler_locks',
+      'resume_variants',
+      'candidate_projects',
+      'linkedin_connections',
+      'call_recall_snapshots',
     ]);
 
     const health = await app.inject({ method: 'GET', url: '/api/health' });

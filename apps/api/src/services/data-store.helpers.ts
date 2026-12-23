@@ -9,20 +9,25 @@ import {
   type AutomationPhase,
   type AutomationRunReport,
   type AutomationTriggerType,
+  type CallRecallSnapshot,
   type CandidateProfile,
+  type CandidateProject,
   type EmailOutreachItem,
   type EmailOutreachSettingsView,
   type EmailOutreachSourceType,
   type EmailOutreachStatus,
+  type EmailReplyCategory,
   type EmailReplyStatus,
   type EmailSendMode,
   type JobOpening,
   type JobStatus,
+  type LinkedInConnection,
   type PhoneLeadStatus,
   type PhoneOutreachLead,
   type PlatformName,
   type ReportAppliedCompany,
   type ReportNotAppliedItem,
+  type ResumeVariant,
   type RunStatus,
 } from '../types.js';
 
@@ -341,6 +346,93 @@ export function normalizeReplyStatus(value: unknown): EmailReplyStatus {
   return value === 'replied' || value === 'bounced' ? value : 'none';
 }
 
+export function normalizeReplyCategory(value: unknown): EmailReplyCategory {
+  const allowed: readonly EmailReplyCategory[] = [
+    'none',
+    'replied',
+    'interview_invite',
+    'assessment',
+    'question',
+    'rejection',
+    'ooo',
+    'bounced',
+  ];
+  return allowed.includes(value as EmailReplyCategory) ? (value as EmailReplyCategory) : 'none';
+}
+
+export function mapResumeVariantRow(row: Record<string, unknown>): ResumeVariant {
+  return {
+    id: String(row.id ?? ''),
+    userId: String(row.user_id ?? ''),
+    label: String(row.label ?? ''),
+    targetRole: String(row.target_role ?? ''),
+    skills: normalizeStringArray(row.skills),
+    filename: String(row.filename ?? ''),
+    mimeType: String(row.mime_type ?? 'application/octet-stream'),
+    sizeBytes: Number(row.size_bytes ?? 0),
+    isDefault: Boolean(row.is_default),
+    createdAt: toIsoString(row.created_at),
+  };
+}
+
+export function mapCandidateProjectRow(row: Record<string, unknown>): CandidateProject {
+  return {
+    id: String(row.id ?? ''),
+    userId: String(row.user_id ?? ''),
+    name: String(row.name ?? ''),
+    url: String(row.url ?? ''),
+    description: String(row.description ?? ''),
+    tags: normalizeStringArray(row.tags),
+    createdAt: toIsoString(row.created_at),
+  };
+}
+
+export function mapLinkedInConnectionRow(row: Record<string, unknown>): LinkedInConnection {
+  return {
+    id: String(row.id ?? ''),
+    userId: String(row.user_id ?? ''),
+    fullName: String(row.full_name ?? ''),
+    company: String(row.company ?? ''),
+    companyNormalized: String(row.company_normalized ?? ''),
+    position: String(row.position ?? ''),
+    email: String(row.email ?? ''),
+    profileUrl: String(row.profile_url ?? ''),
+    connectedOn: String(row.connected_on ?? ''),
+    createdAt: toIsoString(row.created_at),
+  };
+}
+
+export function mapCallRecallSnapshotRow(row: Record<string, unknown>): CallRecallSnapshot {
+  return {
+    id: String(row.id ?? ''),
+    userId: String(row.user_id ?? ''),
+    outreachItemId: String(row.outreach_item_id ?? ''),
+    company: String(row.company ?? ''),
+    role: String(row.role ?? ''),
+    location: String(row.location ?? ''),
+    salaryText: String(row.salary_text ?? ''),
+    recruiterEmail: String(row.recruiter_email ?? ''),
+    contactPhone: String(row.contact_phone ?? ''),
+    sourceUrl: String(row.source_url ?? ''),
+    resumeUsed: String(row.resume_used ?? ''),
+    emailSubject: String(row.email_subject ?? ''),
+    emailBody: String(row.email_body ?? ''),
+    jdSnapshot: String(row.jd_snapshot ?? ''),
+    appliedAt: toIsoString(row.applied_at),
+  };
+}
+
+export const DEFAULT_FOLLOW_UP_TEMPLATE = [
+  '{{greeting}}',
+  '',
+  'Just gently following up on my application for {{role}}{{atCompany}} sent a few days ago.',
+  'I remain very interested in the team and would be glad to share any additional details or connect at your convenience.',
+  '',
+  'Best regards,',
+  '{{candidateName}}',
+  '{{contactLine}}',
+].join('\n');
+
 export function normalizeEmailSendMode(value: unknown): EmailSendMode {
   return value === 'auto' ? 'auto' : 'review';
 }
@@ -449,6 +541,28 @@ export function defaultEmailOutreachSettingsView(fallbackEmail = ''): EmailOutre
     imapSecure: true,
     lastImapSyncAt: null,
     minMatchScore: 0,
+    followUpEnabled: false,
+    followUpDays: 4,
+    maxFollowUps: 1,
+    followUpTemplate: DEFAULT_FOLLOW_UP_TEMPLATE,
+    warmupEnabled: false,
+    warmupStartCap: 5,
+    warmupStepPerDay: 3,
+    sendWindowEnabled: false,
+    sendWindowStartHour: 9,
+    sendWindowEndHour: 12,
+    preflightMxEnabled: true,
+    autoAttachCoverLetter: false,
+    autoPickResume: true,
+    minExpectedInrLpa: 0,
+    minExpectedUsdAnnual: 0,
+    maxJobAgeDays: 30,
+    atsBoardTargets: [],
+    publicFeedsEnabled: [],
+    jobAlertImapEnabled: false,
+    hasTelegramBotToken: false,
+    telegramChatId: '',
+    alertWebhookUrl: '',
     isConfigured: false,
     updatedAt: new Date().toISOString(),
   };
@@ -499,6 +613,28 @@ export function mapEmailOutreachSettingsView(
     imapSecure: row.imap_secure !== undefined ? Boolean(row.imap_secure) : true,
     lastImapSyncAt: row.last_imap_sync_at ? toIsoString(row.last_imap_sync_at) : null,
     minMatchScore: Math.max(0, Math.min(100, Number(row.min_match_score ?? 0) || 0)),
+    followUpEnabled: Boolean(row.follow_up_enabled),
+    followUpDays: Math.max(1, Math.min(30, Number(row.follow_up_days ?? 4) || 4)),
+    maxFollowUps: Math.max(1, Math.min(3, Number(row.max_follow_ups ?? 1) || 1)),
+    followUpTemplate: String(row.follow_up_template ?? '') || DEFAULT_FOLLOW_UP_TEMPLATE,
+    warmupEnabled: Boolean(row.warmup_enabled),
+    warmupStartCap: Math.max(1, Math.min(100, Number(row.warmup_start_cap ?? 5) || 5)),
+    warmupStepPerDay: Math.max(1, Math.min(50, Number(row.warmup_step_per_day ?? 3) || 3)),
+    sendWindowEnabled: Boolean(row.send_window_enabled),
+    sendWindowStartHour: Math.max(0, Math.min(23, row.send_window_start_hour !== undefined ? Number(row.send_window_start_hour) : 9)),
+    sendWindowEndHour: Math.max(0, Math.min(23, row.send_window_end_hour !== undefined ? Number(row.send_window_end_hour) : 12)),
+    preflightMxEnabled: row.preflight_mx_enabled !== undefined ? Boolean(row.preflight_mx_enabled) : true,
+    autoAttachCoverLetter: Boolean(row.auto_attach_cover_letter),
+    autoPickResume: row.auto_pick_resume !== undefined ? Boolean(row.auto_pick_resume) : true,
+    minExpectedInrLpa: Math.max(0, Number(row.min_expected_inr_lpa ?? 0) || 0),
+    minExpectedUsdAnnual: Math.max(0, Number(row.min_expected_usd_annual ?? 0) || 0),
+    maxJobAgeDays: Math.max(1, Math.min(180, Number(row.max_job_age_days ?? 30) || 30)),
+    atsBoardTargets: normalizeStringArray(row.ats_board_targets),
+    publicFeedsEnabled: normalizeStringArray(row.public_feeds_enabled),
+    jobAlertImapEnabled: Boolean(row.job_alert_imap_enabled),
+    hasTelegramBotToken: Boolean(decryptSecret(String(row.encrypted_telegram_bot_token ?? ''))),
+    telegramChatId: String(row.telegram_chat_id ?? ''),
+    alertWebhookUrl: String(row.alert_webhook_url ?? ''),
     isConfigured: Boolean(smtpHost && smtpUser && plainPass && fromEmail),
     updatedAt: toIsoString(row.updated_at),
   };
@@ -526,7 +662,15 @@ export function mapEmailOutreachItemRow(row: Record<string, unknown>): EmailOutr
     errorMessage: String(row.error_message ?? ''),
     messageId: String(row.message_id ?? ''),
     replyStatus: normalizeReplyStatus(row.reply_status),
+    replyCategory: normalizeReplyCategory(row.reply_category),
     replySnippet: String(row.reply_snippet ?? ''),
+    suggestedReply: String(row.suggested_reply ?? ''),
+    meetingUrl: String(row.meeting_url ?? ''),
+    interviewAt: row.interview_at ? toIsoString(row.interview_at) : null,
+    followUpCount: Number(row.follow_up_count ?? 0) || 0,
+    lastFollowUpAt: row.last_follow_up_at ? toIsoString(row.last_follow_up_at) : null,
+    resumeVariantId: String(row.resume_variant_id ?? ''),
+    coverLetterAttached: Boolean(row.cover_letter_attached),
     repliedAt: row.replied_at ? toIsoString(row.replied_at) : null,
     matchScore: Math.max(0, Math.min(100, Number(row.match_score ?? 0) || 0)),
     matchReasons: normalizeStringArray(row.match_reasons),

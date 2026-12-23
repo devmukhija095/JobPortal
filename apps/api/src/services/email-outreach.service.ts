@@ -60,6 +60,8 @@ export interface OutreachMailMessage {
   replyTo?: string;
   subject: string;
   text: string;
+  inReplyTo?: string;
+  references?: string | string[];
   attachments?: Array<{
     filename: string;
     content: Buffer;
@@ -696,6 +698,7 @@ export function renderOutreachTemplate(params: {
   location?: string;
   recipientName: string;
   sourceSnippet?: string;
+  projectsLine?: string;
 }): { subject: string; body: string; matchScore: number; matchReasons: string[] } {
   const role = params.role.trim() || 'this opportunity';
   const company = params.company.trim();
@@ -750,9 +753,11 @@ export function renderOutreachTemplate(params: {
     portfolioUrl: params.profile.portfolioUrl.trim(),
     linksLine,
     contactLine,
+    projectsLine: (params.projectsLine ?? '').trim(),
     postSnippet: (params.sourceSnippet ?? '').trim().slice(0, 300),
   };
 
+  const rawBodyTpl = params.templateBody?.trim() || DEFAULT_OUTREACH_BODY;
   const apply = (tpl: string) =>
     tpl.replace(/\{\{\s*([a-zA-Z0-9_]+)\s*\}\}/g, (_full, key: string) => replacements[key] ?? '');
 
@@ -760,10 +765,19 @@ export function renderOutreachTemplate(params: {
     apply(params.templateSubject?.trim() || DEFAULT_OUTREACH_SUBJECT),
     280,
   );
-  const body = apply(params.templateBody?.trim() || DEFAULT_OUTREACH_BODY)
+  let body = apply(rawBodyTpl)
     .replace(/\n{3,}/g, '\n\n')
-    .trim()
-    .slice(0, 6000);
+    .trim();
+
+  if (replacements.projectsLine && !/\{\{\s*projectsLine\s*\}\}/.test(rawBodyTpl)) {
+    const signoffIdx = body.search(/\n\n(?:best\s+regards|regards|warm\s+regards|sincerely|thanks)/i);
+    if (signoffIdx >= 0) {
+      body = `${body.slice(0, signoffIdx)}\n\n${replacements.projectsLine}${body.slice(signoffIdx)}`;
+    } else {
+      body = `${body}\n\n${replacements.projectsLine}`;
+    }
+  }
+  body = body.slice(0, 6000);
 
   return { subject, body, matchScore: match.score, matchReasons: match.reasons };
 }
@@ -786,6 +800,7 @@ export async function draftOutreachEmail(params: {
   location?: string;
   recipientName: string;
   sourceSnippet: string;
+  projectsLine?: string;
   forceLlm?: boolean;
 }): Promise<{ subject: string; body: string; usedLlm: boolean; matchScore: number; matchReasons: string[] }> {
   const base = renderOutreachTemplate({
@@ -797,6 +812,7 @@ export async function draftOutreachEmail(params: {
     location: params.location,
     recipientName: params.recipientName,
     sourceSnippet: params.sourceSnippet,
+    projectsLine: params.projectsLine,
   });
 
   const shouldUseLlm =
@@ -887,11 +903,18 @@ export async function sendSingleOutreachEmail(params: {
   to: string;
   subject: string;
   body: string;
+  inReplyTo?: string;
+  references?: string | string[];
   attachment?: {
     filename: string;
     content: Buffer;
     contentType?: string;
   } | null;
+  attachments?: Array<{
+    filename: string;
+    content: Buffer;
+    contentType?: string;
+  }>;
   transport: MailTransport;
 }): Promise<{ messageId?: string }> {
   const fromEmail = sanitizeHeaderValue(
@@ -908,16 +931,19 @@ export async function sendSingleOutreachEmail(params: {
     throw new Error('Missing sender or recipient email address.');
   }
 
-  const attachments =
-    params.attachment && params.attachment.content.length > 0
-      ? [
-          {
-            filename: sanitizeHeaderValue(params.attachment.filename || 'resume.pdf', 180),
-            content: params.attachment.content,
-            contentType: params.attachment.contentType || 'application/octet-stream',
-          },
-        ]
-      : undefined;
+  const rawAttachments =
+    params.attachments && params.attachments.length > 0
+      ? params.attachments
+      : params.attachment
+        ? [params.attachment]
+        : [];
+  const attachments = rawAttachments
+    .filter((att) => att && att.content.length > 0)
+    .map((att) => ({
+      filename: sanitizeHeaderValue(att.filename || 'attachment.pdf', 180),
+      content: att.content,
+      contentType: att.contentType || 'application/octet-stream',
+    }));
 
   return params.transport.sendMail({
     from: fromName ? `"${fromName}" <${fromEmail}>` : fromEmail,
@@ -925,7 +951,9 @@ export async function sendSingleOutreachEmail(params: {
     replyTo: fromEmail,
     subject: subject || 'Job Application',
     text: params.body,
-    attachments,
+    ...(params.inReplyTo ? { inReplyTo: sanitizeHeaderValue(params.inReplyTo, 280) } : {}),
+    ...(params.references ? { references: params.references } : {}),
+    attachments: attachments.length > 0 ? attachments : undefined,
   });
 }
 

@@ -1,0 +1,19 @@
+{
+  "manifest_version": 3,
+  "name": "ApplyPilot Companion",
+  "version": "1.0.0",
+  "description": "1-click session cookie sync and send hiring posts directly to your ApplyPilot outreach queue.",
+  "permissions": ["cookies", "activeTab", "storage", "scripting"],
+  "host_permissions": ["http://*/*", "https://*/*"],
+  "action": {
+    "default_popup": "popup.html",
+    "default_title": "ApplyPilot Companion"
+  },
+  "content_scripts": [
+    {
+      "matches": ["https://*/*", "http://*/*"],
+      "js": ["content.js"],
+      "run_at": "document_idle"
+    }
+  ]
+}

@@ -8,7 +8,8 @@ Canonical project instructions for coding agents (Antigravity, Cursor, Claude Co
 
 - **Web (`apps/web`, `@jobportal/web`)**: React 19, Vite 6, TypeScript, Tailwind CSS v4, `react-router-dom` v7, `motion`, `lucide-react`.
 - **API (`apps/api`, `@jobportal/api`)**: Fastify 5, TypeScript (ESM), Zod, Playwright, `nodemailer`, `pg`, `@supabase/supabase-js`, `@fastify/websocket`, `@fastify/multipart`, `@fastify/static`, `pdf-parse`, `mammoth`.
-- **Database (`supabase/migrations/`)**: 8 SQL migrations (`0001_initial_schema.sql` through `0008_upgrades_digest_imap_match_locks.sql`). PostgreSQL mode also auto-creates/updates schema on startup via `postgres-store.service.ts`.
+- **Database (`supabase/migrations/`)**: 9 SQL migrations (`0001_initial_schema.sql` through `0009_power_automation_suite.sql`). PostgreSQL mode also auto-creates/updates schema on startup via `postgres-store.service.ts`.
+- **Companion Extension (`apps/extension/`)**: Unpacked MV3 Chrome extension (1-click portal cookie sync + send hiring posts to ApplyPilot; API CORS allows `chrome-extension://` origins).
 - **Deploy**: `Dockerfile` (Node 22 + Playwright Chromium, serves built `apps/web/dist` from Fastify on `PORT=4000`) and `railway.json` (healthcheck `/api/health`).
 
 ## 2. Repository Map
@@ -25,6 +26,7 @@ Canonical project instructions for coding agents (Antigravity, Cursor, Claude Co
   - `agent.routes.ts` — `GET/PUT /api/agent/config`, `POST /api/agent/config/test`, `GET/POST /api/agent/training`, `DELETE /api/agent/training/:id`, `GET /api/agent/:platform/ws` (WebSocket), `POST/GET/PATCH/DELETE /api/agent/:platform/...`
   - `outreach.routes.ts` — `GET/PUT /api/outreach/settings`, `POST /api/outreach/settings/test`, `GET /api/outreach/items`, `POST /api/outreach/items/{manual,import-text,import-csv}`, `POST /api/outreach/scan`, `POST /api/outreach/items/:id/draft`, `PATCH/DELETE /api/outreach/items/:id`, `POST /api/outreach/send`, `POST /api/outreach/sync-replies`, `POST /api/outreach/digest/test`, `GET /api/outreach/phone-leads`, `POST /api/outreach/phone-leads/manual`, `PATCH/DELETE /api/outreach/phone-leads/:id`
   - `dashboard.routes.ts` — `GET /api/dashboard/summary` (date-wise email + portal applications, reports, phone leads, automation status), `PUT /api/automation/config`, `POST /api/automation/run`
+  - `power.routes.ts` — `POST /api/outreach/follow-ups/run`, `POST /api/outreach/verify-email`, `GET/POST/DELETE /api/resumes` (+ `/:id/download`), `GET/POST/DELETE /api/projects`, `POST /api/outreach/items/:id/cover-letter`, `POST /api/discovery/{ats,feeds,company-emails,check-link,job-alerts}`, `POST /api/qa/generate`, `GET /api/analytics/weekly`, `GET /api/recall`, `GET /api/interviews/:id/{calendar.ics,prep}`, `GET/POST /api/referrals` (+ `/import`, `/match`), `GET /api/action-sheet`, `POST /api/alerts/test`
 - Core services (`services/`):
   - `data-store.service.ts`, `postgres-store.service.ts`, `data-store.helpers.ts`
   - `platform-registry.ts` (14 platform definitions: `linkedin`, `workatastartup`, `instahyre`, `wellfound`, `cutshort`, `weekday`, `naukri`, `indeed`, `iimjobs`, `internshala`, `foundit`, `hirist`, `glassdoor`, `company_ats`)
@@ -41,7 +43,8 @@ Canonical project instructions for coding agents (Antigravity, Cursor, Claude Co
   - `outreach-runner.ts` (shared lead drafting with match scoring, capped/min-match/duplicate-guarded batch sending saving SMTP `messageId`, and run-report builder)
   - `automation-scheduler.service.ts` (per-account background scheduler enabled by toggle with DB-backed lease locks `automation_scheduler_locks`: scans in `scanStartHour`–`scanEndHour`, auto-applies after `scanEndHour`, sends optional digest/gate alerts, runs optional periodic IMAP reply sync; `buildApp` defaults `enableScheduler: false`, `server.ts` passes `enableScheduler: true`)
   - `resume-parser.service.ts`
-- Tests: `apps/api/src/__tests__/api.test.ts`, `apps/api/src/__tests__/email-outreach.test.ts`, `apps/api/src/__tests__/dashboard-automation.test.ts`, and `apps/api/src/__tests__/upgrades.test.ts` (Node built-in test runner via `tsx --test`).
+  - Power automation suite services: `email-safety.service.ts` (typo/MX pre-flight, warm-up ramp, send window, salary guardrail), `whatsapp-projects.service.ts` (pre-filled `wa.me` links, dynamic GitHub/project proof picker), `cover-letter-pdf.service.ts` (zero-dep PDF 1.4 cover letters), `reply-intelligence.service.ts` (reply classifier, suggested replies, RFC-5545 `.ics`, 1-page prep sheet), `alert-notifier.service.ts` (Telegram/webhook/email push alerts), `qa-pitch.service.ts` (universal Q&A memory + project pitch), `referral.service.ts` (LinkedIn `Connections.csv` parser + DM drafts), `discovery.service.ts` (SSRF-safe Greenhouse/Lever/Ashby crawlers, HN/Arbeitnow/Remotive/RemoteOK feeds, public hiring email finder, ghost-job link check, job-alert email parser), `analytics.service.ts` (weekly conversion insights + 5-min daily action sheet)
+- Tests: `apps/api/src/__tests__/api.test.ts`, `apps/api/src/__tests__/email-outreach.test.ts`, `apps/api/src/__tests__/dashboard-automation.test.ts`, `apps/api/src/__tests__/upgrades.test.ts`, and `apps/api/src/__tests__/power-suite.test.ts` (Node built-in test runner via `tsx --test`).
 
 ### Frontend (`apps/web/src/`)
 - Routes (`App.tsx`):

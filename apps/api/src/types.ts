@@ -358,6 +358,28 @@ export interface EmailOutreachSettingsStored {
   imapSecure: boolean;
   lastImapSyncAt: string | null;
   minMatchScore: number;
+  followUpEnabled: boolean;
+  followUpDays: number;
+  maxFollowUps: number;
+  followUpTemplate: string;
+  warmupEnabled: boolean;
+  warmupStartCap: number;
+  warmupStepPerDay: number;
+  sendWindowEnabled: boolean;
+  sendWindowStartHour: number;
+  sendWindowEndHour: number;
+  preflightMxEnabled: boolean;
+  autoAttachCoverLetter: boolean;
+  autoPickResume: boolean;
+  minExpectedInrLpa: number;
+  minExpectedUsdAnnual: number;
+  maxJobAgeDays: number;
+  atsBoardTargets: string[];
+  publicFeedsEnabled: string[];
+  jobAlertImapEnabled: boolean;
+  encryptedTelegramBotToken: string;
+  telegramChatId: string;
+  alertWebhookUrl: string;
   updatedAt: string;
 }
 
@@ -365,6 +387,69 @@ export type AutomationPhase = 'idle' | 'scanning' | 'applying' | 'completed' | '
 export type PhoneLeadStatus = 'new' | 'contacted' | 'skipped';
 export type AutomationTriggerType = 'scheduled' | 'manual_scan' | 'manual_apply' | 'manual_full';
 export type EmailReplyStatus = 'none' | 'replied' | 'bounced';
+export type EmailReplyCategory =
+  | 'none'
+  | 'replied'
+  | 'interview_invite'
+  | 'assessment'
+  | 'question'
+  | 'rejection'
+  | 'ooo'
+  | 'bounced';
+
+export interface ResumeVariant {
+  id: string;
+  userId: string;
+  label: string;
+  targetRole: string;
+  skills: string[];
+  filename: string;
+  mimeType: string;
+  sizeBytes: number;
+  isDefault: boolean;
+  createdAt: string;
+}
+
+export interface CandidateProject {
+  id: string;
+  userId: string;
+  name: string;
+  url: string;
+  description: string;
+  tags: string[];
+  createdAt: string;
+}
+
+export interface LinkedInConnection {
+  id: string;
+  userId: string;
+  fullName: string;
+  company: string;
+  companyNormalized: string;
+  position: string;
+  email: string;
+  profileUrl: string;
+  connectedOn: string;
+  createdAt: string;
+}
+
+export interface CallRecallSnapshot {
+  id: string;
+  userId: string;
+  outreachItemId: string;
+  company: string;
+  role: string;
+  location: string;
+  salaryText: string;
+  recruiterEmail: string;
+  contactPhone: string;
+  sourceUrl: string;
+  resumeUsed: string;
+  emailSubject: string;
+  emailBody: string;
+  jdSnapshot: string;
+  appliedAt: string;
+}
 
 export interface EmailOutreachSettingsView {
   smtpHost: string;
@@ -401,12 +486,35 @@ export interface EmailOutreachSettingsView {
   imapSecure: boolean;
   lastImapSyncAt: string | null;
   minMatchScore: number;
+  followUpEnabled: boolean;
+  followUpDays: number;
+  maxFollowUps: number;
+  followUpTemplate: string;
+  warmupEnabled: boolean;
+  warmupStartCap: number;
+  warmupStepPerDay: number;
+  sendWindowEnabled: boolean;
+  sendWindowStartHour: number;
+  sendWindowEndHour: number;
+  preflightMxEnabled: boolean;
+  autoAttachCoverLetter: boolean;
+  autoPickResume: boolean;
+  minExpectedInrLpa: number;
+  minExpectedUsdAnnual: number;
+  maxJobAgeDays: number;
+  atsBoardTargets: string[];
+  publicFeedsEnabled: string[];
+  jobAlertImapEnabled: boolean;
+  hasTelegramBotToken: boolean;
+  telegramChatId: string;
+  alertWebhookUrl: string;
   isConfigured: boolean;
   updatedAt: string;
 }
 
 export interface DecryptedEmailOutreachSettings extends EmailOutreachSettingsView {
   smtpPass: string;
+  telegramBotToken: string;
 }
 
 export interface EmailOutreachItem {
@@ -430,7 +538,15 @@ export interface EmailOutreachItem {
   errorMessage: string;
   messageId: string;
   replyStatus: EmailReplyStatus;
+  replyCategory?: EmailReplyCategory;
   replySnippet: string;
+  suggestedReply?: string;
+  meetingUrl?: string;
+  interviewAt?: string | null;
+  followUpCount?: number;
+  lastFollowUpAt?: string | null;
+  resumeVariantId?: string;
+  coverLetterAttached?: boolean;
   repliedAt: string | null;
   matchScore: number;
   matchReasons: string[];
@@ -533,6 +649,29 @@ export const UpdateEmailOutreachSettingsSchema = z.object({
   imapPort: z.coerce.number().int().min(1).max(65535).optional(),
   imapSecure: z.boolean().optional(),
   minMatchScore: z.coerce.number().int().min(0).max(100).optional(),
+  followUpEnabled: z.boolean().optional(),
+  followUpDays: z.coerce.number().int().min(1).max(30).optional(),
+  maxFollowUps: z.coerce.number().int().min(1).max(3).optional(),
+  followUpTemplate: z.string().max(4000).optional(),
+  warmupEnabled: z.boolean().optional(),
+  warmupStartCap: z.coerce.number().int().min(1).max(100).optional(),
+  warmupStepPerDay: z.coerce.number().int().min(1).max(50).optional(),
+  sendWindowEnabled: z.boolean().optional(),
+  sendWindowStartHour: z.coerce.number().int().min(0).max(23).optional(),
+  sendWindowEndHour: z.coerce.number().int().min(0).max(23).optional(),
+  preflightMxEnabled: z.boolean().optional(),
+  autoAttachCoverLetter: z.boolean().optional(),
+  autoPickResume: z.boolean().optional(),
+  minExpectedInrLpa: z.coerce.number().int().min(0).max(200).optional(),
+  minExpectedUsdAnnual: z.coerce.number().int().min(0).max(1000000).optional(),
+  maxJobAgeDays: z.coerce.number().int().min(1).max(180).optional(),
+  atsBoardTargets: z.array(z.string().trim().min(2).max(200)).max(30).optional(),
+  publicFeedsEnabled: z.array(z.enum(['hn_hiring', 'arbeitnow', 'remotive', 'remoteok'])).max(4).optional(),
+  jobAlertImapEnabled: z.boolean().optional(),
+  telegramBotToken: z.string().max(240).optional(),
+  clearTelegramToken: z.boolean().optional(),
+  telegramChatId: z.string().trim().max(80).optional(),
+  alertWebhookUrl: z.string().trim().max(500).optional(),
 });
 
 export const UpdateAutomationConfigSchema = z.object({
@@ -554,6 +693,29 @@ export const UpdateAutomationConfigSchema = z.object({
   imapPort: z.coerce.number().int().min(1).max(65535).optional(),
   imapSecure: z.boolean().optional(),
   minMatchScore: z.coerce.number().int().min(0).max(100).optional(),
+  followUpEnabled: z.boolean().optional(),
+  followUpDays: z.coerce.number().int().min(1).max(30).optional(),
+  maxFollowUps: z.coerce.number().int().min(1).max(3).optional(),
+  followUpTemplate: z.string().max(4000).optional(),
+  warmupEnabled: z.boolean().optional(),
+  warmupStartCap: z.coerce.number().int().min(1).max(100).optional(),
+  warmupStepPerDay: z.coerce.number().int().min(1).max(50).optional(),
+  sendWindowEnabled: z.boolean().optional(),
+  sendWindowStartHour: z.coerce.number().int().min(0).max(23).optional(),
+  sendWindowEndHour: z.coerce.number().int().min(0).max(23).optional(),
+  preflightMxEnabled: z.boolean().optional(),
+  autoAttachCoverLetter: z.boolean().optional(),
+  autoPickResume: z.boolean().optional(),
+  minExpectedInrLpa: z.coerce.number().int().min(0).max(200).optional(),
+  minExpectedUsdAnnual: z.coerce.number().int().min(0).max(1000000).optional(),
+  maxJobAgeDays: z.coerce.number().int().min(1).max(180).optional(),
+  atsBoardTargets: z.array(z.string().trim().min(2).max(200)).max(30).optional(),
+  publicFeedsEnabled: z.array(z.enum(['hn_hiring', 'arbeitnow', 'remotive', 'remoteok'])).max(4).optional(),
+  jobAlertImapEnabled: z.boolean().optional(),
+  telegramBotToken: z.string().max(240).optional(),
+  clearTelegramToken: z.boolean().optional(),
+  telegramChatId: z.string().trim().max(80).optional(),
+  alertWebhookUrl: z.string().trim().max(500).optional(),
 });
 
 export const RunAutomationSchema = z.object({

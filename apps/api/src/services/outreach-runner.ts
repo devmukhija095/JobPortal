@@ -1,12 +1,23 @@
+import { buildCoverLetterText, generateSimplePdfBuffer } from './cover-letter-pdf.service.js';
+import { DEFAULT_FOLLOW_UP_TEMPLATE } from './data-store.helpers.js';
 import type { DataStoreService } from './data-store.service.js';
 import {
   draftOutreachEmail,
   getStartOfUtcDayIso,
   normalizeEmailAddress,
+  renderOutreachTemplate,
   sendSingleOutreachEmail,
   type ExtractedOutreachLead,
   type MailTransportFactory,
 } from './email-outreach.service.js';
+import {
+  checkSalaryGuardrail,
+  computeEffectiveDailyCap,
+  parseSalaryEstimate,
+  verifyEmailPreflight,
+  type MxResolver,
+} from './email-safety.service.js';
+import { formatProjectsLine, pickRelevantProjects } from './whatsapp-projects.service.js';
 import type {
   AuthUser,
   AutomationRunReport,
@@ -15,10 +26,38 @@ import type {
   PhoneOutreachLead,
   ReportAppliedCompany,
   ReportNotAppliedItem,
+  ResumeVariant,
 } from '../types.js';
 
 function delayMs(ms: number): Promise<void> {
   return new Promise((resolve) => setTimeout(resolve, ms));
+}
+
+export function pickBestResumeVariant(
+  variants: ResumeVariant[],
+  jobText: string,
+): ResumeVariant | null {
+  if (variants.length === 0) return null;
+  const hay = jobText.toLowerCase();
+  let best: { variant: ResumeVariant; score: number } | null = null;
+  for (const variant of variants) {
+    let score = 0;
+    for (const skill of variant.skills ?? []) {
+      const clean = skill.trim().toLowerCase();
+      if (clean && hay.includes(clean)) score += 3;
+    }
+    for (const word of variant.targetRole
+      .toLowerCase()
+      .split(/[^a-z0-9+#.]+/)
+      .filter((w) => w.length >= 3)) {
+      if (hay.includes(word)) score += 2;
+    }
+    if (!best || score > best.score) {
+      best = { variant, score };
+    }
+  }
+  if (best && best.score > 0) return best.variant;
+  return variants.find((v) => v.isDefault) ?? null;
 }
 
 export async function draftAndStoreLeads(params: {
@@ -32,14 +71,21 @@ export async function draftAndStoreLeads(params: {
     return { added: [], skippedDuplicates: [] };
   }
 
-  const [settings, agentConfig, profile] = await Promise.all([
+  const [settings, agentConfig, profile, projects] = await Promise.all([
     params.store.getEmailOutreachSettingsView(params.user.id, params.user.email),
     params.store.getDecryptedAgentConfig(params.user.id),
     params.store.getProfile(params.user),
+    params.store.listCandidateProjects(params.user.id),
   ]);
 
   const drafted = [];
   for (const lead of params.leads) {
+    const matchedProjects = pickRelevantProjects({
+      projects,
+      jobText: `${lead.role} ${lead.company} ${lead.sourceSnippet}`,
+      limit: 2,
+    });
+    const projectsLine = formatProjectsLine(matchedProjects);
     const result = await draftOutreachEmail({
       settings,
       agentConfig,
@@ -49,6 +95,7 @@ export async function draftAndStoreLeads(params: {
       location: lead.location,
       recipientName: lead.recipientName,
       sourceSnippet: lead.sourceSnippet,
+      projectsLine,
       forceLlm: params.useLlm,
     });
     drafted.push({
@@ -89,31 +136,46 @@ export async function sendOutreachBatch(params: {
   forceIncludeDrafts?: boolean;
   minMatchScore?: number;
   skipDelay?: boolean;
+  mxResolver?: MxResolver;
+  now?: Date;
 }): Promise<SendOutreachBatchResult> {
   const settings = await params.store.getDecryptedEmailOutreachSettings(
     params.user.id,
     params.user.email,
   );
-  const sinceIso = getStartOfUtcDayIso();
+  const sinceIso = getStartOfUtcDayIso(params.now);
   let sentToday = await params.store.countSentEmailOutreachSince(params.user.id, sinceIso);
 
+  const allItems = await params.store.listEmailOutreachItems(params.user.id);
+  const sentTimestamps = allItems
+    .filter((item) => item.status === 'sent' && item.sentAt)
+    .map((item) => item.sentAt!)
+    .sort();
+  const warmup = computeEffectiveDailyCap({
+    dailyLimit: settings.dailyLimit,
+    warmupEnabled: settings.warmupEnabled,
+    warmupStartCap: settings.warmupStartCap,
+    warmupStepPerDay: settings.warmupStepPerDay,
+    firstSentAtIso: sentTimestamps[0] ?? null,
+    now: params.now,
+  });
+  const effectiveDailyLimit = warmup.effectiveCap;
+
   if (!settings.isConfigured) {
-    const items = await params.store.listEmailOutreachItems(params.user.id);
     return {
       sent: 0,
       failed: 0,
       skipped: 0,
       limitReached: false,
       sentToday,
-      dailyLimit: settings.dailyLimit,
-      items,
+      dailyLimit: effectiveDailyLimit,
+      items: allItems,
       appliedCompanies: [],
       notAppliedItems: [],
       error: 'Configure and save your SMTP email account first.',
     };
   }
 
-  const allItems = await params.store.listEmailOutreachItems(params.user.id);
   const idFilter = params.itemIds && params.itemIds.length > 0 ? new Set(params.itemIds) : null;
   const allowDrafts = Boolean(
     params.forceIncludeDrafts || (params.allowAutoDrafts && settings.sendMode === 'auto'),
@@ -136,16 +198,25 @@ export async function sendOutreachBatch(params: {
       sent: 0,
       failed: 0,
       skipped: 0,
-      limitReached: sentToday >= settings.dailyLimit,
+      limitReached: sentToday >= effectiveDailyLimit,
       sentToday,
-      dailyLimit: settings.dailyLimit,
+      dailyLimit: effectiveDailyLimit,
       items: allItems,
       appliedCompanies: [],
       notAppliedItems: [],
     };
   }
 
-  const resume = settings.attachResume ? await params.store.readResumeBuffer(params.user) : null;
+  const [defaultResume, resumeVariants, profile, projects] = await Promise.all([
+    settings.attachResume ? params.store.readResumeBuffer(params.user) : Promise.resolve(null),
+    settings.attachResume && settings.autoPickResume
+      ? params.store.listResumeVariants(params.user.id)
+      : Promise.resolve([] as ResumeVariant[]),
+    params.store.getProfile(params.user),
+    settings.autoAttachCoverLetter
+      ? params.store.listCandidateProjects(params.user.id)
+      : Promise.resolve([]),
+  ]);
   const alreadySentEmails = new Set(
     allItems
       .filter((item) => item.status === 'sent')
@@ -214,7 +285,56 @@ export async function sendOutreachBatch(params: {
         continue;
       }
 
-      if (sentToday >= settings.dailyLimit) {
+      if (settings.minExpectedInrLpa > 0 || settings.minExpectedUsdAnnual > 0) {
+        const salCheck = checkSalaryGuardrail({
+          text: `${item.role} ${item.sourceSnippet}`,
+          minExpectedInrLpa: settings.minExpectedInrLpa,
+          minExpectedUsdAnnual: settings.minExpectedUsdAnnual,
+        });
+        if (!salCheck.allowed) {
+          await params.store.updateEmailOutreachItem(params.user.id, item.id, {
+            status: 'skipped',
+            errorMessage: salCheck.reason,
+          });
+          skipped++;
+          notAppliedItems.push({
+            company: item.company || 'Unknown',
+            role: item.role,
+            location: item.location ?? '',
+            email: item.recipientEmail,
+            phone: item.contactPhone ?? '',
+            status: 'low_salary',
+            reason: salCheck.reason,
+          });
+          continue;
+        }
+      }
+
+      if (settings.preflightMxEnabled) {
+        const preflight = await verifyEmailPreflight(item.recipientEmail, {
+          checkMx: true,
+          mxResolver: params.mxResolver,
+        });
+        if (!preflight.ok) {
+          await params.store.updateEmailOutreachItem(params.user.id, item.id, {
+            status: 'skipped',
+            errorMessage: preflight.reason,
+          });
+          skipped++;
+          notAppliedItems.push({
+            company: item.company || 'Unknown',
+            role: item.role,
+            location: item.location ?? '',
+            email: item.recipientEmail,
+            phone: item.contactPhone ?? '',
+            status: 'invalid_email',
+            reason: preflight.reason,
+          });
+          continue;
+        }
+      }
+
+      if (sentToday >= effectiveDailyLimit) {
         limitReached = true;
         for (let j = i; j < candidates.length; j++) {
           const deferred = candidates[j]!;
@@ -225,7 +345,7 @@ export async function sendOutreachBatch(params: {
             email: deferred.recipientEmail,
             phone: deferred.contactPhone ?? '',
             status: 'deferred_cap',
-            reason: `Daily send limit (${settings.dailyLimit}) reached; queued for next run.`,
+            reason: `Daily send limit (${effectiveDailyLimit}) reached; queued for next run.`,
           });
         }
         break;
@@ -237,22 +357,69 @@ export async function sendOutreachBatch(params: {
       });
 
       try {
+        const chosenVariant =
+          settings.attachResume && settings.autoPickResume && resumeVariants.length > 0
+            ? pickBestResumeVariant(
+                resumeVariants,
+                `${item.role} ${item.company} ${item.sourceSnippet}`,
+              )
+            : null;
+        const chosenResume = chosenVariant
+          ? await params.store.readResumeVariantBuffer(params.user.id, chosenVariant.id)
+          : defaultResume;
+        const effectiveResume = chosenResume ?? defaultResume;
+        const resumeVariantId = chosenVariant && chosenResume ? chosenVariant.id : '';
+
+        const attachments: Array<{ filename: string; content: Buffer; contentType?: string }> = [];
+        if (effectiveResume) {
+          attachments.push({
+            filename: effectiveResume.filename,
+            content: effectiveResume.buffer,
+            contentType: effectiveResume.mimeType,
+          });
+        }
+
+        let coverLetterAttached = false;
+        if (settings.autoAttachCoverLetter) {
+          const matchedSkills = item.matchReasons
+            .find((r) => r.startsWith('Skills matched:'))
+            ?.replace('Skills matched:', '')
+            .split(',')
+            .map((s) => s.trim())
+            .filter(Boolean);
+          const relevantProjects = pickRelevantProjects({
+            projects,
+            jobText: `${item.role} ${item.company} ${item.sourceSnippet}`,
+            limit: 2,
+          });
+          const cl = buildCoverLetterText({
+            profile,
+            company: item.company,
+            role: item.role,
+            location: item.location,
+            recipientName: item.recipientName,
+            matchedSkills,
+            projects: relevantProjects,
+          });
+          const pdfBuf = generateSimplePdfBuffer({ title: cl.title, body: cl.body });
+          attachments.push({
+            filename: cl.filename,
+            content: pdfBuf,
+            contentType: 'application/pdf',
+          });
+          coverLetterAttached = true;
+        }
+
         const sendInfo = await sendSingleOutreachEmail({
           settings,
           to: item.recipientEmail,
           subject: item.subject,
           body: item.body,
-          attachment: resume
-            ? {
-                filename: resume.filename,
-                content: resume.buffer,
-                contentType: resume.mimeType,
-              }
-            : null,
+          attachments,
           transport,
         });
 
-        const sentAt = new Date().toISOString();
+        const sentAt = (params.now ?? new Date()).toISOString();
         alreadySentEmails.add(normEmail);
         sent++;
         sentToday++;
@@ -260,9 +427,29 @@ export async function sendOutreachBatch(params: {
           status: 'sent',
           sentAt,
           messageId: String(sendInfo?.messageId ?? ''),
-          attachedResumeName: resume?.filename ?? '',
+          attachedResumeName: effectiveResume?.filename ?? '',
+          resumeVariantId,
+          coverLetterAttached,
           errorMessage: '',
         });
+        const salaryText = parseSalaryEstimate(`${item.role} ${item.sourceSnippet}`)?.raw ?? '';
+        await params.store
+          .createCallRecallSnapshot(params.user.id, {
+            outreachItemId: item.id,
+            company: item.company || 'Unknown',
+            role: item.role,
+            location: item.location ?? '',
+            salaryText,
+            recruiterEmail: item.recipientEmail,
+            contactPhone: item.contactPhone ?? '',
+            sourceUrl: item.sourceUrl,
+            resumeUsed: effectiveResume?.filename ?? '',
+            emailSubject: item.subject,
+            emailBody: item.body,
+            jdSnapshot: item.sourceSnippet,
+            appliedAt: sentAt,
+          })
+          .catch(() => undefined);
         appliedCompanies.push({
           email: item.recipientEmail,
           company: item.company || 'Unknown',
@@ -271,7 +458,7 @@ export async function sendOutreachBatch(params: {
           platform: item.platform,
           sourceUrl: item.sourceUrl,
           sentAt,
-          resumeName: resume?.filename ?? '',
+          resumeName: effectiveResume?.filename ?? '',
         });
       } catch (err) {
         failed++;
@@ -295,7 +482,7 @@ export async function sendOutreachBatch(params: {
         !params.skipDelay &&
         settings.minDelaySeconds > 0 &&
         i < candidates.length - 1 &&
-        sentToday < settings.dailyLimit
+        sentToday < effectiveDailyLimit
       ) {
         await delayMs(settings.minDelaySeconds * 1000);
       }
@@ -311,10 +498,131 @@ export async function sendOutreachBatch(params: {
     skipped,
     limitReached,
     sentToday,
-    dailyLimit: settings.dailyLimit,
+    dailyLimit: effectiveDailyLimit,
     items: updatedItems,
     appliedCompanies,
     notAppliedItems,
+  };
+}
+
+export async function runFollowUpBatch(params: {
+  store: DataStoreService;
+  user: AuthUser;
+  transportFactory: MailTransportFactory;
+  force?: boolean;
+  skipDelay?: boolean;
+  now?: Date;
+}): Promise<{
+  sent: number;
+  failed: number;
+  eligible: number;
+  message: string;
+}> {
+  const settings = await params.store.getDecryptedEmailOutreachSettings(
+    params.user.id,
+    params.user.email,
+  );
+  if (!settings.isConfigured) {
+    return {
+      sent: 0,
+      failed: 0,
+      eligible: 0,
+      message: 'Configure and save your SMTP email account first.',
+    };
+  }
+  if (!params.force && !settings.followUpEnabled) {
+    return {
+      sent: 0,
+      failed: 0,
+      eligible: 0,
+      message: 'Auto-follow-ups are disabled in settings.',
+    };
+  }
+
+  const [allItems, profile] = await Promise.all([
+    params.store.listEmailOutreachItems(params.user.id),
+    params.store.getProfile(params.user),
+  ]);
+  const now = params.now ?? new Date();
+  const minElapsedMs = Math.max(1, settings.followUpDays) * 86_400_000;
+
+  const due = allItems.filter((item) => {
+    if (item.status !== 'sent') return false;
+    if (item.replyStatus !== 'none') return false;
+    if (!item.messageId) return false;
+    if ((item.followUpCount ?? 0) >= settings.maxFollowUps) return false;
+    const baseIso = item.lastFollowUpAt || item.sentAt;
+    if (!baseIso) return false;
+    const baseMs = new Date(baseIso).getTime();
+    if (Number.isNaN(baseMs)) return false;
+    return now.getTime() - baseMs >= minElapsedMs;
+  });
+
+  if (due.length === 0) {
+    return {
+      sent: 0,
+      failed: 0,
+      eligible: 0,
+      message: 'No unanswered sent emails are due for follow-up yet.',
+    };
+  }
+
+  const transport = params.transportFactory({
+    smtpHost: settings.smtpHost,
+    smtpPort: settings.smtpPort,
+    smtpSecure: settings.smtpSecure,
+    smtpUser: settings.smtpUser,
+    smtpPass: settings.smtpPass,
+  });
+
+  let sent = 0;
+  let failed = 0;
+  try {
+    for (let i = 0; i < due.length; i++) {
+      const item = due[i]!;
+      const followUpSubject = /^re:/i.test(item.subject) ? item.subject : `Re: ${item.subject}`;
+      const rendered = renderOutreachTemplate({
+        templateSubject: followUpSubject,
+        templateBody: settings.followUpTemplate || DEFAULT_FOLLOW_UP_TEMPLATE,
+        profile,
+        role: item.role,
+        company: item.company,
+        location: item.location,
+        recipientName: item.recipientName,
+        sourceSnippet: item.sourceSnippet,
+      });
+      try {
+        await sendSingleOutreachEmail({
+          settings,
+          to: item.recipientEmail,
+          subject: followUpSubject,
+          body: rendered.body,
+          inReplyTo: item.messageId,
+          references: item.messageId,
+          transport,
+        });
+        sent++;
+        await params.store.updateEmailOutreachItem(params.user.id, item.id, {
+          followUpCount: (item.followUpCount ?? 0) + 1,
+          lastFollowUpAt: now.toISOString(),
+        });
+      } catch {
+        failed++;
+      }
+
+      if (!params.skipDelay && settings.minDelaySeconds > 0 && i < due.length - 1) {
+        await delayMs(Math.min(settings.minDelaySeconds, 10) * 1000);
+      }
+    }
+  } finally {
+    transport.close?.();
+  }
+
+  return {
+    sent,
+    failed,
+    eligible: due.length,
+    message: `Sent ${sent} same-thread follow-up(s) (${failed} failed) out of ${due.length} due.`,
   };
 }
 

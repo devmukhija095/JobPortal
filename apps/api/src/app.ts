@@ -15,10 +15,12 @@ import { registerRunnerRoutes } from './routes/runner.routes.js';
 import { registerAgentRoutes } from './routes/agent.routes.js';
 import { registerOutreachRoutes } from './routes/outreach.routes.js';
 import { registerDashboardRoutes } from './routes/dashboard.routes.js';
+import { registerPowerRoutes } from './routes/power.routes.js';
 import { AutomationSchedulerService } from './services/automation-scheduler.service.js';
 import { BrowserAgentService } from './services/browser-agent.service.js';
 import { DataStoreService } from './services/data-store.service.js';
 import type { MailTransportFactory } from './services/email-outreach.service.js';
+import type { MxResolver } from './services/email-safety.service.js';
 import type { ImapClientFactory } from './services/imap-sync.service.js';
 import type { PgPoolLike } from './services/postgres-store.service.js';
 import { PlaywrightRunnerService } from './services/playwright-runner.service.js';
@@ -36,7 +38,8 @@ function isAllowedCorsOrigin(originHeader: string, requestHost: string): boolean
   if (!normalizedOrigin) return false;
   if (
     ALLOWED_WEB_ORIGINS.has(normalizedOrigin) ||
-    /^https?:\/\/(localhost|127\.0\.0\.1)(:\d+)?$/i.test(normalizedOrigin)
+    /^https?:\/\/(localhost|127\.0\.0\.1)(:\d+)?$/i.test(normalizedOrigin) ||
+    /^chrome-extension:\/\/[a-z0-9]{16,64}$/i.test(normalizedOrigin)
   ) {
     return true;
   }
@@ -56,6 +59,8 @@ export interface BuildAppOptions {
   webDistDir?: string;
   mailTransportFactory?: MailTransportFactory;
   imapClientFactory?: ImapClientFactory;
+  fetchFn?: typeof fetch;
+  mxResolver?: MxResolver;
   enableScheduler?: boolean;
 }
 
@@ -78,6 +83,8 @@ export async function buildApp(options: BuildAppOptions = {}): Promise<{
   const scheduler = new AutomationSchedulerService(store, agent, {
     mailTransportFactory: options.mailTransportFactory,
     imapClientFactory: options.imapClientFactory,
+    fetchFn: options.fetchFn,
+    mxResolver: options.mxResolver,
   });
 
   await app.register(websocket);
@@ -112,8 +119,15 @@ export async function buildApp(options: BuildAppOptions = {}): Promise<{
   registerOutreachRoutes(app, store, agent, {
     mailTransportFactory: options.mailTransportFactory,
     imapClientFactory: options.imapClientFactory,
+    mxResolver: options.mxResolver,
   });
   registerDashboardRoutes(app, store, scheduler);
+  registerPowerRoutes(app, store, scheduler, {
+    mailTransportFactory: options.mailTransportFactory,
+    imapClientFactory: options.imapClientFactory,
+    fetchFn: options.fetchFn,
+    mxResolver: options.mxResolver,
+  });
 
   if (options.enableScheduler) {
     scheduler.start();

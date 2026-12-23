@@ -37,6 +37,17 @@ SQL migrations for Supabase/PostgreSQL live in `supabase/migrations/`:
 - `0006_email_outreach.sql`
 - `0007_dashboard_automation_phone_leads.sql`
 - `0008_upgrades_digest_imap_match_locks.sql`
+- `0009_power_automation_suite.sql`
+
+## Power Automation Suite (Backend & Companion Extension)
+
+- **Auto-Follow-Up Sequences** (`POST /api/outreach/follow-ups/run`): replies in the **same email thread** (`In-Reply-To`/`References`) for unanswered sent emails.
+- **CAPTCHA-Free Discovery** (`/api/discovery/*`): public **Greenhouse / Lever / Ashby** ATS boards, **HN Who is Hiring / Arbeitnow / Remotive / RemoteOK** feeds, SSRF-safe company domain public hiring email finder, ghost-job/dead-link checker, and read-only **IMAP job-alert email parser**.
+- **Smarter, Safer Outreach**: pre-flight DNS/MX + domain typo catcher (`/api/outreach/verify-email`), warm-up daily cap ramp, preferred send window, salary band guardrail (INR LPA / USD), multi-resume auto-picker (`/api/resumes`), dynamic project/GitHub proof picker (`/api/projects`), and zero-dep **PDF cover letter** generator (`/api/outreach/items/:id/cover-letter`).
+- **Reply Intelligence & Alerts**: classifies replies (`interview_invite`, `assessment`, `question`, `rejection`, `ooo`, `bounced`), generates suggested reply drafts, pushes instant **Telegram / webhook / email** alerts (`/api/alerts/test`), and enriches phone leads with 1-click **WhatsApp (`wa.me`)** links.
+- **Universal Q&A & Weekly Analytics**: generates tailored Q&A memory + project pitches (`/api/qa/generate`) and response-rate breakdowns with optimization tips (`/api/analytics/weekly`).
+- **Post-Apply & Interview Autopilot**: auto-saved **Call Recall** snapshots (`/api/recall`), `.ics` calendar invites & 1-page prep sheets (`/api/interviews/:id/{calendar.ics,prep}`), LinkedIn `Connections.csv` referral matcher (`/api/referrals/*`), and a 5-minute **Daily Action Sheet** (`/api/action-sheet`).
+- **Chrome Companion Extension** (`apps/extension/`): unpacked MV3 popup for 1-click active-tab cookie sync and sending hiring posts straight to ApplyPilot.
 
 ## Prerequisites
 

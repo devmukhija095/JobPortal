@@ -16,7 +16,9 @@ import {
   type AutomationPhase,
   type AutomationRunReport,
   type AutomationTriggerType,
+  type CallRecallSnapshot,
   type CandidateProfile,
+  type CandidateProject,
   type DecryptedEmailOutreachSettings,
   type EmailOutreachItem,
   type EmailOutreachSettingsStored,
@@ -26,15 +28,18 @@ import {
   type EmailSendMode,
   type JobOpening,
   type JobStatus,
+  type LinkedInConnection,
   type PhoneLeadStatus,
   type PhoneOutreachLead,
   type PlatformConnection,
   type PlatformName,
   type ReportAppliedCompany,
   type ReportNotAppliedItem,
+  type ResumeVariant,
 } from '../types.js';
 import {
   DEFAULT_AUTOMATION_TIMEZONE,
+  DEFAULT_FOLLOW_UP_TEMPLATE,
   DEFAULT_OUTREACH_BODY,
   DEFAULT_OUTREACH_SUBJECT,
   decryptSecret,
@@ -43,12 +48,16 @@ import {
   encryptSecret,
   hashPassword,
   mapAutomationRunReportRow,
+  mapCallRecallSnapshotRow,
+  mapCandidateProjectRow,
   mapEmailOutreachItemRow,
   mapEmailOutreachSettingsView,
   mapEventRow,
   mapJobRow,
+  mapLinkedInConnectionRow,
   mapPhoneOutreachLeadRow,
   mapProfileRow,
+  mapResumeVariantRow,
   mapRunRow,
   mapTrainedAnswerRow,
   maskSecret,
@@ -57,6 +66,7 @@ import {
   normalizeEmailSendMode,
   normalizePlatform,
   normalizePlatformsArray,
+  normalizeReplyCategory,
   normalizeReplyStatus,
   normalizeStringArray,
   signAuthToken,
@@ -83,6 +93,10 @@ interface LocalSchedulerLock {
   expiresAt: string;
 }
 
+interface LocalResumeVariant extends ResumeVariant {
+  filePath: string;
+}
+
 interface LocalDbSchema {
   users: LocalUserRecord[];
   profiles: CandidateProfile[];
@@ -97,6 +111,10 @@ interface LocalDbSchema {
   phoneOutreachLeads?: PhoneOutreachLead[];
   automationRunReports?: AutomationRunReport[];
   schedulerLocks?: LocalSchedulerLock[];
+  resumeVariants?: LocalResumeVariant[];
+  candidateProjects?: CandidateProject[];
+  linkedinConnections?: LinkedInConnection[];
+  callRecallSnapshots?: CallRecallSnapshot[];
 }
 
 const EMPTY_DB: LocalDbSchema = {
@@ -113,6 +131,10 @@ const EMPTY_DB: LocalDbSchema = {
   phoneOutreachLeads: [],
   automationRunReports: [],
   schedulerLocks: [],
+  resumeVariants: [],
+  candidateProjects: [],
+  linkedinConnections: [],
+  callRecallSnapshots: [],
 };
 
 export class DataStoreService {
@@ -214,6 +236,10 @@ export class DataStoreService {
         phoneOutreachLeads: parsed.phoneOutreachLeads ?? [],
         automationRunReports: parsed.automationRunReports ?? [],
         schedulerLocks: parsed.schedulerLocks ?? [],
+        resumeVariants: parsed.resumeVariants ?? [],
+        candidateProjects: parsed.candidateProjects ?? [],
+        linkedinConnections: parsed.linkedinConnections ?? [],
+        callRecallSnapshots: parsed.callRecallSnapshots ?? [],
       };
     } catch {
       return structuredClone(EMPTY_DB);
@@ -1538,6 +1564,28 @@ export class DataStoreService {
       imapSecure: entry.imapSecure !== undefined ? Boolean(entry.imapSecure) : true,
       lastImapSyncAt: entry.lastImapSyncAt ?? null,
       minMatchScore: Math.max(0, Math.min(100, entry.minMatchScore ?? 0)),
+      followUpEnabled: Boolean(entry.followUpEnabled),
+      followUpDays: Math.max(1, Math.min(30, entry.followUpDays ?? 4)),
+      maxFollowUps: Math.max(1, Math.min(3, entry.maxFollowUps ?? 1)),
+      followUpTemplate: entry.followUpTemplate || DEFAULT_FOLLOW_UP_TEMPLATE,
+      warmupEnabled: Boolean(entry.warmupEnabled),
+      warmupStartCap: Math.max(1, Math.min(100, entry.warmupStartCap ?? 5)),
+      warmupStepPerDay: Math.max(1, Math.min(50, entry.warmupStepPerDay ?? 3)),
+      sendWindowEnabled: Boolean(entry.sendWindowEnabled),
+      sendWindowStartHour: Math.max(0, Math.min(23, entry.sendWindowStartHour ?? 9)),
+      sendWindowEndHour: Math.max(0, Math.min(23, entry.sendWindowEndHour ?? 12)),
+      preflightMxEnabled: entry.preflightMxEnabled !== undefined ? Boolean(entry.preflightMxEnabled) : true,
+      autoAttachCoverLetter: Boolean(entry.autoAttachCoverLetter),
+      autoPickResume: entry.autoPickResume !== undefined ? Boolean(entry.autoPickResume) : true,
+      minExpectedInrLpa: Math.max(0, entry.minExpectedInrLpa ?? 0),
+      minExpectedUsdAnnual: Math.max(0, entry.minExpectedUsdAnnual ?? 0),
+      maxJobAgeDays: Math.max(1, Math.min(180, entry.maxJobAgeDays ?? 30)),
+      atsBoardTargets: normalizeStringArray(entry.atsBoardTargets),
+      publicFeedsEnabled: normalizeStringArray(entry.publicFeedsEnabled),
+      jobAlertImapEnabled: Boolean(entry.jobAlertImapEnabled),
+      hasTelegramBotToken: Boolean(decryptSecret(entry.encryptedTelegramBotToken ?? '')),
+      telegramChatId: entry.telegramChatId ?? '',
+      alertWebhookUrl: entry.alertWebhookUrl ?? '',
       isConfigured: Boolean(entry.smtpHost && entry.smtpUser && plainPass && fromEmail),
       updatedAt: entry.updatedAt,
     };
@@ -1581,21 +1629,37 @@ export class DataStoreService {
         .select('*')
         .eq('user_id', userId)
         .maybeSingle();
-      if (!data) return { ...defaultEmailOutreachSettingsView(fallbackEmail), smtpPass: '' };
+      if (!data) {
+        return {
+          ...defaultEmailOutreachSettingsView(fallbackEmail),
+          smtpPass: '',
+          telegramBotToken: '',
+        };
+      }
       const view = mapEmailOutreachSettingsView(data as Record<string, unknown>);
       return {
         ...view,
         smtpPass: decryptSecret(String((data as Record<string, unknown>).encrypted_smtp_pass ?? '')),
+        telegramBotToken: decryptSecret(
+          String((data as Record<string, unknown>).encrypted_telegram_bot_token ?? ''),
+        ),
       };
     }
 
     const db = await this.readLocalDb();
     const entry = (db.emailOutreachSettings ?? []).find((s) => s.userId === userId);
-    if (!entry) return { ...defaultEmailOutreachSettingsView(fallbackEmail), smtpPass: '' };
+    if (!entry) {
+      return {
+        ...defaultEmailOutreachSettingsView(fallbackEmail),
+        smtpPass: '',
+        telegramBotToken: '',
+      };
+    }
     const view = this.mapLocalEmailOutreachSettingsView(entry, fallbackEmail);
     return {
       ...view,
       smtpPass: decryptSecret(entry.encryptedSmtpPass),
+      telegramBotToken: decryptSecret(entry.encryptedTelegramBotToken ?? ''),
     };
   }
 
@@ -1636,6 +1700,29 @@ export class DataStoreService {
       imapSecure?: boolean;
       lastImapSyncAt?: string | null;
       minMatchScore?: number;
+      followUpEnabled?: boolean;
+      followUpDays?: number;
+      maxFollowUps?: number;
+      followUpTemplate?: string;
+      warmupEnabled?: boolean;
+      warmupStartCap?: number;
+      warmupStepPerDay?: number;
+      sendWindowEnabled?: boolean;
+      sendWindowStartHour?: number;
+      sendWindowEndHour?: number;
+      preflightMxEnabled?: boolean;
+      autoAttachCoverLetter?: boolean;
+      autoPickResume?: boolean;
+      minExpectedInrLpa?: number;
+      minExpectedUsdAnnual?: number;
+      maxJobAgeDays?: number;
+      atsBoardTargets?: string[];
+      publicFeedsEnabled?: string[];
+      jobAlertImapEnabled?: boolean;
+      telegramBotToken?: string;
+      clearTelegramToken?: boolean;
+      telegramChatId?: string;
+      alertWebhookUrl?: string;
     },
     fallbackEmail = '',
   ): Promise<EmailOutreachSettingsView> {
@@ -1800,6 +1887,105 @@ export class DataStoreService {
           0,
           Math.min(100, input.minMatchScore ?? (Number(existing?.min_match_score ?? 0) || 0)),
         ),
+        follow_up_enabled:
+          input.followUpEnabled !== undefined
+            ? input.followUpEnabled
+            : Boolean(existing?.follow_up_enabled),
+        follow_up_days: Math.max(
+          1,
+          Math.min(30, input.followUpDays ?? (Number(existing?.follow_up_days ?? 4) || 4)),
+        ),
+        max_follow_ups: Math.max(
+          1,
+          Math.min(3, input.maxFollowUps ?? (Number(existing?.max_follow_ups ?? 1) || 1)),
+        ),
+        follow_up_template:
+          input.followUpTemplate !== undefined
+            ? input.followUpTemplate.trim() || DEFAULT_FOLLOW_UP_TEMPLATE
+            : String(existing?.follow_up_template ?? '') || DEFAULT_FOLLOW_UP_TEMPLATE,
+        warmup_enabled:
+          input.warmupEnabled !== undefined
+            ? input.warmupEnabled
+            : Boolean(existing?.warmup_enabled),
+        warmup_start_cap: Math.max(
+          1,
+          Math.min(100, input.warmupStartCap ?? (Number(existing?.warmup_start_cap ?? 5) || 5)),
+        ),
+        warmup_step_per_day: Math.max(
+          1,
+          Math.min(50, input.warmupStepPerDay ?? (Number(existing?.warmup_step_per_day ?? 3) || 3)),
+        ),
+        send_window_enabled:
+          input.sendWindowEnabled !== undefined
+            ? input.sendWindowEnabled
+            : Boolean(existing?.send_window_enabled),
+        send_window_start_hour: Math.max(
+          0,
+          Math.min(
+            23,
+            input.sendWindowStartHour ?? (existing ? Number(existing.send_window_start_hour ?? 9) : 9),
+          ),
+        ),
+        send_window_end_hour: Math.max(
+          0,
+          Math.min(
+            23,
+            input.sendWindowEndHour ?? (existing ? Number(existing.send_window_end_hour ?? 12) : 12),
+          ),
+        ),
+        preflight_mx_enabled:
+          input.preflightMxEnabled !== undefined
+            ? input.preflightMxEnabled
+            : existing
+              ? Boolean(existing.preflight_mx_enabled)
+              : true,
+        auto_attach_cover_letter:
+          input.autoAttachCoverLetter !== undefined
+            ? input.autoAttachCoverLetter
+            : Boolean(existing?.auto_attach_cover_letter),
+        auto_pick_resume:
+          input.autoPickResume !== undefined
+            ? input.autoPickResume
+            : existing
+              ? Boolean(existing.auto_pick_resume)
+              : true,
+        min_expected_inr_lpa: Math.max(
+          0,
+          input.minExpectedInrLpa ?? (Number(existing?.min_expected_inr_lpa ?? 0) || 0),
+        ),
+        min_expected_usd_annual: Math.max(
+          0,
+          input.minExpectedUsdAnnual ?? (Number(existing?.min_expected_usd_annual ?? 0) || 0),
+        ),
+        max_job_age_days: Math.max(
+          1,
+          Math.min(180, input.maxJobAgeDays ?? (Number(existing?.max_job_age_days ?? 30) || 30)),
+        ),
+        ats_board_targets:
+          input.atsBoardTargets !== undefined
+            ? normalizeStringArray(input.atsBoardTargets)
+            : normalizeStringArray(existing?.ats_board_targets),
+        public_feeds_enabled:
+          input.publicFeedsEnabled !== undefined
+            ? normalizeStringArray(input.publicFeedsEnabled)
+            : normalizeStringArray(existing?.public_feeds_enabled),
+        job_alert_imap_enabled:
+          input.jobAlertImapEnabled !== undefined
+            ? input.jobAlertImapEnabled
+            : Boolean(existing?.job_alert_imap_enabled),
+        encrypted_telegram_bot_token: input.clearTelegramToken
+          ? ''
+          : typeof input.telegramBotToken === 'string' && input.telegramBotToken.trim()
+            ? encryptSecret(input.telegramBotToken.trim())
+            : String(existing?.encrypted_telegram_bot_token ?? ''),
+        telegram_chat_id:
+          input.telegramChatId !== undefined
+            ? input.telegramChatId.trim()
+            : String(existing?.telegram_chat_id ?? ''),
+        alert_webhook_url:
+          input.alertWebhookUrl !== undefined
+            ? input.alertWebhookUrl.trim()
+            : String(existing?.alert_webhook_url ?? ''),
         updated_at: now,
       };
       const { error } = await sb.from('email_outreach_settings').upsert(payload);
@@ -1854,6 +2040,31 @@ export class DataStoreService {
           imapSecure: input.imapSecure ?? true,
           lastImapSyncAt: input.lastImapSyncAt ?? null,
           minMatchScore: Math.max(0, Math.min(100, input.minMatchScore ?? 0)),
+          followUpEnabled: input.followUpEnabled ?? false,
+          followUpDays: Math.max(1, Math.min(30, input.followUpDays ?? 4)),
+          maxFollowUps: Math.max(1, Math.min(3, input.maxFollowUps ?? 1)),
+          followUpTemplate: input.followUpTemplate?.trim() || DEFAULT_FOLLOW_UP_TEMPLATE,
+          warmupEnabled: input.warmupEnabled ?? false,
+          warmupStartCap: Math.max(1, Math.min(100, input.warmupStartCap ?? 5)),
+          warmupStepPerDay: Math.max(1, Math.min(50, input.warmupStepPerDay ?? 3)),
+          sendWindowEnabled: input.sendWindowEnabled ?? false,
+          sendWindowStartHour: Math.max(0, Math.min(23, input.sendWindowStartHour ?? 9)),
+          sendWindowEndHour: Math.max(0, Math.min(23, input.sendWindowEndHour ?? 12)),
+          preflightMxEnabled: input.preflightMxEnabled ?? true,
+          autoAttachCoverLetter: input.autoAttachCoverLetter ?? false,
+          autoPickResume: input.autoPickResume ?? true,
+          minExpectedInrLpa: Math.max(0, input.minExpectedInrLpa ?? 0),
+          minExpectedUsdAnnual: Math.max(0, input.minExpectedUsdAnnual ?? 0),
+          maxJobAgeDays: Math.max(1, Math.min(180, input.maxJobAgeDays ?? 30)),
+          atsBoardTargets: normalizeStringArray(input.atsBoardTargets),
+          publicFeedsEnabled: normalizeStringArray(input.publicFeedsEnabled),
+          jobAlertImapEnabled: input.jobAlertImapEnabled ?? false,
+          encryptedTelegramBotToken:
+            typeof input.telegramBotToken === 'string' && input.telegramBotToken.trim()
+              ? encryptSecret(input.telegramBotToken.trim())
+              : '',
+          telegramChatId: input.telegramChatId?.trim() ?? '',
+          alertWebhookUrl: input.alertWebhookUrl?.trim() ?? '',
           updatedAt: now,
         };
         list.push(entry);
@@ -1935,6 +2146,60 @@ export class DataStoreService {
         if (input.minMatchScore !== undefined) {
           entry.minMatchScore = Math.max(0, Math.min(100, input.minMatchScore));
         }
+        if (input.followUpEnabled !== undefined) entry.followUpEnabled = input.followUpEnabled;
+        if (input.followUpDays !== undefined) {
+          entry.followUpDays = Math.max(1, Math.min(30, input.followUpDays));
+        }
+        if (input.maxFollowUps !== undefined) {
+          entry.maxFollowUps = Math.max(1, Math.min(3, input.maxFollowUps));
+        }
+        if (input.followUpTemplate !== undefined) {
+          entry.followUpTemplate = input.followUpTemplate.trim() || DEFAULT_FOLLOW_UP_TEMPLATE;
+        }
+        if (input.warmupEnabled !== undefined) entry.warmupEnabled = input.warmupEnabled;
+        if (input.warmupStartCap !== undefined) {
+          entry.warmupStartCap = Math.max(1, Math.min(100, input.warmupStartCap));
+        }
+        if (input.warmupStepPerDay !== undefined) {
+          entry.warmupStepPerDay = Math.max(1, Math.min(50, input.warmupStepPerDay));
+        }
+        if (input.sendWindowEnabled !== undefined) entry.sendWindowEnabled = input.sendWindowEnabled;
+        if (input.sendWindowStartHour !== undefined) {
+          entry.sendWindowStartHour = Math.max(0, Math.min(23, input.sendWindowStartHour));
+        }
+        if (input.sendWindowEndHour !== undefined) {
+          entry.sendWindowEndHour = Math.max(0, Math.min(23, input.sendWindowEndHour));
+        }
+        if (input.preflightMxEnabled !== undefined) entry.preflightMxEnabled = input.preflightMxEnabled;
+        if (input.autoAttachCoverLetter !== undefined) {
+          entry.autoAttachCoverLetter = input.autoAttachCoverLetter;
+        }
+        if (input.autoPickResume !== undefined) entry.autoPickResume = input.autoPickResume;
+        if (input.minExpectedInrLpa !== undefined) {
+          entry.minExpectedInrLpa = Math.max(0, input.minExpectedInrLpa);
+        }
+        if (input.minExpectedUsdAnnual !== undefined) {
+          entry.minExpectedUsdAnnual = Math.max(0, input.minExpectedUsdAnnual);
+        }
+        if (input.maxJobAgeDays !== undefined) {
+          entry.maxJobAgeDays = Math.max(1, Math.min(180, input.maxJobAgeDays));
+        }
+        if (input.atsBoardTargets !== undefined) {
+          entry.atsBoardTargets = normalizeStringArray(input.atsBoardTargets);
+        }
+        if (input.publicFeedsEnabled !== undefined) {
+          entry.publicFeedsEnabled = normalizeStringArray(input.publicFeedsEnabled);
+        }
+        if (input.jobAlertImapEnabled !== undefined) {
+          entry.jobAlertImapEnabled = input.jobAlertImapEnabled;
+        }
+        if (input.clearTelegramToken) {
+          entry.encryptedTelegramBotToken = '';
+        } else if (typeof input.telegramBotToken === 'string' && input.telegramBotToken.trim()) {
+          entry.encryptedTelegramBotToken = encryptSecret(input.telegramBotToken.trim());
+        }
+        if (input.telegramChatId !== undefined) entry.telegramChatId = input.telegramChatId.trim();
+        if (input.alertWebhookUrl !== undefined) entry.alertWebhookUrl = input.alertWebhookUrl.trim();
         entry.updatedAt = now;
       }
 
@@ -2150,7 +2415,15 @@ export class DataStoreService {
         | 'errorMessage'
         | 'messageId'
         | 'replyStatus'
+        | 'replyCategory'
         | 'replySnippet'
+        | 'suggestedReply'
+        | 'meetingUrl'
+        | 'interviewAt'
+        | 'followUpCount'
+        | 'lastFollowUpAt'
+        | 'resumeVariantId'
+        | 'coverLetterAttached'
         | 'repliedAt'
         | 'matchScore'
         | 'matchReasons'
@@ -2181,7 +2454,19 @@ export class DataStoreService {
       if (patch.errorMessage !== undefined) updates.error_message = patch.errorMessage;
       if (patch.messageId !== undefined) updates.message_id = patch.messageId;
       if (patch.replyStatus !== undefined) updates.reply_status = normalizeReplyStatus(patch.replyStatus);
+      if (patch.replyCategory !== undefined) {
+        updates.reply_category = normalizeReplyCategory(patch.replyCategory);
+      }
       if (patch.replySnippet !== undefined) updates.reply_snippet = patch.replySnippet;
+      if (patch.suggestedReply !== undefined) updates.suggested_reply = patch.suggestedReply;
+      if (patch.meetingUrl !== undefined) updates.meeting_url = patch.meetingUrl;
+      if (patch.interviewAt !== undefined) updates.interview_at = patch.interviewAt;
+      if (patch.followUpCount !== undefined) updates.follow_up_count = patch.followUpCount;
+      if (patch.lastFollowUpAt !== undefined) updates.last_follow_up_at = patch.lastFollowUpAt;
+      if (patch.resumeVariantId !== undefined) updates.resume_variant_id = patch.resumeVariantId;
+      if (patch.coverLetterAttached !== undefined) {
+        updates.cover_letter_attached = patch.coverLetterAttached;
+      }
       if (patch.repliedAt !== undefined) updates.replied_at = patch.repliedAt;
       if (patch.matchScore !== undefined) {
         updates.match_score = Math.max(0, Math.min(100, Math.round(patch.matchScore)));
@@ -2218,7 +2503,19 @@ export class DataStoreService {
       if (patch.errorMessage !== undefined) item.errorMessage = patch.errorMessage;
       if (patch.messageId !== undefined) item.messageId = patch.messageId;
       if (patch.replyStatus !== undefined) item.replyStatus = normalizeReplyStatus(patch.replyStatus);
+      if (patch.replyCategory !== undefined) {
+        item.replyCategory = normalizeReplyCategory(patch.replyCategory);
+      }
       if (patch.replySnippet !== undefined) item.replySnippet = patch.replySnippet;
+      if (patch.suggestedReply !== undefined) item.suggestedReply = patch.suggestedReply;
+      if (patch.meetingUrl !== undefined) item.meetingUrl = patch.meetingUrl;
+      if (patch.interviewAt !== undefined) item.interviewAt = patch.interviewAt;
+      if (patch.followUpCount !== undefined) item.followUpCount = patch.followUpCount;
+      if (patch.lastFollowUpAt !== undefined) item.lastFollowUpAt = patch.lastFollowUpAt;
+      if (patch.resumeVariantId !== undefined) item.resumeVariantId = patch.resumeVariantId;
+      if (patch.coverLetterAttached !== undefined) {
+        item.coverLetterAttached = patch.coverLetterAttached;
+      }
       if (patch.repliedAt !== undefined) item.repliedAt = patch.repliedAt;
       if (patch.matchScore !== undefined) {
         item.matchScore = Math.max(0, Math.min(100, Math.round(patch.matchScore)));
@@ -2710,6 +3007,387 @@ export class DataStoreService {
     await this.mutateLocalDb((db) => {
       const locks = db.schedulerLocks ?? [];
       db.schedulerLocks = locks.filter((l) => !(l.lockKey === lockKey && l.ownerId === ownerId));
+    });
+  }
+
+  // ---- Multi-Resume Variants ----
+
+  async listResumeVariants(userId: string): Promise<ResumeVariant[]> {
+    if (this.mode === 'postgres') {
+      return this.postgres!.listResumeVariants(userId);
+    }
+    if (this.mode === 'supabase') {
+      const sb = this.createServiceSupabase();
+      const { data } = await sb
+        .from('resume_variants')
+        .select('id, user_id, label, target_role, skills, filename, mime_type, size_bytes, is_default, created_at')
+        .eq('user_id', userId)
+        .order('created_at', { ascending: false });
+      return (data ?? []).map((r) => mapResumeVariantRow(r as Record<string, unknown>));
+    }
+    const db = await this.readLocalDb();
+    return (db.resumeVariants ?? [])
+      .filter((v) => v.userId === userId)
+      .sort((a, b) => b.createdAt.localeCompare(a.createdAt))
+      .map(({ filePath: _fp, ...rest }) => rest);
+  }
+
+  async createResumeVariant(
+    userId: string,
+    input: {
+      label: string;
+      targetRole: string;
+      skills: string[];
+      filename: string;
+      mimeType: string;
+      buffer: Buffer;
+      isDefault?: boolean;
+    },
+  ): Promise<ResumeVariant> {
+    if (this.mode === 'postgres') {
+      return this.postgres!.createResumeVariant(userId, input);
+    }
+    const id = crypto.randomUUID();
+    const now = new Date().toISOString();
+
+    if (this.mode === 'supabase') {
+      const sb = this.createServiceSupabase();
+      const storagePath = `${userId}/variants/${id}_${input.filename.replace(/[^a-zA-Z0-9._-]/g, '_')}`;
+      await sb.storage
+        .from(env.SUPABASE_RESUME_BUCKET)
+        .upload(storagePath, input.buffer, { contentType: input.mimeType, upsert: true });
+      if (input.isDefault) {
+        await sb.from('resume_variants').update({ is_default: false }).eq('user_id', userId);
+      }
+      const { data, error } = await sb
+        .from('resume_variants')
+        .insert({
+          id,
+          user_id: userId,
+          label: input.label,
+          target_role: input.targetRole,
+          skills: normalizeStringArray(input.skills),
+          filename: storagePath,
+          mime_type: input.mimeType,
+          size_bytes: input.buffer.length,
+          is_default: Boolean(input.isDefault),
+          created_at: now,
+        })
+        .select('id, user_id, label, target_role, skills, filename, mime_type, size_bytes, is_default, created_at')
+        .single();
+      if (error) throw new Error(error.message);
+      return mapResumeVariantRow(data as Record<string, unknown>);
+    }
+
+    const dir = path.join(this.dataDir, 'resumes', userId, 'variants');
+    await fs.mkdir(dir, { recursive: true });
+    const safeName = `${id}_${input.filename.replace(/[^a-zA-Z0-9._-]/g, '_')}`;
+    const filePath = path.join(dir, safeName);
+    await fs.writeFile(filePath, input.buffer);
+
+    return this.mutateLocalDb((db) => {
+      const list = db.resumeVariants ?? (db.resumeVariants = []);
+      if (input.isDefault) {
+        for (const v of list) if (v.userId === userId) v.isDefault = false;
+      }
+      const rec: LocalResumeVariant = {
+        id,
+        userId,
+        label: input.label,
+        targetRole: input.targetRole,
+        skills: normalizeStringArray(input.skills),
+        filename: input.filename,
+        mimeType: input.mimeType,
+        sizeBytes: input.buffer.length,
+        isDefault: Boolean(input.isDefault),
+        createdAt: now,
+        filePath,
+      };
+      list.push(rec);
+      const { filePath: _fp, ...pub } = rec;
+      return pub;
+    });
+  }
+
+  async readResumeVariantBuffer(
+    userId: string,
+    variantId: string,
+  ): Promise<{ filename: string; mimeType: string; buffer: Buffer } | null> {
+    if (this.mode === 'postgres') {
+      return this.postgres!.readResumeVariantBuffer(userId, variantId);
+    }
+    if (this.mode === 'supabase') {
+      const sb = this.createServiceSupabase();
+      const { data } = await sb
+        .from('resume_variants')
+        .select('filename, mime_type')
+        .eq('user_id', userId)
+        .eq('id', variantId)
+        .maybeSingle();
+      if (!data?.filename) return null;
+      const dl = await sb.storage.from(env.SUPABASE_RESUME_BUCKET).download(String(data.filename));
+      if (!dl.data) return null;
+      const ab = await dl.data.arrayBuffer();
+      return {
+        filename: path.basename(String(data.filename)).replace(/^[a-f0-9-]+_/, ''),
+        mimeType: String(data.mime_type || 'application/octet-stream'),
+        buffer: Buffer.from(ab),
+      };
+    }
+    const db = await this.readLocalDb();
+    const rec = (db.resumeVariants ?? []).find((v) => v.userId === userId && v.id === variantId);
+    if (!rec) return null;
+    try {
+      const buffer = await fs.readFile(rec.filePath);
+      return { filename: rec.filename, mimeType: rec.mimeType, buffer };
+    } catch {
+      return null;
+    }
+  }
+
+  async deleteResumeVariant(userId: string, variantId: string): Promise<boolean> {
+    if (this.mode === 'postgres') {
+      return this.postgres!.deleteResumeVariant(userId, variantId);
+    }
+    if (this.mode === 'supabase') {
+      const sb = this.createServiceSupabase();
+      const { count } = await sb
+        .from('resume_variants')
+        .delete({ count: 'exact' })
+        .eq('user_id', userId)
+        .eq('id', variantId);
+      return (count ?? 0) > 0;
+    }
+    let removedPath = '';
+    const deleted = await this.mutateLocalDb((db) => {
+      const list = db.resumeVariants ?? [];
+      const found = list.find((v) => v.userId === userId && v.id === variantId);
+      if (!found) return false;
+      removedPath = found.filePath;
+      db.resumeVariants = list.filter((v) => !(v.userId === userId && v.id === variantId));
+      return true;
+    });
+    if (removedPath) await fs.unlink(removedPath).catch(() => undefined);
+    return deleted;
+  }
+
+  // ---- Candidate Projects ----
+
+  async listCandidateProjects(userId: string): Promise<CandidateProject[]> {
+    if (this.mode === 'postgres') {
+      return this.postgres!.listCandidateProjects(userId);
+    }
+    if (this.mode === 'supabase') {
+      const sb = this.createServiceSupabase();
+      const { data } = await sb
+        .from('candidate_projects')
+        .select('*')
+        .eq('user_id', userId)
+        .order('created_at', { ascending: false });
+      return (data ?? []).map((r) => mapCandidateProjectRow(r as Record<string, unknown>));
+    }
+    const db = await this.readLocalDb();
+    return (db.candidateProjects ?? [])
+      .filter((p) => p.userId === userId)
+      .sort((a, b) => b.createdAt.localeCompare(a.createdAt));
+  }
+
+  async createCandidateProject(
+    userId: string,
+    input: { name: string; url: string; description: string; tags: string[] },
+  ): Promise<CandidateProject> {
+    if (this.mode === 'postgres') {
+      return this.postgres!.createCandidateProject(userId, input);
+    }
+    const now = new Date().toISOString();
+    if (this.mode === 'supabase') {
+      const sb = this.createServiceSupabase();
+      const { data, error } = await sb
+        .from('candidate_projects')
+        .insert({
+          id: crypto.randomUUID(),
+          user_id: userId,
+          name: input.name,
+          url: input.url,
+          description: input.description,
+          tags: normalizeStringArray(input.tags),
+          created_at: now,
+        })
+        .select('*')
+        .single();
+      if (error) throw new Error(error.message);
+      return mapCandidateProjectRow(data as Record<string, unknown>);
+    }
+    return this.mutateLocalDb((db) => {
+      const list = db.candidateProjects ?? (db.candidateProjects = []);
+      const created: CandidateProject = {
+        id: crypto.randomUUID(),
+        userId,
+        name: input.name,
+        url: input.url,
+        description: input.description,
+        tags: normalizeStringArray(input.tags),
+        createdAt: now,
+      };
+      list.push(created);
+      return created;
+    });
+  }
+
+  async deleteCandidateProject(userId: string, id: string): Promise<boolean> {
+    if (this.mode === 'postgres') {
+      return this.postgres!.deleteCandidateProject(userId, id);
+    }
+    if (this.mode === 'supabase') {
+      const sb = this.createServiceSupabase();
+      const { count } = await sb
+        .from('candidate_projects')
+        .delete({ count: 'exact' })
+        .eq('user_id', userId)
+        .eq('id', id);
+      return (count ?? 0) > 0;
+    }
+    return this.mutateLocalDb((db) => {
+      const list = db.candidateProjects ?? [];
+      const before = list.length;
+      db.candidateProjects = list.filter((p) => !(p.userId === userId && p.id === id));
+      return db.candidateProjects.length !== before;
+    });
+  }
+
+  // ---- LinkedIn Connections (Referral-First Checker) ----
+
+  async listLinkedInConnections(userId: string): Promise<LinkedInConnection[]> {
+    if (this.mode === 'postgres') {
+      return this.postgres!.listLinkedInConnections(userId);
+    }
+    if (this.mode === 'supabase') {
+      const sb = this.createServiceSupabase();
+      const { data } = await sb
+        .from('linkedin_connections')
+        .select('*')
+        .eq('user_id', userId)
+        .order('created_at', { ascending: false })
+        .limit(2000);
+      return (data ?? []).map((r) => mapLinkedInConnectionRow(r as Record<string, unknown>));
+    }
+    const db = await this.readLocalDb();
+    return (db.linkedinConnections ?? []).filter((c) => c.userId === userId);
+  }
+
+  async replaceLinkedInConnections(
+    userId: string,
+    connections: Array<Omit<LinkedInConnection, 'id' | 'userId' | 'createdAt'>>,
+  ): Promise<number> {
+    if (this.mode === 'postgres') {
+      return this.postgres!.replaceLinkedInConnections(userId, connections);
+    }
+    const now = new Date().toISOString();
+    if (this.mode === 'supabase') {
+      const sb = this.createServiceSupabase();
+      await sb.from('linkedin_connections').delete().eq('user_id', userId);
+      const rows = connections.slice(0, 2000).map((c) => ({
+        id: crypto.randomUUID(),
+        user_id: userId,
+        full_name: c.fullName,
+        company: c.company,
+        company_normalized: c.companyNormalized,
+        position: c.position,
+        email: c.email,
+        profile_url: c.profileUrl,
+        connected_on: c.connectedOn,
+        created_at: now,
+      }));
+      if (rows.length > 0) await sb.from('linkedin_connections').insert(rows);
+      return rows.length;
+    }
+    return this.mutateLocalDb((db) => {
+      const keep = (db.linkedinConnections ?? []).filter((c) => c.userId !== userId);
+      const added: LinkedInConnection[] = connections.slice(0, 2000).map((c) => ({
+        id: crypto.randomUUID(),
+        userId,
+        ...c,
+        createdAt: now,
+      }));
+      db.linkedinConnections = [...keep, ...added];
+      return added.length;
+    });
+  }
+
+  // ---- Call Recall Snapshots ----
+
+  async listCallRecallSnapshots(userId: string, query = ''): Promise<CallRecallSnapshot[]> {
+    if (this.mode === 'postgres') {
+      return this.postgres!.listCallRecallSnapshots(userId, query);
+    }
+    const q = query.trim().toLowerCase();
+    let all: CallRecallSnapshot[];
+    if (this.mode === 'supabase') {
+      const sb = this.createServiceSupabase();
+      const { data } = await sb
+        .from('call_recall_snapshots')
+        .select('*')
+        .eq('user_id', userId)
+        .order('applied_at', { ascending: false })
+        .limit(200);
+      all = (data ?? []).map((r) => mapCallRecallSnapshotRow(r as Record<string, unknown>));
+    } else {
+      const db = await this.readLocalDb();
+      all = (db.callRecallSnapshots ?? [])
+        .filter((s) => s.userId === userId)
+        .sort((a, b) => b.appliedAt.localeCompare(a.appliedAt))
+        .slice(0, 200);
+    }
+    if (!q) return all;
+    return all.filter((s) =>
+      `${s.company} ${s.role} ${s.recruiterEmail} ${s.contactPhone} ${s.location}`
+        .toLowerCase()
+        .includes(q),
+    );
+  }
+
+  async createCallRecallSnapshot(
+    userId: string,
+    snap: Omit<CallRecallSnapshot, 'id' | 'userId'>,
+  ): Promise<CallRecallSnapshot> {
+    if (this.mode === 'postgres') {
+      return this.postgres!.createCallRecallSnapshot(userId, snap);
+    }
+    if (this.mode === 'supabase') {
+      const sb = this.createServiceSupabase();
+      const { data, error } = await sb
+        .from('call_recall_snapshots')
+        .insert({
+          id: crypto.randomUUID(),
+          user_id: userId,
+          outreach_item_id: snap.outreachItemId,
+          company: snap.company,
+          role: snap.role,
+          location: snap.location,
+          salary_text: snap.salaryText,
+          recruiter_email: snap.recruiterEmail,
+          contact_phone: snap.contactPhone,
+          source_url: snap.sourceUrl,
+          resume_used: snap.resumeUsed,
+          email_subject: snap.emailSubject,
+          email_body: snap.emailBody,
+          jd_snapshot: snap.jdSnapshot,
+          applied_at: snap.appliedAt,
+        })
+        .select('*')
+        .single();
+      if (error) throw new Error(error.message);
+      return mapCallRecallSnapshotRow(data as Record<string, unknown>);
+    }
+    return this.mutateLocalDb((db) => {
+      const list = db.callRecallSnapshots ?? (db.callRecallSnapshots = []);
+      const created: CallRecallSnapshot = { id: crypto.randomUUID(), userId, ...snap };
+      list.push(created);
+      if (list.length > 500) {
+        list.sort((a, b) => b.appliedAt.localeCompare(a.appliedAt));
+        list.length = 500;
+      }
+      return created;
     });
   }
 }

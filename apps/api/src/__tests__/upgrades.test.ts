@@ -271,6 +271,7 @@ test('end-to-end upgrades: minMatchScore filter, morning digest alert, IMAP repl
     dataDir,
     mailTransportFactory: transportFactory,
     imapClientFactory,
+    mxResolver: async () => [{ exchange: 'mx.mock.local', priority: 10 }],
   });
 
   try {

@@ -11,7 +11,9 @@ import {
   type AutomationPhase,
   type AutomationRunReport,
   type AutomationTriggerType,
+  type CallRecallSnapshot,
   type CandidateProfile,
+  type CandidateProject,
   type DecryptedEmailOutreachSettings,
   type EmailOutreachItem,
   type EmailOutreachSettingsView,
@@ -20,15 +22,18 @@ import {
   type EmailSendMode,
   type JobOpening,
   type JobStatus,
+  type LinkedInConnection,
   type PhoneLeadStatus,
   type PhoneOutreachLead,
   type PlatformConnection,
   type PlatformName,
   type ReportAppliedCompany,
   type ReportNotAppliedItem,
+  type ResumeVariant,
 } from '../types.js';
 import {
   DEFAULT_AUTOMATION_TIMEZONE,
+  DEFAULT_FOLLOW_UP_TEMPLATE,
   DEFAULT_OUTREACH_BODY,
   DEFAULT_OUTREACH_SUBJECT,
   decryptSecret,
@@ -37,12 +42,16 @@ import {
   encryptSecret,
   hashPassword,
   mapAutomationRunReportRow,
+  mapCallRecallSnapshotRow,
+  mapCandidateProjectRow,
   mapEmailOutreachItemRow,
   mapEmailOutreachSettingsView,
   mapEventRow,
   mapJobRow,
+  mapLinkedInConnectionRow,
   mapPhoneOutreachLeadRow,
   mapProfileRow,
+  mapResumeVariantRow,
   mapRunRow,
   mapTrainedAnswerRow,
   maskSecret,
@@ -51,6 +60,7 @@ import {
   normalizeEmailSendMode,
   normalizePlatform,
   normalizePlatformsArray,
+  normalizeReplyCategory,
   normalizeReplyStatus,
   normalizeStringArray,
   signAuthToken,
@@ -335,6 +345,93 @@ const SCHEMA_STATEMENTS = [
     expires_at timestamptz NOT NULL,
     updated_at timestamptz NOT NULL DEFAULT now()
   )`,
+  `ALTER TABLE public.email_outreach_settings
+     ADD COLUMN IF NOT EXISTS follow_up_enabled boolean NOT NULL DEFAULT false,
+     ADD COLUMN IF NOT EXISTS follow_up_days integer NOT NULL DEFAULT 4,
+     ADD COLUMN IF NOT EXISTS max_follow_ups integer NOT NULL DEFAULT 1,
+     ADD COLUMN IF NOT EXISTS follow_up_template text NOT NULL DEFAULT '',
+     ADD COLUMN IF NOT EXISTS warmup_enabled boolean NOT NULL DEFAULT false,
+     ADD COLUMN IF NOT EXISTS warmup_start_cap integer NOT NULL DEFAULT 5,
+     ADD COLUMN IF NOT EXISTS warmup_step_per_day integer NOT NULL DEFAULT 3,
+     ADD COLUMN IF NOT EXISTS send_window_enabled boolean NOT NULL DEFAULT false,
+     ADD COLUMN IF NOT EXISTS send_window_start_hour integer NOT NULL DEFAULT 9,
+     ADD COLUMN IF NOT EXISTS send_window_end_hour integer NOT NULL DEFAULT 12,
+     ADD COLUMN IF NOT EXISTS preflight_mx_enabled boolean NOT NULL DEFAULT true,
+     ADD COLUMN IF NOT EXISTS auto_attach_cover_letter boolean NOT NULL DEFAULT false,
+     ADD COLUMN IF NOT EXISTS auto_pick_resume boolean NOT NULL DEFAULT true,
+     ADD COLUMN IF NOT EXISTS min_expected_inr_lpa integer NOT NULL DEFAULT 0,
+     ADD COLUMN IF NOT EXISTS min_expected_usd_annual integer NOT NULL DEFAULT 0,
+     ADD COLUMN IF NOT EXISTS max_job_age_days integer NOT NULL DEFAULT 30,
+     ADD COLUMN IF NOT EXISTS ats_board_targets text[] NOT NULL DEFAULT '{}',
+     ADD COLUMN IF NOT EXISTS public_feeds_enabled text[] NOT NULL DEFAULT '{}',
+     ADD COLUMN IF NOT EXISTS job_alert_imap_enabled boolean NOT NULL DEFAULT false,
+     ADD COLUMN IF NOT EXISTS encrypted_telegram_bot_token text NOT NULL DEFAULT '',
+     ADD COLUMN IF NOT EXISTS telegram_chat_id text NOT NULL DEFAULT '',
+     ADD COLUMN IF NOT EXISTS alert_webhook_url text NOT NULL DEFAULT ''`,
+  `ALTER TABLE public.email_outreach_items
+     ADD COLUMN IF NOT EXISTS reply_category text NOT NULL DEFAULT 'none',
+     ADD COLUMN IF NOT EXISTS suggested_reply text NOT NULL DEFAULT '',
+     ADD COLUMN IF NOT EXISTS meeting_url text NOT NULL DEFAULT '',
+     ADD COLUMN IF NOT EXISTS interview_at timestamptz,
+     ADD COLUMN IF NOT EXISTS follow_up_count integer NOT NULL DEFAULT 0,
+     ADD COLUMN IF NOT EXISTS last_follow_up_at timestamptz,
+     ADD COLUMN IF NOT EXISTS resume_variant_id text NOT NULL DEFAULT '',
+     ADD COLUMN IF NOT EXISTS cover_letter_attached boolean NOT NULL DEFAULT false`,
+  `CREATE TABLE IF NOT EXISTS public.resume_variants (
+    id uuid PRIMARY KEY,
+    user_id uuid NOT NULL REFERENCES public.app_users(id) ON DELETE CASCADE,
+    label text NOT NULL,
+    target_role text NOT NULL DEFAULT '',
+    skills text[] NOT NULL DEFAULT '{}',
+    filename text NOT NULL,
+    mime_type text NOT NULL DEFAULT 'application/octet-stream',
+    size_bytes integer NOT NULL DEFAULT 0,
+    file_data bytea,
+    is_default boolean NOT NULL DEFAULT false,
+    created_at timestamptz NOT NULL DEFAULT now()
+  )`,
+  `CREATE TABLE IF NOT EXISTS public.candidate_projects (
+    id uuid PRIMARY KEY,
+    user_id uuid NOT NULL REFERENCES public.app_users(id) ON DELETE CASCADE,
+    name text NOT NULL,
+    url text NOT NULL,
+    description text NOT NULL DEFAULT '',
+    tags text[] NOT NULL DEFAULT '{}',
+    created_at timestamptz NOT NULL DEFAULT now()
+  )`,
+  `CREATE TABLE IF NOT EXISTS public.linkedin_connections (
+    id uuid PRIMARY KEY,
+    user_id uuid NOT NULL REFERENCES public.app_users(id) ON DELETE CASCADE,
+    full_name text NOT NULL,
+    company text NOT NULL,
+    company_normalized text NOT NULL,
+    position text NOT NULL DEFAULT '',
+    email text NOT NULL DEFAULT '',
+    profile_url text NOT NULL DEFAULT '',
+    connected_on text NOT NULL DEFAULT '',
+    created_at timestamptz NOT NULL DEFAULT now()
+  )`,
+  `CREATE INDEX IF NOT EXISTS linkedin_connections_user_comp_idx
+   ON public.linkedin_connections (user_id, company_normalized)`,
+  `CREATE TABLE IF NOT EXISTS public.call_recall_snapshots (
+    id uuid PRIMARY KEY,
+    user_id uuid NOT NULL REFERENCES public.app_users(id) ON DELETE CASCADE,
+    outreach_item_id text NOT NULL DEFAULT '',
+    company text NOT NULL DEFAULT '',
+    role text NOT NULL DEFAULT '',
+    location text NOT NULL DEFAULT '',
+    salary_text text NOT NULL DEFAULT '',
+    recruiter_email text NOT NULL DEFAULT '',
+    contact_phone text NOT NULL DEFAULT '',
+    source_url text NOT NULL DEFAULT '',
+    resume_used text NOT NULL DEFAULT '',
+    email_subject text NOT NULL DEFAULT '',
+    email_body text NOT NULL DEFAULT '',
+    jd_snapshot text NOT NULL DEFAULT '',
+    applied_at timestamptz NOT NULL DEFAULT now()
+  )`,
+  `CREATE INDEX IF NOT EXISTS call_recall_user_applied_idx
+   ON public.call_recall_snapshots (user_id, applied_at DESC)`,
 ];
 
 function resolvePoolConfig(databaseUrl: string): PoolConfig {
@@ -1196,12 +1293,17 @@ export class PostgresStoreService {
       [userId],
     );
     if (!res.rows[0]) {
-      return { ...defaultEmailOutreachSettingsView(fallbackEmail), smtpPass: '' };
+      return {
+        ...defaultEmailOutreachSettingsView(fallbackEmail),
+        smtpPass: '',
+        telegramBotToken: '',
+      };
     }
     const view = mapEmailOutreachSettingsView(res.rows[0]);
     return {
       ...view,
       smtpPass: decryptSecret(String(res.rows[0].encrypted_smtp_pass ?? '')),
+      telegramBotToken: decryptSecret(String(res.rows[0].encrypted_telegram_bot_token ?? '')),
     };
   }
 
@@ -1242,6 +1344,29 @@ export class PostgresStoreService {
       imapSecure?: boolean;
       lastImapSyncAt?: string | null;
       minMatchScore?: number;
+      followUpEnabled?: boolean;
+      followUpDays?: number;
+      maxFollowUps?: number;
+      followUpTemplate?: string;
+      warmupEnabled?: boolean;
+      warmupStartCap?: number;
+      warmupStepPerDay?: number;
+      sendWindowEnabled?: boolean;
+      sendWindowStartHour?: number;
+      sendWindowEndHour?: number;
+      preflightMxEnabled?: boolean;
+      autoAttachCoverLetter?: boolean;
+      autoPickResume?: boolean;
+      minExpectedInrLpa?: number;
+      minExpectedUsdAnnual?: number;
+      maxJobAgeDays?: number;
+      atsBoardTargets?: string[];
+      publicFeedsEnabled?: string[];
+      jobAlertImapEnabled?: boolean;
+      telegramBotToken?: string;
+      clearTelegramToken?: boolean;
+      telegramChatId?: string;
+      alertWebhookUrl?: string;
     },
     fallbackEmail = '',
   ): Promise<EmailOutreachSettingsView> {
@@ -1474,6 +1599,59 @@ export class PostgresStoreService {
         now,
       ],
     );
+    const extSets: string[] = [];
+    const extVals: unknown[] = [userId];
+    const addExt = (col: string, val: unknown) => {
+      if (val !== undefined) {
+        extVals.push(val);
+        extSets.push(`${col} = $${extVals.length}`);
+      }
+    };
+    addExt('follow_up_enabled', input.followUpEnabled);
+    addExt('follow_up_days', input.followUpDays);
+    addExt('max_follow_ups', input.maxFollowUps);
+    if (input.followUpTemplate !== undefined) {
+      addExt('follow_up_template', input.followUpTemplate.trim() || DEFAULT_FOLLOW_UP_TEMPLATE);
+    }
+    addExt('warmup_enabled', input.warmupEnabled);
+    addExt('warmup_start_cap', input.warmupStartCap);
+    addExt('warmup_step_per_day', input.warmupStepPerDay);
+    addExt('send_window_enabled', input.sendWindowEnabled);
+    addExt('send_window_start_hour', input.sendWindowStartHour);
+    addExt('send_window_end_hour', input.sendWindowEndHour);
+    addExt('preflight_mx_enabled', input.preflightMxEnabled);
+    addExt('auto_attach_cover_letter', input.autoAttachCoverLetter);
+    addExt('auto_pick_resume', input.autoPickResume);
+    addExt('min_expected_inr_lpa', input.minExpectedInrLpa);
+    addExt('min_expected_usd_annual', input.minExpectedUsdAnnual);
+    addExt('max_job_age_days', input.maxJobAgeDays);
+    addExt(
+      'ats_board_targets',
+      input.atsBoardTargets !== undefined ? normalizeStringArray(input.atsBoardTargets) : undefined,
+    );
+    addExt(
+      'public_feeds_enabled',
+      input.publicFeedsEnabled !== undefined ? normalizeStringArray(input.publicFeedsEnabled) : undefined,
+    );
+    addExt('job_alert_imap_enabled', input.jobAlertImapEnabled);
+    if (input.clearTelegramToken) {
+      addExt('encrypted_telegram_bot_token', '');
+    } else if (typeof input.telegramBotToken === 'string' && input.telegramBotToken.trim()) {
+      addExt('encrypted_telegram_bot_token', encryptSecret(input.telegramBotToken.trim()));
+    }
+    addExt('telegram_chat_id', input.telegramChatId?.trim());
+    addExt('alert_webhook_url', input.alertWebhookUrl?.trim());
+
+    if (extSets.length > 0) {
+      const updatedExt = await this.pool.query(
+        `UPDATE public.email_outreach_settings SET ${extSets.join(', ')} WHERE user_id = $1 RETURNING *`,
+        extVals,
+      );
+      if (updatedExt.rows[0]) {
+        return mapEmailOutreachSettingsView(updatedExt.rows[0]);
+      }
+    }
+
     return mapEmailOutreachSettingsView(saved.rows[0]);
   }
 
@@ -1605,7 +1783,15 @@ export class PostgresStoreService {
         | 'errorMessage'
         | 'messageId'
         | 'replyStatus'
+        | 'replyCategory'
         | 'replySnippet'
+        | 'suggestedReply'
+        | 'meetingUrl'
+        | 'interviewAt'
+        | 'followUpCount'
+        | 'lastFollowUpAt'
+        | 'resumeVariantId'
+        | 'coverLetterAttached'
         | 'repliedAt'
         | 'matchScore'
         | 'matchReasons'
@@ -1635,7 +1821,15 @@ export class PostgresStoreService {
     add('error_message', patch.errorMessage);
     add('message_id', patch.messageId);
     add('reply_status', patch.replyStatus !== undefined ? normalizeReplyStatus(patch.replyStatus) : undefined);
+    add('reply_category', patch.replyCategory !== undefined ? normalizeReplyCategory(patch.replyCategory) : undefined);
     add('reply_snippet', patch.replySnippet);
+    add('suggested_reply', patch.suggestedReply);
+    add('meeting_url', patch.meetingUrl);
+    add('interview_at', patch.interviewAt);
+    add('follow_up_count', patch.followUpCount);
+    add('last_follow_up_at', patch.lastFollowUpAt);
+    add('resume_variant_id', patch.resumeVariantId);
+    add('cover_letter_attached', patch.coverLetterAttached);
     add('replied_at', patch.repliedAt);
     add(
       'match_score',
@@ -1916,5 +2110,215 @@ export class PostgresStoreService {
       'DELETE FROM public.automation_scheduler_locks WHERE lock_key = $1 AND owner_id = $2',
       [lockKey, ownerId],
     );
+  }
+
+  // ---- Multi-Resume Variants ----
+
+  async listResumeVariants(userId: string): Promise<ResumeVariant[]> {
+    await this.ensureReady();
+    const res = await this.pool.query(
+      'SELECT id, user_id, label, target_role, skills, filename, mime_type, size_bytes, is_default, created_at FROM public.resume_variants WHERE user_id = $1 ORDER BY created_at DESC',
+      [userId],
+    );
+    return res.rows.map((r) => mapResumeVariantRow(r));
+  }
+
+  async createResumeVariant(
+    userId: string,
+    input: {
+      label: string;
+      targetRole: string;
+      skills: string[];
+      filename: string;
+      mimeType: string;
+      buffer: Buffer;
+      isDefault?: boolean;
+    },
+  ): Promise<ResumeVariant> {
+    await this.ensureReady();
+    if (input.isDefault) {
+      await this.pool.query('UPDATE public.resume_variants SET is_default = false WHERE user_id = $1', [userId]);
+    }
+    const res = await this.pool.query(
+      `INSERT INTO public.resume_variants (
+        id, user_id, label, target_role, skills, filename, mime_type, size_bytes, file_data, is_default, created_at
+      ) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11)
+      RETURNING id, user_id, label, target_role, skills, filename, mime_type, size_bytes, is_default, created_at`,
+      [
+        crypto.randomUUID(),
+        userId,
+        input.label,
+        input.targetRole,
+        normalizeStringArray(input.skills),
+        input.filename,
+        input.mimeType,
+        input.buffer.length,
+        input.buffer,
+        Boolean(input.isDefault),
+        new Date().toISOString(),
+      ],
+    );
+    return mapResumeVariantRow(res.rows[0]);
+  }
+
+  async readResumeVariantBuffer(
+    userId: string,
+    variantId: string,
+  ): Promise<{ filename: string; mimeType: string; buffer: Buffer } | null> {
+    await this.ensureReady();
+    const res = await this.pool.query<{ filename: string; mime_type: string; file_data: Buffer }>(
+      'SELECT filename, mime_type, file_data FROM public.resume_variants WHERE user_id = $1 AND id = $2 LIMIT 1',
+      [userId, variantId],
+    );
+    if (!res.rows[0]?.file_data) return null;
+    return {
+      filename: String(res.rows[0].filename),
+      mimeType: String(res.rows[0].mime_type || 'application/octet-stream'),
+      buffer: Buffer.isBuffer(res.rows[0].file_data)
+        ? res.rows[0].file_data
+        : Buffer.from(res.rows[0].file_data),
+    };
+  }
+
+  async deleteResumeVariant(userId: string, variantId: string): Promise<boolean> {
+    await this.ensureReady();
+    const res = await this.pool.query(
+      'DELETE FROM public.resume_variants WHERE user_id = $1 AND id = $2',
+      [userId, variantId],
+    );
+    return (res.rowCount ?? 0) > 0;
+  }
+
+  // ---- Candidate Projects (Dynamic Proof Picker) ----
+
+  async listCandidateProjects(userId: string): Promise<CandidateProject[]> {
+    await this.ensureReady();
+    const res = await this.pool.query(
+      'SELECT * FROM public.candidate_projects WHERE user_id = $1 ORDER BY created_at DESC',
+      [userId],
+    );
+    return res.rows.map((r) => mapCandidateProjectRow(r));
+  }
+
+  async createCandidateProject(
+    userId: string,
+    input: { name: string; url: string; description: string; tags: string[] },
+  ): Promise<CandidateProject> {
+    await this.ensureReady();
+    const res = await this.pool.query(
+      `INSERT INTO public.candidate_projects (id, user_id, name, url, description, tags, created_at)
+       VALUES ($1,$2,$3,$4,$5,$6,$7) RETURNING *`,
+      [
+        crypto.randomUUID(),
+        userId,
+        input.name,
+        input.url,
+        input.description,
+        normalizeStringArray(input.tags),
+        new Date().toISOString(),
+      ],
+    );
+    return mapCandidateProjectRow(res.rows[0]);
+  }
+
+  async deleteCandidateProject(userId: string, id: string): Promise<boolean> {
+    await this.ensureReady();
+    const res = await this.pool.query(
+      'DELETE FROM public.candidate_projects WHERE user_id = $1 AND id = $2',
+      [userId, id],
+    );
+    return (res.rowCount ?? 0) > 0;
+  }
+
+  // ---- LinkedIn Connections (Referral-First Checker) ----
+
+  async listLinkedInConnections(userId: string): Promise<LinkedInConnection[]> {
+    await this.ensureReady();
+    const res = await this.pool.query(
+      'SELECT * FROM public.linkedin_connections WHERE user_id = $1 ORDER BY created_at DESC LIMIT 2000',
+      [userId],
+    );
+    return res.rows.map((r) => mapLinkedInConnectionRow(r));
+  }
+
+  async replaceLinkedInConnections(
+    userId: string,
+    connections: Array<Omit<LinkedInConnection, 'id' | 'userId' | 'createdAt'>>,
+  ): Promise<number> {
+    await this.ensureReady();
+    await this.pool.query('DELETE FROM public.linkedin_connections WHERE user_id = $1', [userId]);
+    const now = new Date().toISOString();
+    let count = 0;
+    for (const c of connections.slice(0, 2000)) {
+      await this.pool.query(
+        `INSERT INTO public.linkedin_connections (
+          id, user_id, full_name, company, company_normalized, position, email, profile_url, connected_on, created_at
+        ) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10)`,
+        [
+          crypto.randomUUID(),
+          userId,
+          c.fullName,
+          c.company,
+          c.companyNormalized,
+          c.position,
+          c.email,
+          c.profileUrl,
+          c.connectedOn,
+          now,
+        ],
+      );
+      count++;
+    }
+    return count;
+  }
+
+  // ---- Call Recall Snapshots ----
+
+  async listCallRecallSnapshots(userId: string, query = ''): Promise<CallRecallSnapshot[]> {
+    await this.ensureReady();
+    const q = query.trim().toLowerCase();
+    const res = await this.pool.query(
+      'SELECT * FROM public.call_recall_snapshots WHERE user_id = $1 ORDER BY applied_at DESC LIMIT 200',
+      [userId],
+    );
+    const all = res.rows.map((r) => mapCallRecallSnapshotRow(r));
+    if (!q) return all;
+    return all.filter((s) =>
+      `${s.company} ${s.role} ${s.recruiterEmail} ${s.contactPhone} ${s.location}`
+        .toLowerCase()
+        .includes(q),
+    );
+  }
+
+  async createCallRecallSnapshot(
+    userId: string,
+    snap: Omit<CallRecallSnapshot, 'id' | 'userId'>,
+  ): Promise<CallRecallSnapshot> {
+    await this.ensureReady();
+    const res = await this.pool.query(
+      `INSERT INTO public.call_recall_snapshots (
+        id, user_id, outreach_item_id, company, role, location, salary_text,
+        recruiter_email, contact_phone, source_url, resume_used, email_subject,
+        email_body, jd_snapshot, applied_at
+      ) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15) RETURNING *`,
+      [
+        crypto.randomUUID(),
+        userId,
+        snap.outreachItemId,
+        snap.company,
+        snap.role,
+        snap.location,
+        snap.salaryText,
+        snap.recruiterEmail,
+        snap.contactPhone,
+        snap.sourceUrl,
+        snap.resumeUsed,
+        snap.emailSubject,
+        snap.emailBody,
+        snap.jdSnapshot,
+        snap.appliedAt,
+      ],
+    );
+    return mapCallRecallSnapshotRow(res.rows[0]);
   }
 }

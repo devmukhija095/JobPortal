@@ -304,6 +304,7 @@ test('Email outreach API flow: encrypted SMTP, import, dedupe, resume attachment
     logger: false,
     dataDir: tmpDir,
     mailTransportFactory: () => mock.transport,
+    mxResolver: async () => [{ exchange: 'mx.mock.local', priority: 10 }],
   });
 
   try {

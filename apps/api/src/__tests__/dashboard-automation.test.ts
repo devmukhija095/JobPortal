@@ -194,6 +194,7 @@ test('dashboard, 4 AM automation toggle, run reports, and phone-only leads work 
     logger: false,
     dataDir,
     mailTransportFactory: transportFactory,
+    mxResolver: async () => [{ exchange: 'mx.mock.local', priority: 10 }],
     enableScheduler: false,
   });
 

@@ -1,7 +1,12 @@
 import { ImapFlow } from 'imapflow';
 import type { AuthUser, EmailOutreachItem } from '../types.js';
 import type { DataStoreService } from './data-store.service.js';
-import { normalizeEmailAddress } from './email-outreach.service.js';
+import { parseJobAlertEmails, type DiscoveredJobItem } from './discovery.service.js';
+import {
+  normalizeEmailAddress,
+  type ExtractedOutreachLead,
+} from './email-outreach.service.js';
+import { classifyReplyAndSuggest } from './reply-intelligence.service.js';
 
 export interface ImapConfigDefaults {
   host: string;
@@ -280,6 +285,7 @@ export async function syncUserImapReplies(params: {
       message: 'No sent outreach emails to check yet.',
     };
   }
+  const profile = await params.store.getProfile(params.user);
 
   const factory = params.imapClientFactory ?? createImapflowClientFactory();
   const client = factory({
@@ -316,9 +322,22 @@ export async function syncUserImapReplies(params: {
       if (prev === 'replied' && outcome.kind === 'bounced') continue;
       if (prev === outcome.kind) continue;
 
+      const classified = classifyReplyAndSuggest({
+        subject: msg.subject,
+        snippet: outcome.snippet,
+        isBounce: outcome.kind === 'bounced',
+        item: outcome.item,
+        profile,
+        referenceDate: msg.date,
+      });
+
       await params.store.updateEmailOutreachItem(params.user.id, outcome.item.id, {
         replyStatus: outcome.kind,
+        replyCategory: classified.category,
         replySnippet: outcome.snippet,
+        suggestedReply: classified.suggestedReply,
+        meetingUrl: classified.meetingUrl,
+        interviewAt: classified.interviewAt,
         repliedAt: outcome.atIso,
       });
       updatedIds.set(outcome.item.id, outcome.kind);
@@ -346,6 +365,87 @@ export async function syncUserImapReplies(params: {
       replied,
       bounced,
       message: err instanceof Error ? err.message.slice(0, 220) : 'IMAP sync failed.',
+    };
+  } finally {
+    await client.close().catch(() => undefined);
+  }
+}
+
+export async function syncJobAlertEmails(params: {
+  store: DataStoreService;
+  user: AuthUser;
+  imapClientFactory?: ImapClientFactory;
+  lookbackDays?: number;
+  maxMessages?: number;
+}): Promise<{
+  ok: boolean;
+  scanned: number;
+  jobs: DiscoveredJobItem[];
+  directEmails: ExtractedOutreachLead[];
+  message: string;
+}> {
+  const settings = await params.store.getDecryptedEmailOutreachSettings(
+    params.user.id,
+    params.user.email,
+  );
+  if (!settings.smtpUser || !settings.smtpPass) {
+    return {
+      ok: false,
+      scanned: 0,
+      jobs: [],
+      directEmails: [],
+      message: 'Connect your SMTP email username & App Password first.',
+    };
+  }
+  const inferred = inferImapFromSmtpHost(settings.smtpHost);
+  const imapHost = (settings.imapHost || inferred.host).trim();
+  const imapPort = settings.imapPort || inferred.port || 993;
+  const imapSecure = settings.imapSecure ?? true;
+  if (!imapHost) {
+    return {
+      ok: false,
+      scanned: 0,
+      jobs: [],
+      directEmails: [],
+      message: 'Enter your IMAP host (e.g. imap.gmail.com) first.',
+    };
+  }
+
+  const profile = await params.store.getProfile(params.user);
+  const factory = params.imapClientFactory ?? createImapflowClientFactory();
+  const client = factory({
+    host: imapHost,
+    port: imapPort,
+    secure: imapSecure,
+    user: settings.smtpUser,
+    pass: settings.smtpPass,
+  });
+
+  const since = new Date(Date.now() - Math.max(1, params.lookbackDays ?? 7) * 86_400_000);
+  try {
+    const messages = await client.fetchRecentMessages({
+      since,
+      limit: params.maxMessages ?? 100,
+    });
+    const parsed = parseJobAlertEmails({
+      messages,
+      profile,
+      excludeEmails: [params.user.email, profile.email, settings.fromEmail].filter(Boolean),
+    });
+    return {
+      ok: true,
+      scanned: messages.length,
+      jobs: parsed.jobs,
+      directEmails: parsed.directEmails,
+      message: `Scanned ${messages.length} inbox email(s): found ${parsed.jobs.length} job link(s) and ${parsed.directEmails.length} direct hiring email(s).`,
+    };
+  } catch (err) {
+    return {
+      ok: false,
+      scanned: 0,
+      jobs: [],
+      directEmails: [],
+      message: err instanceof Error ? err.message.slice(0, 220) : 'Job-alert IMAP sync failed.',
     };
   } finally {
     await client.close().catch(() => undefined);
