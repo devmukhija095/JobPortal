@@ -8,8 +8,10 @@ import {
   CheckCircle2,
   ChevronRight,
   Copy,
+  Download,
   ExternalLink,
   FileBarChart2,
+  FileText,
   Loader2,
   Mail,
   MessageCircle,
@@ -20,9 +22,9 @@ import {
   RefreshCw,
   Search,
   Send,
-  Settings2,
   Sparkles,
   Trash2,
+  TrendingUp,
   UserCheck,
   XCircle,
 } from 'lucide-react';
@@ -32,6 +34,13 @@ import { api } from '../api/client';
 import { ApplicationDetailDrawer } from '../components/ApplicationDetailDrawer';
 import { ActionSheetTab, AnalyticsRecallTab } from '../components/DashboardPowerTabs';
 import { SetupChecklistBanner } from '../components/SetupChecklistBanner';
+import {
+  cleanCompanyDisplay,
+  cleanRoleDisplay,
+  formatHourLabel,
+  formatWhatsAppHref,
+  getCompanyMonogram,
+} from '../lib/ui-format';
 import type {
   AutomationRunReport,
   DashboardApplicationEntry,
@@ -46,14 +55,6 @@ import type {
 type DashboardTab = 'dates' | 'action' | 'analytics' | 'phones' | 'reports';
 type DateDetailFilter = 'all' | 'applied' | 'replied' | 'bounced' | 'queued' | 'failed';
 
-function formatHour(hour: number): string {
-  const h = ((hour % 24) + 24) % 24;
-  if (h === 0) return '12 AM';
-  if (h < 12) return `${h} AM`;
-  if (h === 12) return '12 PM';
-  return `${h - 12} PM`;
-}
-
 function formatShortDate(dateKey: string): string {
   const [y, m, d] = dateKey.split('-').map(Number);
   if (!y || !m || !d) return dateKey;
@@ -62,6 +63,11 @@ function formatShortDate(dateKey: string): string {
     month: 'short',
     day: 'numeric',
   });
+}
+
+function formatDayNumber(dateKey: string): string {
+  const d = dateKey.split('-')[2];
+  return d ? String(Number(d)) : dateKey;
 }
 
 function formatFullDate(dateKey: string): string {
@@ -86,11 +92,22 @@ function formatTimeOnly(iso: string, timeZone: string): string {
   }
 }
 
-function formatWhatsAppHref(rawPhone: string): string {
-  const digits = rawPhone.replace(/\D+/g, '');
-  if (!digits) return '';
-  if (digits.length === 10 && /^[6-9]/.test(digits)) return `https://wa.me/91${digits}`;
-  return `https://wa.me/${digits}`;
+function getDateKeyInTz(date: Date, timeZone: string): string {
+  try {
+    const parts = new Intl.DateTimeFormat('en-CA', {
+      timeZone,
+      year: 'numeric',
+      month: '2-digit',
+      day: '2-digit',
+    }).formatToParts(date);
+    const y = parts.find((p) => p.type === 'year')?.value;
+    const m = parts.find((p) => p.type === 'month')?.value;
+    const d = parts.find((p) => p.type === 'day')?.value;
+    if (y && m && d) return `${y}-${m}-${d}`;
+  } catch {
+    // fallback below
+  }
+  return date.toISOString().slice(0, 10);
 }
 
 function pillClasses(status: string): string {
@@ -99,22 +116,22 @@ function pillClasses(status: string): string {
     case 'applied':
     case 'completed':
     case 'contacted':
-      return 'bg-emerald-50 text-emerald-700 ring-emerald-200/80';
+      return 'bg-[#E6FAF1] text-[#006C4A] ring-[#006C4A]/20';
     case 'approved':
     case 'scanning':
     case 'applying':
     case 'new':
-      return 'bg-[#eef4ff] text-[#204887] ring-[#204887]/20';
+      return 'bg-[#EFF0FF] text-[#00236F] ring-[#00236F]/20';
     case 'draft':
     case 'deferred_cap':
     case 'low_match':
     case 'paused':
     case 'phone_only':
-      return 'bg-amber-50 text-amber-800 ring-amber-200/80';
+      return 'bg-[#FFEDE6] text-[#95491C] ring-[#95491C]/20';
     case 'failed':
       return 'bg-rose-50 text-rose-700 ring-rose-200/80';
     default:
-      return 'bg-slate-100 text-slate-600 ring-slate-200/80';
+      return 'bg-[#F4F3FA] text-[#444651] ring-[#E1E1EF]';
   }
 }
 
@@ -155,6 +172,7 @@ export function DashboardPage({
   const [selectedDate, setSelectedDate] = useState('');
   const [dateFilter, setDateFilter] = useState<DateDetailFilter>('all');
   const [drawerEntry, setDrawerEntry] = useState<DashboardApplicationEntry | null>(null);
+  const [previewEntryId, setPreviewEntryId] = useState<string | null>(null);
   const [selectedReportId, setSelectedReportId] = useState<string | null>(null);
   const [copiedKey, setCopiedKey] = useState<string | null>(null);
   const [notice, setNotice] = useState<{ kind: 'success' | 'warning' | 'error'; text: string } | null>(null);
@@ -228,7 +246,7 @@ export function DashboardPage({
       setNotice({
         kind: res.automation.automationEnabled ? 'success' : 'warning',
         text: res.automation.automationEnabled
-          ? `Autopilot ON: scans ${formatHour(res.automation.scanStartHour)}–${formatHour(res.automation.scanEndHour)} (${res.automation.automationTimezone}), then applies automatically.`
+          ? `Autopilot ON: scans ${formatHourLabel(res.automation.scanStartHour)}–${formatHourLabel(res.automation.scanEndHour)} (${res.automation.automationTimezone}), then applies automatically.`
           : 'Autopilot paused.',
       });
     } catch (err) {
@@ -291,10 +309,7 @@ export function DashboardPage({
       const res = await api.outreachTestDigest();
       setNotice({ kind: res.sent ? 'success' : 'warning', text: res.message });
     } catch (err) {
-      setNotice({
-        kind: 'error',
-        text: err instanceof Error ? err.message : 'Test digest failed.',
-      });
+      setNotice({ kind: 'error', text: err instanceof Error ? err.message : 'Test digest failed.' });
     }
   };
 
@@ -306,10 +321,7 @@ export function DashboardPage({
       setNotice({ kind: res.failed > 0 ? 'warning' : 'success', text: res.message });
       await loadSummary(true);
     } catch (err) {
-      setNotice({
-        kind: 'error',
-        text: err instanceof Error ? err.message : 'Follow-up run failed.',
-      });
+      setNotice({ kind: 'error', text: err instanceof Error ? err.message : 'Follow-up run failed.' });
     }
   };
 
@@ -327,13 +339,10 @@ export function DashboardPage({
         kind: res.ok ? 'success' : 'warning',
         text: res.ok
           ? `Test alert sent via: ${channels.join(', ')}.`
-          : 'No push channels delivered yet — configure SMTP, Telegram, or Webhook in Settings.',
+          : 'No push channels delivered yet — configure Email, Telegram, or Webhook in Settings.',
       });
     } catch (err) {
-      setNotice({
-        kind: 'error',
-        text: err instanceof Error ? err.message : 'Push alert test failed.',
-      });
+      setNotice({ kind: 'error', text: err instanceof Error ? err.message : 'Push alert test failed.' });
     }
   };
 
@@ -375,10 +384,7 @@ export function DashboardPage({
       setShowManualPhoneForm(false);
       setNotice({ kind: 'success', text: `Saved ${res.lead.phoneNumber}.` });
     } catch (err) {
-      setNotice({
-        kind: 'error',
-        text: err instanceof Error ? err.message : 'Could not save phone lead.',
-      });
+      setNotice({ kind: 'error', text: err instanceof Error ? err.message : 'Could not save phone lead.' });
     } finally {
       setBusyPhoneId(null);
     }
@@ -406,10 +412,7 @@ export function DashboardPage({
       });
       setNoteDrafts((prev) => ({ ...prev, [lead.id]: res.lead.notes }));
     } catch (err) {
-      setNotice({
-        kind: 'error',
-        text: err instanceof Error ? err.message : 'Update failed.',
-      });
+      setNotice({ kind: 'error', text: err instanceof Error ? err.message : 'Update failed.' });
     } finally {
       setBusyPhoneId(null);
     }
@@ -437,10 +440,60 @@ export function DashboardPage({
     }
   };
 
-  const chartBuckets = useMemo(() => [...(summary?.byDate ?? [])].slice(0, 14).reverse(), [summary?.byDate]);
-  const maxBar = useMemo(
-    () => Math.max(1, ...chartBuckets.map((b) => b.emailSent + b.portalApplied + b.emailFailed)),
-    [chartBuckets],
+  const auto = summary?.automation;
+  const kpis = summary?.kpis;
+  const tz = auto?.automationTimezone || 'Asia/Kolkata';
+
+  // Fixed 14-day calendar timeline ending at the newest active date or today
+  const timeline14 = useMemo(() => {
+    const byKey = new Map<string, DashboardDateBucket>();
+    for (const b of summary?.byDate ?? []) byKey.set(b.date, b);
+
+    const anchorStr = summary?.byDate[0]?.date || getDateKeyInTz(new Date(), tz);
+    const [ay, am, ad] = anchorStr.split('-').map(Number);
+    const anchor = ay && am && ad ? new Date(Date.UTC(ay, am - 1, ad)) : new Date();
+
+    const days: Array<{
+      date: string;
+      total: number;
+      applied: number;
+      replied: number;
+      failed: number;
+      hasBucket: boolean;
+    }> = [];
+
+    for (let offset = 13; offset >= 0; offset--) {
+      const d = new Date(anchor.getTime() - offset * 86_400_000);
+      const key = d.toISOString().slice(0, 10);
+      const bucket = byKey.get(key);
+      const replied = bucket ? bucket.applications.filter((a) => a.replyStatus === 'replied').length : 0;
+      const failed = bucket?.emailFailed ?? 0;
+      const applied = bucket ? Math.max(0, bucket.emailSent + bucket.portalApplied - replied) : 0;
+      days.push({
+        date: key,
+        total: bucket?.totalApplied ?? 0,
+        applied,
+        replied,
+        failed,
+        hasBucket: Boolean(bucket),
+      });
+    }
+    return days;
+  }, [summary?.byDate, tz]);
+
+  const timelineMax = useMemo(() => {
+    const peak = Math.max(4, ...timeline14.map((d) => d.applied + d.replied + d.failed));
+    return Math.ceil(peak / 2) * 2;
+  }, [timeline14]);
+
+  const timelineTotal = useMemo(
+    () => timeline14.reduce((acc, d) => acc + d.total, 0),
+    [timeline14],
+  );
+
+  const last7Total = useMemo(
+    () => timeline14.slice(-7).reduce((acc, d) => acc + d.total, 0),
+    [timeline14],
   );
 
   const activeBucket: DashboardDateBucket | null = useMemo(() => {
@@ -466,6 +519,11 @@ export function DashboardPage({
     }
   }, [activeBucket, dateFilter]);
 
+  const previewEntry = useMemo(() => {
+    if (filteredApps.length === 0) return null;
+    return filteredApps.find((a) => `${a.channel}-${a.id}` === previewEntryId) ?? filteredApps[0] ?? null;
+  }, [filteredApps, previewEntryId]);
+
   const selectedReport: AutomationRunReport | null = useMemo(() => {
     if (!summary?.reports.length) return null;
     return summary.reports.find((r) => r.id === selectedReportId) ?? summary.reports[0] ?? null;
@@ -484,11 +542,11 @@ export function DashboardPage({
 
   if (loading && !summary) {
     return (
-      <div className="mx-auto max-w-[1400px] space-y-4 px-4 py-6 sm:px-6">
-        <div className="ap-card h-16 animate-pulse bg-white/80" />
-        <div className="grid gap-3 sm:grid-cols-4">
+      <div className="mx-auto max-w-[1380px] space-y-4 px-4 py-6 sm:px-6">
+        <div className="ap-card h-14 animate-pulse bg-white/80" />
+        <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
           {[1, 2, 3, 4].map((n) => (
-            <div key={n} className="ap-card h-24 animate-pulse bg-white/80" />
+            <div key={n} className="ap-card h-28 animate-pulse bg-white/80" />
           ))}
         </div>
         <div className="ap-card h-96 animate-pulse bg-white/80" />
@@ -496,18 +554,30 @@ export function DashboardPage({
     );
   }
 
-  const auto = summary?.automation;
-  const kpis = summary?.kpis;
-  const tz = auto?.automationTimezone || 'Asia/Kolkata';
   const linkedInSaved = auto?.savedSessionPlatforms.includes('linkedin') ?? false;
-  const capPct = kpis && kpis.dailyLimit > 0 ? Math.min(100, Math.round((kpis.sentToday / kpis.dailyLimit) * 100)) : 0;
+  const dailyLimit = Math.max(1, kpis?.dailyLimit ?? 20);
+  const sentToday = kpis?.sentToday ?? 0;
+  const totalApplied = kpis?.totalApplied ?? 0;
+  const repliedCount = kpis?.repliedCount ?? 0;
+  const replyRate = totalApplied > 0 ? Math.round((repliedCount / totalApplied) * 100) : 0;
+  const segmentsTotal = Math.min(14, Math.max(1, dailyLimit));
+  const segmentsFilled = Math.round((Math.min(sentToday, dailyLimit) / dailyLimit) * segmentsTotal);
+  const sparkPoints = timeline14.slice(-7).map((d, idx) => {
+    const x = 4 + idx * 12;
+    const y = 26 - Math.round((d.total / Math.max(1, timelineMax)) * 20);
+    return `${x},${y}`;
+  }).join(' ');
+
+  const selectedDayInfo = timeline14.find((d) => d.date === activeBucket?.date) ?? timeline14[timeline14.length - 1];
 
   return (
-    <div className="mx-auto max-w-[1400px] space-y-5 px-4 py-5 sm:px-6">
-      {/* Slim 1-Row Action Header */}
+    <div className="gp-animate-fade-up mx-auto max-w-[1380px] space-y-4 px-4 py-5 sm:px-6">
+      {/* Slim Command Header */}
       <header className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
         <div className="flex flex-wrap items-center gap-2.5">
-          <h1 className="text-xl font-bold tracking-tight text-slate-900 sm:text-2xl">Dashboard</h1>
+          <h1 className="text-xl font-bold tracking-tight text-[#1A1B21] sm:text-2xl">
+            Command Dashboard
+          </h1>
           {auto && (
             <button
               type="button"
@@ -516,13 +586,21 @@ export function DashboardPage({
               title="Click to toggle daily autopilot"
               className={`inline-flex items-center gap-1.5 rounded-full px-3 py-1 text-[11px] font-bold ring-1 transition-colors ${
                 auto.automationEnabled
-                  ? 'bg-emerald-50 text-emerald-700 ring-emerald-200 hover:bg-emerald-100'
-                  : 'bg-white text-slate-600 ring-slate-200 hover:bg-slate-50'
+                  ? 'bg-[#E6FAF1] text-[#006C4A] ring-[#006C4A]/20 hover:bg-[#d3f6e6]'
+                  : 'bg-white text-[#444651] ring-[#E1E1EF] hover:bg-[#F4F3FA]'
               }`}
             >
-              <Bot className="h-3.5 w-3.5" />
+              <span
+                className={`h-1.5 w-1.5 rounded-full ${
+                  auto.automationEnabled ? 'bg-[#006C4A]' : 'bg-[#757682]'
+                }`}
+              />
+              <Bot className="h-3 w-3" />
               <span>
-                Autopilot {auto.automationEnabled ? `ON · ${formatHour(auto.scanStartHour)}–${formatHour(auto.scanEndHour)}` : 'OFF'}
+                Autopilot{' '}
+                {auto.automationEnabled
+                  ? `ON · ${formatHourLabel(auto.scanStartHour)}–${formatHourLabel(auto.scanEndHour)}`
+                  : 'OFF'}
               </span>
             </button>
           )}
@@ -533,7 +611,7 @@ export function DashboardPage({
             type="button"
             disabled={syncingReplies}
             onClick={() => void handleSyncReplies()}
-            className="ap-press inline-flex items-center gap-1.5 rounded-full bg-white px-3.5 py-2 text-xs font-semibold text-slate-700 shadow-xs ring-1 ring-slate-200 hover:bg-slate-50 disabled:opacity-50"
+            className="ap-press inline-flex items-center gap-1.5 rounded-full border border-[#E1E1EF] bg-white px-3.5 py-2 text-xs font-semibold text-[#1A1B21] shadow-2xs hover:bg-[#F4F3FA] disabled:opacity-50"
           >
             {syncingReplies ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <RefreshCw className="h-3.5 w-3.5" />}
             <span>Sync Replies</span>
@@ -541,18 +619,9 @@ export function DashboardPage({
 
           <button
             type="button"
-            onClick={() => navigate('/settings')}
-            className="ap-press inline-flex items-center gap-1.5 rounded-full bg-white px-3.5 py-2 text-xs font-semibold text-slate-700 shadow-xs ring-1 ring-slate-200 hover:bg-slate-50"
-          >
-            <Settings2 className="h-3.5 w-3.5" />
-            <span>Settings</span>
-          </button>
-
-          <button
-            type="button"
             disabled={runningAction !== null}
             onClick={() => void handleRun('full')}
-            className="ap-press inline-flex items-center gap-1.5 rounded-full bg-[#204887] px-4 py-2 text-xs font-bold text-white shadow-xs hover:bg-[#193b70] disabled:opacity-50"
+            className="ap-press inline-flex items-center gap-1.5 rounded-full bg-[#00236F] px-4 py-2 text-xs font-bold text-white shadow-[0_6px_18px_-6px_rgba(0,35,111,0.5)] hover:bg-[#1E3A8A] disabled:opacity-50"
           >
             {runningAction ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <Play className="h-3.5 w-3.5" />}
             <span>Run Now</span>
@@ -563,48 +632,48 @@ export function DashboardPage({
               type="button"
               onClick={() => setShowMoreMenu((v) => !v)}
               aria-label="More actions"
-              className="ap-press flex h-9 w-9 items-center justify-center rounded-full bg-white text-slate-600 shadow-xs ring-1 ring-slate-200 hover:bg-slate-50"
+              className="ap-press flex h-9 w-9 items-center justify-center rounded-full border border-[#E1E1EF] bg-white text-[#444651] shadow-2xs hover:bg-[#F4F3FA]"
             >
               <MoreHorizontal className="h-4 w-4" />
             </button>
             {showMoreMenu && (
               <>
                 <div className="fixed inset-0 z-20" onClick={() => setShowMoreMenu(false)} />
-                <div className="absolute right-0 top-11 z-30 w-48 rounded-2xl bg-white p-1.5 shadow-xl ring-1 ring-slate-200">
+                <div className="absolute right-0 top-11 z-30 w-48 rounded-2xl border border-[#E1E1EF] bg-white p-1.5 shadow-xl">
                   <button
                     type="button"
                     onClick={() => void handleRun('scan')}
-                    className="flex w-full items-center gap-2 rounded-xl px-3 py-2 text-left text-xs font-medium text-slate-700 hover:bg-slate-50"
+                    className="flex w-full items-center gap-2 rounded-xl px-3 py-2 text-left text-xs font-medium text-[#1A1B21] hover:bg-[#F4F3FA]"
                   >
-                    <Search className="h-3.5 w-3.5 text-slate-400" /> Scan Only
+                    <Search className="h-3.5 w-3.5 text-[#757682]" /> Scan Only
                   </button>
                   <button
                     type="button"
                     onClick={() => void handleRun('apply')}
-                    className="flex w-full items-center gap-2 rounded-xl px-3 py-2 text-left text-xs font-medium text-slate-700 hover:bg-slate-50"
+                    className="flex w-full items-center gap-2 rounded-xl px-3 py-2 text-left text-xs font-medium text-[#1A1B21] hover:bg-[#F4F3FA]"
                   >
-                    <Send className="h-3.5 w-3.5 text-slate-400" /> Apply Queued
+                    <Send className="h-3.5 w-3.5 text-[#757682]" /> Apply Queued
                   </button>
                   <button
                     type="button"
                     onClick={() => void handleRunFollowUps()}
-                    className="flex w-full items-center gap-2 rounded-xl px-3 py-2 text-left text-xs font-medium text-slate-700 hover:bg-slate-50"
+                    className="flex w-full items-center gap-2 rounded-xl px-3 py-2 text-left text-xs font-medium text-[#1A1B21] hover:bg-[#F4F3FA]"
                   >
-                    <Mail className="h-3.5 w-3.5 text-slate-400" /> Send Follow-Ups
+                    <Mail className="h-3.5 w-3.5 text-[#757682]" /> Send Follow-Ups
                   </button>
                   <button
                     type="button"
                     onClick={() => void handleTestDigest()}
-                    className="flex w-full items-center gap-2 rounded-xl px-3 py-2 text-left text-xs font-medium text-slate-700 hover:bg-slate-50"
+                    className="flex w-full items-center gap-2 rounded-xl px-3 py-2 text-left text-xs font-medium text-[#1A1B21] hover:bg-[#F4F3FA]"
                   >
-                    <Mail className="h-3.5 w-3.5 text-slate-400" /> Send Test Digest
+                    <Mail className="h-3.5 w-3.5 text-[#757682]" /> Send Test Digest
                   </button>
                   <button
                     type="button"
                     onClick={() => void handleTestPushAlerts()}
-                    className="flex w-full items-center gap-2 rounded-xl px-3 py-2 text-left text-xs font-medium text-slate-700 hover:bg-slate-50"
+                    className="flex w-full items-center gap-2 rounded-xl px-3 py-2 text-left text-xs font-medium text-[#1A1B21] hover:bg-[#F4F3FA]"
                   >
-                    <Sparkles className="h-3.5 w-3.5 text-slate-400" /> Test Push Alerts
+                    <Sparkles className="h-3.5 w-3.5 text-[#757682]" /> Test Push Alerts
                   </button>
                   <button
                     type="button"
@@ -612,9 +681,9 @@ export function DashboardPage({
                       setShowMoreMenu(false);
                       void loadSummary(true);
                     }}
-                    className="flex w-full items-center gap-2 rounded-xl px-3 py-2 text-left text-xs font-medium text-slate-700 hover:bg-slate-50"
+                    className="flex w-full items-center gap-2 rounded-xl px-3 py-2 text-left text-xs font-medium text-[#1A1B21] hover:bg-[#F4F3FA]"
                   >
-                    <RefreshCw className="h-3.5 w-3.5 text-slate-400" /> Refresh Data
+                    <RefreshCw className="h-3.5 w-3.5 text-[#757682]" /> Refresh Data
                   </button>
                 </div>
               </>
@@ -627,27 +696,27 @@ export function DashboardPage({
         <div
           className={`flex items-start justify-between gap-3 rounded-2xl px-4 py-3 text-xs font-medium ring-1 ${
             notice.kind === 'success'
-              ? 'bg-emerald-50 text-emerald-800 ring-emerald-200'
+              ? 'bg-[#E6FAF1] text-[#003825] ring-[#006C4A]/20'
               : notice.kind === 'warning'
-                ? 'bg-amber-50 text-amber-800 ring-amber-200'
+                ? 'bg-[#FFEDE6] text-[#552000] ring-[#95491C]/20'
                 : 'bg-rose-50 text-rose-800 ring-rose-200'
           }`}
         >
           <div className="flex items-start gap-2">
             {notice.kind === 'success' ? (
-              <CheckCircle2 className="mt-0.5 h-4 w-4 shrink-0" />
+              <CheckCircle2 className="mt-0.5 h-4 w-4 shrink-0 text-[#006C4A]" />
             ) : (
               <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0" />
             )}
             <span>{notice.text}</span>
           </div>
-          <button type="button" onClick={() => setNotice(null)} className="text-[11px] font-bold opacity-70 hover:opacity-100">
+          <button type="button" onClick={() => setNotice(null)} className="text-[11px] font-bold opacity-75 hover:opacity-100">
             Dismiss
           </button>
         </div>
       )}
 
-      {/* Guided 3-Step Setup Checklist (auto-hides once complete & enabled) */}
+      {/* Compact Live Armed Strip OR 3-Step Setup Checklist */}
       {auto && (
         <SetupChecklistBanner
           hasResume={auto.hasResume}
@@ -655,28 +724,60 @@ export function DashboardPage({
           smtpConfigured={auto.smtpConfigured}
           linkedInSessionSaved={linkedInSaved}
           automationEnabled={auto.automationEnabled}
+          scanStartHour={auto.scanStartHour}
+          timeZone={tz}
           onGoResume={onNavigateProfile}
           onGoEmailSettings={() => navigate('/settings')}
           onGoLinkedIn={() => onNavigatePlatform('linkedin')}
+          onGoSchedule={() => navigate('/settings?tab=autopilot')}
           onEnableAutopilot={() => void handleEnableAutopilot()}
           enabling={enablingAutopilot}
         />
       )}
 
-      {/* 4 Clean KPI Cards */}
+      {/* 4 KPI Cards with Mini Telemetry Visuals */}
       <section className="grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
-        <div className="ap-card p-5">
-          <div className="flex items-center justify-between text-xs font-semibold text-slate-500">
-            <span>Total Applied</span>
-            <Briefcase className="h-4 w-4 text-[#204887]" />
+        <div className="ap-card flex flex-col justify-between p-4 sm:p-5">
+          <div className="flex items-center justify-between">
+            <span className="text-xs font-semibold text-[#444651]">Total Applied</span>
+            <span className="flex h-7 w-7 items-center justify-center rounded-lg bg-[#EFF0FF] text-[#00236F]">
+              <Briefcase className="h-3.5 w-3.5" />
+            </span>
           </div>
-          <div className="mt-2 flex items-baseline gap-2.5">
-            <span className="text-3xl font-bold tracking-tight text-slate-900 tabular-nums">
-              {kpis?.totalApplied ?? 0}
-            </span>
-            <span className="text-xs text-slate-500">
-              {kpis?.emailSent ?? 0} email · {kpis?.portalApplied ?? 0} portal
-            </span>
+          <div className="mt-2.5 flex items-end justify-between gap-2">
+            <div>
+              <div className="flex items-baseline gap-2">
+                <span className="text-3xl font-bold tracking-tight text-[#1A1B21] tabular-nums">
+                  {totalApplied}
+                </span>
+                {last7Total > 0 && (
+                  <span className="rounded-full bg-[#E6FAF1] px-2 py-0.5 text-[10px] font-bold text-[#006C4A] tabular-nums">
+                    +{last7Total} this week
+                  </span>
+                )}
+              </div>
+              <div className="mt-0.5 text-[11px] text-[#757682]">
+                {kpis?.emailSent ?? 0} email · {kpis?.portalApplied ?? 0} portal
+              </div>
+            </div>
+            <svg viewBox="0 0 80 30" className="h-7 w-20 shrink-0" aria-hidden="true">
+              <polyline
+                fill="none"
+                stroke="#00236F"
+                strokeWidth="2"
+                strokeLinecap="round"
+                strokeLinejoin="round"
+                points={sparkPoints}
+              />
+              {timeline14.slice(-1)[0] && (
+                <circle
+                  cx={4 + 6 * 12}
+                  cy={26 - Math.round(((timeline14.slice(-1)[0]!.total) / Math.max(1, timelineMax)) * 20)}
+                  r="3"
+                  fill="#006C4A"
+                />
+              )}
+            </svg>
           </div>
         </div>
 
@@ -686,198 +787,317 @@ export function DashboardPage({
             setActiveTab('dates');
             setDateFilter('replied');
           }}
-          className="ap-card p-5 text-left transition-shadow hover:shadow-md"
+          className="ap-card-interactive flex flex-col justify-between p-4 text-left sm:p-5"
         >
-          <div className="flex items-center justify-between text-xs font-semibold text-slate-500">
-            <span>Recruiter Replies</span>
-            <MessageCircle className="h-4 w-4 text-emerald-600" />
+          <div className="flex items-center justify-between">
+            <span className="text-xs font-semibold text-[#444651]">Recruiter Replies</span>
+            <span className="flex h-7 w-7 items-center justify-center rounded-lg bg-[#E6FAF1] text-[#006C4A]">
+              <MessageCircle className="h-3.5 w-3.5" />
+            </span>
           </div>
-          <div className="mt-2 flex items-baseline gap-2.5">
-            <span className="text-3xl font-bold tracking-tight text-emerald-700 tabular-nums">
-              {kpis?.repliedCount ?? 0}
-            </span>
-            <span className="text-xs text-slate-500">
-              {kpis?.bouncedCount ? `${kpis.bouncedCount} bounced` : kpis?.avgMatchScore ? `${kpis.avgMatchScore}% avg fit` : 'inbox synced'}
-            </span>
+          <div className="mt-2.5">
+            <div className="flex items-baseline gap-2">
+              <span className="text-3xl font-bold tracking-tight text-[#1A1B21] tabular-nums">
+                {repliedCount}
+              </span>
+              <span className="text-[11px] font-medium text-[#006C4A] tabular-nums">
+                {replyRate}% reply rate
+                {kpis?.bouncedCount ? ` · ${kpis.bouncedCount} bounced` : ''}
+              </span>
+            </div>
+            <div className="mt-2 flex h-1.5 w-full overflow-hidden rounded-full bg-[#E1E1EF]">
+              <div
+                className="h-full bg-[#006C4A]"
+                style={{ width: `${Math.min(100, replyRate > 0 ? Math.max(8, replyRate) : 0)}%` }}
+              />
+              {kpis?.avgMatchScore ? (
+                <div
+                  className="h-full bg-[#00236F]/35"
+                  style={{ width: `${Math.min(100 - replyRate, Math.round(kpis.avgMatchScore * 0.45))}%` }}
+                />
+              ) : null}
+            </div>
           </div>
         </button>
 
         <button
           type="button"
           onClick={() => setActiveTab('phones')}
-          className="ap-card p-5 text-left transition-shadow hover:shadow-md"
+          className="ap-card-interactive flex flex-col justify-between p-4 text-left sm:p-5"
         >
-          <div className="flex items-center justify-between text-xs font-semibold text-slate-500">
-            <span>Phone-Only Leads</span>
-            <Phone className="h-4 w-4 text-amber-600" />
-          </div>
-          <div className="mt-2 flex items-baseline gap-2.5">
-            <span className="text-3xl font-bold tracking-tight text-amber-700 tabular-nums">
-              {kpis?.phoneLeadsCount ?? 0}
+          <div className="flex items-center justify-between">
+            <span className="text-xs font-semibold text-[#444651]">Phone-Only Leads</span>
+            <span className="flex h-7 w-7 items-center justify-center rounded-lg bg-[#EFF0FF] text-[#00236F]">
+              <Phone className="h-3.5 w-3.5" />
             </span>
-            <span className="text-xs font-medium text-amber-700">
-              {kpis?.phoneLeadsNew ?? 0} new to message
+          </div>
+          <div className="mt-2.5 flex items-end justify-between gap-2">
+            <div>
+              <span className="text-3xl font-bold tracking-tight text-[#1A1B21] tabular-nums">
+                {kpis?.phoneLeadsCount ?? 0}
+              </span>
+              <div className="mt-0.5 text-[11px] text-[#757682]">
+                {kpis?.phoneLeadsNew ?? 0} direct contact(s)
+              </div>
+            </div>
+            <span className="inline-flex items-center gap-1 rounded-full bg-[#E6FAF1] px-2.5 py-1 text-[10px] font-bold text-[#006C4A]">
+              <span className="h-1.5 w-1.5 rounded-full bg-[#006C4A]" />
+              WhatsApp-ready
             </span>
           </div>
         </button>
 
-        <div className="ap-card p-5">
-          <div className="flex items-center justify-between text-xs font-semibold text-slate-500">
-            <span>Sent Today</span>
-            <Send className="h-4 w-4 text-sky-600" />
-          </div>
-          <div className="mt-2 flex items-baseline gap-1.5">
-            <span className="text-3xl font-bold tracking-tight text-slate-900 tabular-nums">
-              {kpis?.sentToday ?? 0}
-            </span>
-            <span className="text-sm font-medium text-slate-400 tabular-nums">
-              / {kpis?.dailyLimit ?? 20} cap
+        <div className="ap-card flex flex-col justify-between p-4 sm:p-5">
+          <div className="flex items-center justify-between">
+            <span className="text-xs font-semibold text-[#444651]">Sent Today</span>
+            <span className="flex h-7 w-7 items-center justify-center rounded-lg bg-[#FFEDE6] text-[#95491C]">
+              <Send className="h-3.5 w-3.5" />
             </span>
           </div>
-          <div className="mt-2.5 h-1.5 w-full overflow-hidden rounded-full bg-slate-100">
-            <div
-              className={`h-full rounded-full transition-all ${capPct >= 100 ? 'bg-amber-500' : 'bg-[#204887]'}`}
-              style={{ width: `${capPct}%` }}
-            />
+          <div className="mt-2.5">
+            <div className="flex items-baseline gap-1.5">
+              <span className="text-3xl font-bold tracking-tight text-[#1A1B21] tabular-nums">
+                {sentToday}
+              </span>
+              <span className="text-sm font-medium text-[#757682] tabular-nums">
+                / {dailyLimit} cap
+              </span>
+            </div>
+            <div className="mt-2.5 flex gap-1" aria-label={`Sent ${sentToday} of ${dailyLimit}`}>
+              {Array.from({ length: segmentsTotal }).map((_, idx) => (
+                <span
+                  key={idx}
+                  className={`h-1.5 flex-1 rounded-full transition-colors ${
+                    idx < segmentsFilled
+                      ? sentToday >= dailyLimit
+                        ? 'bg-[#95491C]'
+                        : 'bg-[#00236F]'
+                      : 'bg-[#E1E1EF]'
+                  }`}
+                />
+              ))}
+            </div>
           </div>
         </div>
       </section>
 
-      {/* Clean Tab Switcher */}
-      <div className="flex flex-wrap items-center gap-2">
-        {[
-          { id: 'dates' as const, label: 'By Date', icon: Calendar, count: summary?.byDate.length ?? 0 },
-          { id: 'action' as const, label: 'Action Sheet', icon: Sparkles, count: (kpis?.repliedCount ?? 0) + (kpis?.phoneLeadsNew ?? 0) },
-          { id: 'analytics' as const, label: 'Analytics & Recall', icon: BarChart3, count: kpis?.emailSent ?? 0 },
-          { id: 'phones' as const, label: 'Phone Leads', icon: Phone, count: summary?.phoneLeads.length ?? 0 },
-          { id: 'reports' as const, label: 'Daily Reports', icon: FileBarChart2, count: summary?.reports.length ?? 0 },
-        ].map((tab) => {
-          const Icon = tab.icon;
-          const active = activeTab === tab.id;
-          return (
-            <button
-              key={tab.id}
-              type="button"
-              onClick={() => setActiveTab(tab.id)}
-              className={`ap-press inline-flex items-center gap-2 rounded-full px-4 py-2 text-xs font-semibold ring-1 transition-all ${
-                active
-                  ? 'bg-[#204887] text-white ring-[#204887] shadow-sm'
-                  : 'bg-white text-slate-700 ring-slate-200 hover:bg-slate-50'
-              }`}
-            >
-              <Icon className="h-3.5 w-3.5" />
-              <span>{tab.label}</span>
-              <span
-                className={`rounded-full px-1.5 py-0.5 text-[10px] font-bold tabular-nums ${
-                  active ? 'bg-white/20 text-white' : 'bg-slate-100 text-slate-600'
+      {/* Clean View Switcher (hides noisy 0 count badges) */}
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <div className="inline-flex flex-wrap items-center gap-1 rounded-full border border-[#E1E1EF] bg-white p-1 shadow-2xs">
+          {[
+            { id: 'dates' as const, label: 'By Date', icon: Calendar, count: summary?.byDate.length ?? 0 },
+            { id: 'action' as const, label: 'Action Sheet', icon: Sparkles, count: (kpis?.repliedCount ?? 0) + (kpis?.phoneLeadsNew ?? 0) },
+            { id: 'analytics' as const, label: 'Analytics & Recall', icon: BarChart3, count: 0 },
+            { id: 'phones' as const, label: 'Phone Leads', icon: Phone, count: summary?.phoneLeads.length ?? 0 },
+            { id: 'reports' as const, label: 'Daily Reports', icon: FileBarChart2, count: summary?.reports.length ?? 0 },
+          ].map((tab) => {
+            const Icon = tab.icon;
+            const active = activeTab === tab.id;
+            return (
+              <button
+                key={tab.id}
+                type="button"
+                onClick={() => setActiveTab(tab.id)}
+                className={`ap-press inline-flex items-center gap-1.5 rounded-full px-3.5 py-1.5 text-xs font-semibold transition-all ${
+                  active
+                    ? 'bg-[#00236F] text-white shadow-xs'
+                    : 'text-[#444651] hover:bg-[#F4F3FA] hover:text-[#1A1B21]'
                 }`}
               >
-                {tab.count}
-              </span>
-            </button>
-          );
-        })}
+                <Icon className="h-3.5 w-3.5" />
+                <span>{tab.label}</span>
+                {tab.count > 0 && (
+                  <span
+                    className={`rounded-full px-1.5 py-0.5 text-[10px] font-bold leading-none tabular-nums ${
+                      active ? 'bg-white/20 text-white' : 'bg-[#EFF0FF] text-[#00236F]'
+                    }`}
+                  >
+                    {tab.count}
+                  </span>
+                )}
+              </button>
+            );
+          })}
+        </div>
+
+        <div className="hidden items-center gap-1.5 text-[11px] font-medium text-[#444651] sm:flex">
+          <TrendingUp className="h-3.5 w-3.5 text-[#006C4A]" />
+          <span className="tabular-nums">
+            {last7Total} applications in the last 7 days
+          </span>
+        </div>
       </div>
 
-      {/* TAB 1: BY DATE (Chart + Clean Scannable Rows -> Click Opens Drawer) */}
+      {/* TAB 1: BY DATE (Fixed 14-day timeline chart + 3-col master-detail workspace) */}
       {activeTab === 'dates' && (
         <div className="space-y-4">
-          {chartBuckets.length > 0 && (
-            <div className="ap-card px-5 py-4">
-              <div className="mb-2 flex items-center justify-between">
-                <span className="text-xs font-bold text-slate-800">Last 14 Active Days</span>
-                <div className="flex items-center gap-3 text-[10px] font-medium text-slate-500">
-                  <span className="inline-flex items-center gap-1"><span className="h-2 w-2 rounded-sm bg-[#204887]" /> Email</span>
-                  <span className="inline-flex items-center gap-1"><span className="h-2 w-2 rounded-sm bg-emerald-500" /> Portal</span>
-                  <span className="inline-flex items-center gap-1"><span className="h-2 w-2 rounded-sm bg-rose-400" /> Failed</span>
-                </div>
+          {/* Fixed 14-Day Activity Chart */}
+          <div className="ap-card px-5 py-4">
+            <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
+              <div className="flex items-center gap-2">
+                <span className="flex h-7 w-7 items-center justify-center rounded-lg bg-[#EFF0FF] text-[#00236F]">
+                  <BarChart3 className="h-3.5 w-3.5" />
+                </span>
+                <span className="text-xs font-bold text-[#1A1B21]">14-Day Application Activity</span>
               </div>
-              <div className="flex items-end gap-2 overflow-x-auto pb-1 pt-2">
-                {chartBuckets.map((bucket) => {
-                  const isSelected = activeBucket?.date === bucket.date;
-                  return (
-                    <button
-                      key={bucket.date}
-                      type="button"
-                      onClick={() => setSelectedDate(bucket.date)}
-                      className={`flex min-w-[48px] flex-1 flex-col items-center gap-1 rounded-xl p-1.5 transition-colors ${
-                        isSelected ? 'bg-[#eef4ff] ring-1 ring-[#204887]/30' : 'hover:bg-slate-50'
-                      }`}
-                    >
-                      <span className="text-[10px] font-bold text-slate-700 tabular-nums">{bucket.totalApplied}</span>
-                      <div className="flex h-[76px] w-full max-w-[28px] flex-col justify-end overflow-hidden rounded-t-md bg-slate-100">
-                        {bucket.emailFailed > 0 && (
-                          <div className="w-full bg-rose-400" style={{ height: `${Math.max(4, Math.round((bucket.emailFailed / maxBar) * 72))}px` }} />
-                        )}
-                        {bucket.portalApplied > 0 && (
-                          <div className="w-full bg-emerald-500" style={{ height: `${Math.max(4, Math.round((bucket.portalApplied / maxBar) * 72))}px` }} />
-                        )}
-                        {bucket.emailSent > 0 && (
-                          <div className="w-full bg-[#204887]" style={{ height: `${Math.max(4, Math.round((bucket.emailSent / maxBar) * 72))}px` }} />
-                        )}
-                      </div>
-                      <span className={`text-[10px] font-semibold ${isSelected ? 'text-[#204887]' : 'text-slate-500'}`}>
-                        {formatShortDate(bucket.date)}
-                      </span>
-                    </button>
-                  );
-                })}
+              <div className="flex flex-wrap items-center gap-3 text-[11px] font-medium text-[#444651]">
+                <span className="inline-flex items-center gap-1.5">
+                  <span className="h-2 w-2 rounded-full bg-[#00236F]" /> Applied
+                </span>
+                <span className="inline-flex items-center gap-1.5">
+                  <span className="h-2 w-2 rounded-full bg-[#006C4A]" /> Replied
+                </span>
+                <span className="inline-flex items-center gap-1.5">
+                  <span className="h-2 w-2 rounded-full bg-rose-400" /> Failed
+                </span>
+                <span className="text-[#757682] tabular-nums">
+                  {formatShortDate(timeline14[0]?.date ?? '')} – {formatShortDate(timeline14[timeline14.length - 1]?.date ?? '')} · {timelineTotal} total
+                </span>
               </div>
             </div>
-          )}
 
+            <div className="relative pt-1">
+              {/* Floating Summary Pill for Selected Day */}
+              {selectedDayInfo && selectedDayInfo.total > 0 && (
+                <div className="mb-2 flex justify-end sm:mb-0 sm:pr-4">
+                  <span className="inline-flex items-center gap-1.5 rounded-lg bg-[#1A1B21] px-2.5 py-1 text-[10px] font-semibold text-white shadow-md tabular-nums">
+                    <span className="h-1.5 w-1.5 rounded-full bg-emerald-400" />
+                    {formatShortDate(selectedDayInfo.date)} · {selectedDayInfo.total} applied
+                    {selectedDayInfo.replied > 0 ? ` · ${selectedDayInfo.replied} replied` : ''}
+                  </span>
+                </div>
+              )}
+
+              <div className="flex items-end gap-2.5 pt-2">
+                {/* Y-axis ticks */}
+                <div className="hidden h-[84px] flex-col justify-between pb-5 text-right text-[10px] font-medium text-[#757682] tabular-nums sm:flex">
+                  <span>{timelineMax}</span>
+                  <span>{Math.round(timelineMax / 2)}</span>
+                  <span>0</span>
+                </div>
+
+                {/* Grid + 14 evenly spaced columns */}
+                <div className="relative flex-1">
+                  <div className="pointer-events-none absolute inset-x-0 top-0 bottom-5 flex flex-col justify-between">
+                    <div className="border-t border-dashed border-[#E1E1EF]" />
+                    <div className="border-t border-dashed border-[#E1E1EF]" />
+                    <div className="border-t border-[#E1E1EF]" />
+                  </div>
+
+                  <div className="relative grid h-[84px] grid-cols-14 items-end gap-1" style={{ gridTemplateColumns: 'repeat(14, minmax(0, 1fr))' }}>
+                    {timeline14.map((day) => {
+                      const isSelected = activeBucket?.date === day.date;
+                      const barH = day.total > 0 ? Math.max(8, Math.round(((day.applied + day.replied + day.failed) / timelineMax) * 56)) : 4;
+                      const repliedH = day.replied > 0 ? Math.max(5, Math.round((day.replied / Math.max(1, day.applied + day.replied + day.failed)) * barH)) : 0;
+                      const failedH = day.failed > 0 ? Math.max(4, Math.round((day.failed / Math.max(1, day.applied + day.replied + day.failed)) * barH)) : 0;
+
+                      return (
+                        <button
+                          key={day.date}
+                          type="button"
+                          disabled={!day.hasBucket}
+                          onClick={() => {
+                            if (day.hasBucket) setSelectedDate(day.date);
+                          }}
+                          className={`group flex flex-col items-center gap-1 rounded-lg pb-0.5 transition ${
+                            day.hasBucket ? 'cursor-pointer' : 'cursor-default'
+                          }`}
+                          title={`${formatFullDate(day.date)}: ${day.total} applied`}
+                        >
+                          {day.total > 0 ? (
+                            <span className={`text-[10px] font-bold leading-none tabular-nums ${isSelected ? 'text-[#00236F]' : 'text-[#444651]'}`}>
+                              {day.total}
+                            </span>
+                          ) : (
+                            <span className="h-[10px]" />
+                          )}
+                          <div
+                            className={`flex w-full max-w-[26px] flex-col justify-end overflow-hidden rounded-t-md transition-all ${
+                              day.total === 0
+                                ? 'bg-[#E9E7EF]'
+                                : isSelected
+                                  ? 'ring-2 ring-[#00236F]/30'
+                                  : 'opacity-85 group-hover:opacity-100'
+                            }`}
+                            style={{ height: `${barH}px` }}
+                          >
+                            {failedH > 0 && <div className="w-full bg-rose-400" style={{ height: `${failedH}px` }} />}
+                            {repliedH > 0 && <div className="w-full bg-[#006C4A]" style={{ height: `${repliedH}px` }} />}
+                            {day.total > 0 && (
+                              <div className={`w-full flex-1 ${isSelected ? 'bg-[#00236F]' : 'bg-[#1E3A8A]/70'}`} />
+                            )}
+                          </div>
+                          <span className={`text-[10px] leading-none tabular-nums ${isSelected ? 'font-bold text-[#00236F]' : 'text-[#757682]'}`}>
+                            {formatDayNumber(day.date)}
+                          </span>
+                        </button>
+                      );
+                    })}
+                  </div>
+                </div>
+              </div>
+            </div>
+          </div>
+
+          {/* 3-Column Master-Detail Workspace */}
           <div className="grid gap-4 lg:grid-cols-12">
-            {/* Dates List */}
-            <div className="ap-card overflow-hidden lg:col-span-4">
-              <div className="border-b border-slate-100 px-5 py-3 text-xs font-bold text-slate-800">
-                Dates
+            {/* Column 1: Dates */}
+            <div className="ap-card overflow-hidden lg:col-span-3">
+              <div className="flex items-center justify-between border-b border-[#E1E1EF]/80 px-4 py-3 text-xs font-bold text-[#1A1B21]">
+                <span>Activity by Date</span>
+                <span className="text-[11px] font-medium text-[#757682] tabular-nums">
+                  {summary?.byDate.length ?? 0} active
+                </span>
               </div>
               {summary?.byDate.length ? (
-                <div className="max-h-[540px] divide-y divide-slate-100 overflow-y-auto">
+                <div className="ap-scroll max-h-[460px] space-y-1 overflow-y-auto p-2.5">
                   {summary.byDate.map((bucket) => {
                     const selected = activeBucket?.date === bucket.date;
+                    const bucketReplied = bucket.applications.filter((a) => a.replyStatus === 'replied').length;
                     return (
                       <button
                         key={bucket.date}
                         type="button"
-                        onClick={() => setSelectedDate(bucket.date)}
-                        className={`flex w-full items-center justify-between gap-2 px-5 py-3.5 text-left transition-colors ${
-                          selected ? 'bg-[#eef4ff]' : 'hover:bg-slate-50'
+                        onClick={() => {
+                          setSelectedDate(bucket.date);
+                          setPreviewEntryId(null);
+                        }}
+                        className={`flex w-full items-center justify-between gap-2 rounded-xl px-3 py-2.5 text-left transition-all ${
+                          selected
+                            ? 'bg-[#EFF0FF] ring-1 ring-[#00236F]/25'
+                            : 'hover:bg-[#F4F3FA]'
                         }`}
                       >
                         <div className="min-w-0">
-                          <div className={`text-xs font-bold ${selected ? 'text-[#204887]' : 'text-slate-900'}`}>
-                            {formatFullDate(bucket.date)}
+                          <div className={`flex items-center gap-1.5 text-xs font-bold ${selected ? 'text-[#00236F]' : 'text-[#1A1B21]'}`}>
+                            <span className={`h-1.5 w-1.5 rounded-full ${bucketReplied > 0 ? 'bg-[#006C4A]' : selected ? 'bg-[#00236F]' : 'bg-[#C5C5D3]'}`} />
+                            <span className="truncate">{formatShortDate(bucket.date)}</span>
                           </div>
-                          <div className="mt-0.5 text-[11px] text-slate-500">
-                            {bucket.emailSent} email · {bucket.portalApplied} portal
-                            {bucket.phoneLeadsSaved > 0 ? ` · ${bucket.phoneLeadsSaved} phone` : ''}
+                          <div className="mt-0.5 pl-3 text-[11px] text-[#444651] tabular-nums">
+                            {bucket.totalApplied} applied{bucketReplied > 0 ? ` · ${bucketReplied} replied` : ''}
                           </div>
                         </div>
-                        <div className="flex items-center gap-1.5">
-                          <span className={`text-base font-bold tabular-nums ${selected ? 'text-[#204887]' : 'text-slate-900'}`}>
-                            {bucket.totalApplied}
-                          </span>
-                          <ChevronRight className="h-3.5 w-3.5 text-slate-300" />
-                        </div>
+                        <ChevronRight className={`h-3.5 w-3.5 shrink-0 ${selected ? 'text-[#00236F]' : 'text-[#C5C5D3]'}`} />
                       </button>
                     );
                   })}
                 </div>
               ) : (
-                <div className="p-10 text-center text-xs text-slate-500">
+                <div className="p-8 text-center text-xs text-[#444651]">
                   No applications yet. Click <strong>Run Now</strong> or add posts in <strong>Outreach</strong>.
                 </div>
               )}
             </div>
 
-            {/* Scannable Application Rows */}
-            <div className="ap-card overflow-hidden lg:col-span-8">
-              <div className="flex flex-col gap-2.5 border-b border-slate-100 px-5 py-3.5 sm:flex-row sm:items-center sm:justify-between">
-                <div className="text-xs font-bold text-slate-900">
-                  {activeBucket ? formatFullDate(activeBucket.date) : 'Applications'}
-                  <span className="ml-2 font-normal text-slate-400">
-                    Click any row for full details
+            {/* Column 2: Clean Scannable Applications List */}
+            <div className="ap-card overflow-hidden lg:col-span-5">
+              <div className="flex flex-col gap-2 border-b border-[#E1E1EF]/80 px-4 py-3">
+                <div className="flex items-center justify-between gap-2">
+                  <span className="text-xs font-bold text-[#1A1B21]">
+                    {activeBucket ? `${formatShortDate(activeBucket.date)} Applications` : 'Applications'}
+                  </span>
+                  <span className="text-[11px] font-medium text-[#757682] tabular-nums">
+                    {filteredApps.length} total
                   </span>
                 </div>
                 <div className="flex flex-wrap gap-1">
@@ -886,10 +1106,10 @@ export function DashboardPage({
                       key={f}
                       type="button"
                       onClick={() => setDateFilter(f)}
-                      className={`rounded-full px-2.5 py-1 text-[10px] font-semibold capitalize ${
+                      className={`rounded-full px-2.5 py-0.5 text-[10px] font-semibold capitalize transition ${
                         dateFilter === f
-                          ? 'bg-[#204887] text-white'
-                          : 'bg-slate-100 text-slate-600 hover:bg-slate-200/70'
+                          ? 'bg-[#00236F] text-white'
+                          : 'bg-[#F4F3FA] text-[#444651] hover:bg-[#E9E7EF]'
                       }`}
                     >
                       {f}
@@ -899,74 +1119,232 @@ export function DashboardPage({
               </div>
 
               {filteredApps.length === 0 ? (
-                <div className="p-12 text-center text-xs text-slate-500">
-                  No matching records for this date.
+                <div className="p-10 text-center text-xs text-[#444651]">
+                  No matching records for this filter.
                 </div>
               ) : (
-                <div className="max-h-[540px] divide-y divide-slate-100 overflow-y-auto">
-                  {filteredApps.map((app) => (
-                    <button
-                      key={`${app.channel}-${app.id}`}
-                      type="button"
-                      onClick={() => setDrawerEntry(app)}
-                      className="flex w-full items-center justify-between gap-3 px-5 py-3.5 text-left transition-colors hover:bg-[#f5f8ff]"
-                    >
-                      <div className="min-w-0 flex-1 space-y-0.5">
-                        <div className="flex flex-wrap items-center gap-2">
-                          <span className="truncate text-xs font-bold text-slate-900">
-                            {app.company || 'Unknown Company'}
-                          </span>
-                          <span className={`rounded-full px-2 py-0.5 text-[10px] font-bold ring-1 ${pillClasses(app.status)}`}>
-                            {prettyStatus(app.status)}
-                          </span>
-                          {app.replyStatus === 'replied' && (
-                            <span className="rounded-full bg-emerald-600 px-2 py-0.5 text-[10px] font-bold capitalize text-white">
-                              {app.replyCategory && app.replyCategory !== 'none' && app.replyCategory !== 'replied'
-                                ? app.replyCategory.replace(/_/g, ' ')
-                                : 'Replied'}
-                            </span>
-                          )}
-                          {(app.followUpCount ?? 0) > 0 && (
-                            <span className="rounded-full bg-[#eef4ff] px-2 py-0.5 text-[10px] font-bold text-[#204887]">
-                              Re: ×{app.followUpCount}
-                            </span>
-                          )}
-                          {app.replyStatus === 'bounced' && (
-                            <span className="rounded-full bg-rose-600 px-2 py-0.5 text-[10px] font-bold text-white">
-                              Bounced
-                            </span>
-                          )}
-                        </div>
-                        <div className="truncate text-[11px] text-slate-600">
-                          {app.role || 'Role'}
-                          {app.recipientEmail ? ` · ${app.recipientEmail}` : ''}
-                          {app.location ? ` · ${app.location}` : ''}
-                        </div>
-                      </div>
+                <div className="ap-scroll max-h-[430px] space-y-2 overflow-y-auto p-3">
+                  {filteredApps.map((app) => {
+                    const rowKey = `${app.channel}-${app.id}`;
+                    const isSelected = previewEntry ? `${previewEntry.channel}-${previewEntry.id}` === rowKey : false;
+                    const displayCompany = cleanCompanyDisplay(app.company);
+                    const displayRole = cleanRoleDisplay(app.role);
+                    const mono = getCompanyMonogram(displayCompany);
 
-                      <div className="flex shrink-0 items-center gap-3">
-                        {app.matchScore > 0 && (
-                          <span
-                            className={`hidden rounded-full px-2 py-0.5 text-[10px] font-bold tabular-nums sm:inline-block ${
-                              app.matchScore >= 70
-                                ? 'bg-emerald-50 text-emerald-700'
-                                : app.matchScore >= 45
-                                  ? 'bg-amber-50 text-amber-800'
-                                  : 'bg-slate-100 text-slate-500'
-                            }`}
-                          >
-                            {app.matchScore}%
-                          </span>
-                        )}
-                        <span className="text-[11px] text-slate-400 tabular-nums">
-                          {formatTimeOnly(app.timestamp, tz)}
-                        </span>
-                        <ChevronRight className="h-4 w-4 text-slate-300" />
-                      </div>
-                    </button>
-                  ))}
+                    return (
+                      <button
+                        key={rowKey}
+                        type="button"
+                        onClick={() => {
+                          setPreviewEntryId(rowKey);
+                          if (window.innerWidth < 1024) setDrawerEntry(app);
+                        }}
+                        className={`flex w-full items-start gap-3 rounded-xl border p-3 text-left transition-all ${
+                          isSelected
+                            ? 'border-[#00236F]/35 bg-[#EFF0FF]/55 shadow-2xs'
+                            : 'border-[#E1E1EF]/70 bg-white hover:border-[#00236F]/20 hover:bg-[#FAF8FF]'
+                        }`}
+                      >
+                        <div className={`flex h-9 w-9 shrink-0 items-center justify-center rounded-lg text-xs font-bold shadow-2xs ${mono.className}`}>
+                          {mono.text}
+                        </div>
+
+                        <div className="min-w-0 flex-1">
+                          <div className="flex items-start justify-between gap-2">
+                            <span className={`truncate text-xs font-bold ${isSelected ? 'text-[#00236F]' : 'text-[#1A1B21]'}`}>
+                              {displayRole}
+                            </span>
+                            <span className="shrink-0 text-[10px] font-medium text-[#757682] tabular-nums">
+                              {formatTimeOnly(app.timestamp, tz)}
+                            </span>
+                          </div>
+                          <div className="mt-0.5 truncate text-[11px] text-[#444651]">
+                            {displayCompany} · <span className="capitalize">{app.platform}</span>
+                            {app.location ? ` · ${app.location}` : ''}
+                          </div>
+                          <div className="mt-2 flex flex-wrap items-center gap-1.5">
+                            {app.matchScore > 0 && (
+                              <span
+                                className={`rounded-full px-2 py-0.5 text-[10px] font-bold tabular-nums ${
+                                  isSelected
+                                    ? 'bg-[#00236F] text-white'
+                                    : app.matchScore >= 70
+                                      ? 'bg-[#EFF0FF] text-[#00236F]'
+                                      : 'bg-[#F4F3FA] text-[#444651]'
+                                }`}
+                              >
+                                {app.matchScore}% Match
+                              </span>
+                            )}
+                            <span className={`rounded-full px-2 py-0.5 text-[10px] font-bold ring-1 ${pillClasses(app.status)}`}>
+                              {prettyStatus(app.status)}
+                            </span>
+                            {app.replyStatus === 'replied' && (
+                              <span className="rounded-full bg-[#E6FAF1] px-2 py-0.5 text-[10px] font-bold capitalize text-[#006C4A]">
+                                {app.replyCategory && app.replyCategory !== 'none' && app.replyCategory !== 'replied'
+                                  ? app.replyCategory.replace(/_/g, ' ')
+                                  : 'Replied'}
+                              </span>
+                            )}
+                            {app.replyStatus === 'bounced' && (
+                              <span className="rounded-full bg-rose-600 px-2 py-0.5 text-[10px] font-bold text-white">
+                                Bounced
+                              </span>
+                            )}
+                          </div>
+                        </div>
+                      </button>
+                    );
+                  })}
                 </div>
               )}
+            </div>
+
+            {/* Column 3: Inline Detail Drawer Preview */}
+            <div className="ap-card hidden flex-col p-4 lg:col-span-4 lg:flex">
+              {!previewEntry ? (
+                <div className="flex flex-1 flex-col items-center justify-center p-6 text-center text-xs text-[#757682]">
+                  Select an application to inspect contact info, match breakdown, and interview tools.
+                </div>
+              ) : (() => {
+                const displayCompany = cleanCompanyDisplay(previewEntry.company);
+                const displayRole = cleanRoleDisplay(previewEntry.role);
+                const mono = getCompanyMonogram(displayCompany);
+                return (
+                  <div className="flex h-full flex-col gap-3.5">
+                    <div className="flex items-start justify-between gap-2">
+                      <div className="flex min-w-0 items-center gap-2.5">
+                        <div className={`flex h-9 w-9 shrink-0 items-center justify-center rounded-lg text-xs font-bold ${mono.className}`}>
+                          {mono.text}
+                        </div>
+                        <div className="min-w-0">
+                          <div className="truncate text-sm font-bold text-[#1A1B21]">{displayCompany}</div>
+                          <div className="truncate text-[11px] text-[#444651]">{displayRole}</div>
+                        </div>
+                      </div>
+                      <span
+                        className={`shrink-0 rounded-full px-2.5 py-0.5 text-[10px] font-bold ring-1 ${
+                          previewEntry.replyStatus === 'replied'
+                            ? 'bg-[#E6FAF1] text-[#006C4A] ring-[#006C4A]/20'
+                            : previewEntry.replyStatus === 'bounced'
+                              ? 'bg-rose-50 text-rose-700 ring-rose-200'
+                              : pillClasses(previewEntry.status)
+                        }`}
+                      >
+                        {previewEntry.replyStatus === 'replied'
+                          ? 'Positive Reply'
+                          : previewEntry.replyStatus === 'bounced'
+                            ? 'Bounced'
+                            : prettyStatus(previewEntry.status)}
+                      </span>
+                    </div>
+
+                    <div className="space-y-2.5 rounded-xl border border-[#E1E1EF] bg-[#FAF8FF] p-3 text-xs">
+                      {previewEntry.recipientEmail && (
+                        <div className="flex items-center justify-between gap-2">
+                          <span className="text-[#757682]">Recruiter</span>
+                          <span className="inline-flex min-w-0 items-center gap-1.5 font-semibold text-[#1A1B21]">
+                            <span className="truncate text-[11px]">{previewEntry.recipientEmail}</span>
+                            <button
+                              type="button"
+                              onClick={() => void copy(previewEntry.recipientEmail, `prev-${previewEntry.id}`)}
+                              className="rounded p-0.5 text-[#757682] hover:text-[#00236F]"
+                              title="Copy email"
+                            >
+                              {copiedKey === `prev-${previewEntry.id}` ? (
+                                <Check className="h-3 w-3 text-[#006C4A]" />
+                              ) : (
+                                <Copy className="h-3 w-3" />
+                              )}
+                            </button>
+                          </span>
+                        </div>
+                      )}
+
+                      {previewEntry.matchScore > 0 && (
+                        <div>
+                          <div className="flex items-center justify-between text-[11px]">
+                            <span className="text-[#757682]">Profile Match</span>
+                            <span className="font-bold text-[#00236F] tabular-nums">{previewEntry.matchScore}% Fit</span>
+                          </div>
+                          <div className="mt-1.5 h-1.5 w-full overflow-hidden rounded-full bg-[#E1E1EF]">
+                            <div
+                              className="h-full rounded-full bg-gradient-to-r from-[#00236F] to-[#006C4A]"
+                              style={{ width: `${Math.min(100, previewEntry.matchScore)}%` }}
+                            />
+                          </div>
+                        </div>
+                      )}
+
+                      {previewEntry.matchReasons && previewEntry.matchReasons.length > 0 && (
+                        <div className="flex flex-wrap gap-1 pt-0.5">
+                          {previewEntry.matchReasons.slice(0, 4).map((r, i) => (
+                            <span
+                              key={i}
+                              className="rounded-md border border-[#E1E1EF] bg-white px-2 py-0.5 text-[10px] font-medium text-[#1A1B21]"
+                            >
+                              {r}
+                            </span>
+                          ))}
+                        </div>
+                      )}
+                    </div>
+
+                    <div className="grid grid-cols-2 gap-2">
+                      <button
+                        type="button"
+                        disabled={previewEntry.channel !== 'email'}
+                        onClick={() => void api.outreachDownloadCoverLetter(previewEntry.id, displayCompany)}
+                        className="ap-press inline-flex items-center justify-center gap-1.5 rounded-lg border border-[#E1E1EF] bg-white px-2.5 py-2 text-[11px] font-semibold text-[#1A1B21] hover:bg-[#F4F3FA] disabled:opacity-45"
+                      >
+                        <Download className="h-3 w-3" /> Cover Letter PDF
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setDrawerEntry(previewEntry)}
+                        className="ap-press inline-flex items-center justify-center gap-1.5 rounded-lg bg-[#00236F] px-2.5 py-2 text-[11px] font-semibold text-white hover:bg-[#1E3A8A]"
+                      >
+                        <FileText className="h-3 w-3" /> Interview Prep Sheet
+                      </button>
+                    </div>
+
+                    {/* Vertical Connected Timeline */}
+                    <div className="mt-1 space-y-2 border-t border-[#E1E1EF]/80 pt-3">
+                      <div className="text-[11px] font-bold text-[#1A1B21]">Follow-up Timeline</div>
+                      <div className="relative space-y-2.5 pl-4 text-[11px]">
+                        <div className="absolute bottom-1.5 left-[4px] top-1.5 w-px bg-[#E1E1EF]" />
+                        {previewEntry.replySnippet && (
+                          <div className="relative flex items-center justify-between gap-2">
+                            <span className="absolute -left-4 h-2 w-2 rounded-full bg-[#006C4A] ring-2 ring-white" />
+                            <span className="truncate font-medium text-[#1A1B21]">Recruiter replied</span>
+                            <span className="shrink-0 text-[#757682] tabular-nums">
+                              {previewEntry.repliedAt ? formatTimeOnly(previewEntry.repliedAt, tz) : ''}
+                            </span>
+                          </div>
+                        )}
+                        <div className="relative flex items-center justify-between gap-2">
+                          <span className="absolute -left-4 h-2 w-2 rounded-full bg-[#00236F] ring-2 ring-white" />
+                          <span className="truncate text-[#444651]">
+                            Applied via <span className="capitalize">{previewEntry.platform}</span>
+                            {previewEntry.attachedResumeName ? ' + PDF' : ''}
+                          </span>
+                          <span className="shrink-0 text-[#757682] tabular-nums">
+                            {formatTimeOnly(previewEntry.timestamp, tz)}
+                          </span>
+                        </div>
+                      </div>
+                    </div>
+
+                    <button
+                      type="button"
+                      onClick={() => setDrawerEntry(previewEntry)}
+                      className="mt-auto w-full rounded-lg bg-[#EFF0FF] py-2 text-[11px] font-bold text-[#00236F] transition hover:bg-[#E1E4FF]"
+                    >
+                      Open Full Details &amp; Referrals →
+                    </button>
+                  </div>
+                );
+              })()}
             </div>
           </div>
         </div>
@@ -976,7 +1354,7 @@ export function DashboardPage({
       {activeTab === 'action' && <ActionSheetTab />}
       {activeTab === 'analytics' && <AnalyticsRecallTab />}
 
-      {/* TAB 2: PHONE LEADS */}
+      {/* TAB: PHONE LEADS */}
       {activeTab === 'phones' && (
         <section className="space-y-4">
           <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
@@ -988,8 +1366,8 @@ export function DashboardPage({
                   onClick={() => setPhoneFilter(st)}
                   className={`rounded-full px-3.5 py-1.5 text-xs font-semibold capitalize ring-1 ${
                     phoneFilter === st
-                      ? 'bg-[#204887] text-white ring-[#204887]'
-                      : 'bg-white text-slate-600 ring-slate-200 hover:bg-slate-50'
+                      ? 'bg-[#00236F] text-white ring-[#00236F]'
+                      : 'bg-white text-[#444651] ring-[#E1E1EF] hover:bg-[#F4F3FA]'
                   }`}
                 >
                   {st}
@@ -998,19 +1376,19 @@ export function DashboardPage({
             </div>
             <div className="flex items-center gap-2">
               <div className="relative flex-1 sm:w-64">
-                <Search className="pointer-events-none absolute left-3 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-slate-400" />
+                <Search className="pointer-events-none absolute left-3 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-[#757682]" />
                 <input
                   type="text"
                   value={phoneSearch}
                   onChange={(e) => setPhoneSearch(e.target.value)}
                   placeholder="Search phone leads..."
-                  className="w-full rounded-full border border-slate-200 bg-white py-1.5 pl-9 pr-3 text-xs outline-none focus:border-[#204887]"
+                  className="ap-field rounded-full py-1.5 pl-9 pr-3 text-xs"
                 />
               </div>
               <button
                 type="button"
                 onClick={() => setShowManualPhoneForm((v) => !v)}
-                className="ap-press inline-flex shrink-0 items-center gap-1.5 rounded-full bg-[#204887] px-4 py-1.5 text-xs font-bold text-white"
+                className="ap-press inline-flex shrink-0 items-center gap-1.5 rounded-full bg-[#00236F] px-4 py-1.5 text-xs font-bold text-white"
               >
                 <Plus className="h-3.5 w-3.5" /> Add
               </button>
@@ -1019,58 +1397,22 @@ export function DashboardPage({
 
           {showManualPhoneForm && (
             <form onSubmit={handleAddManualPhone} className="ap-card grid gap-3 p-5 sm:grid-cols-3">
-              <input
-                required
-                value={manualPhone}
-                onChange={(e) => setManualPhone(e.target.value)}
-                placeholder="+91 98765 43210 *"
-                className="rounded-xl border border-slate-200 px-3 py-2 text-xs outline-none focus:border-[#204887]"
-              />
-              <input
-                value={manualCompany}
-                onChange={(e) => setManualCompany(e.target.value)}
-                placeholder="Company"
-                className="rounded-xl border border-slate-200 px-3 py-2 text-xs outline-none focus:border-[#204887]"
-              />
-              <input
-                value={manualRole}
-                onChange={(e) => setManualRole(e.target.value)}
-                placeholder="Role"
-                className="rounded-xl border border-slate-200 px-3 py-2 text-xs outline-none focus:border-[#204887]"
-              />
-              <input
-                value={manualContactName}
-                onChange={(e) => setManualContactName(e.target.value)}
-                placeholder="HR / Contact Name"
-                className="rounded-xl border border-slate-200 px-3 py-2 text-xs outline-none focus:border-[#204887]"
-              />
-              <input
-                value={manualLocation}
-                onChange={(e) => setManualLocation(e.target.value)}
-                placeholder="Location"
-                className="rounded-xl border border-slate-200 px-3 py-2 text-xs outline-none focus:border-[#204887]"
-              />
-              <select
-                value={manualPlatform}
-                onChange={(e) => setManualPlatform(e.target.value as PlatformName)}
-                className="rounded-xl border border-slate-200 bg-white px-3 py-2 text-xs outline-none focus:border-[#204887]"
-              >
+              <input required value={manualPhone} onChange={(e) => setManualPhone(e.target.value)} placeholder="+91 98765 43210 *" className="ap-field" />
+              <input value={manualCompany} onChange={(e) => setManualCompany(e.target.value)} placeholder="Company" className="ap-field" />
+              <input value={manualRole} onChange={(e) => setManualRole(e.target.value)} placeholder="Role" className="ap-field" />
+              <input value={manualContactName} onChange={(e) => setManualContactName(e.target.value)} placeholder="HR / Contact Name" className="ap-field" />
+              <input value={manualLocation} onChange={(e) => setManualLocation(e.target.value)} placeholder="Location" className="ap-field" />
+              <select value={manualPlatform} onChange={(e) => setManualPlatform(e.target.value as PlatformName)} className="ap-field">
                 {platforms.map((p) => (
                   <option key={p.platform} value={p.platform}>{p.meta.name}</option>
                 ))}
               </select>
-              <textarea
-                rows={2}
-                value={manualSnippet}
-                onChange={(e) => setManualSnippet(e.target.value)}
-                placeholder="Post details..."
-                className="rounded-xl border border-slate-200 px-3 py-2 text-xs outline-none focus:border-[#204887] sm:col-span-3"
-              />
+              <textarea rows={2} value={manualSnippet} onChange={(e) => setManualSnippet(e.target.value)} placeholder="Post details..." className="ap-field sm:col-span-3" />
               <div className="flex justify-end gap-2 sm:col-span-3">
-                <button type="button" onClick={() => setShowManualPhoneForm(false)} className="rounded-full bg-slate-100 px-4 py-1.5 text-xs font-semibold text-slate-700">
+                <button type="button" onClick={() => setShowManualPhoneForm(false)} className="rounded-full bg-[#F4F3FA] px-4 py-1.5 text-xs font-semibold text-[#1A1B21]">
                   Cancel
                 </button>
-                <button type="submit" disabled={busyPhoneId === 'new'} className="rounded-full bg-[#204887] px-4 py-1.5 text-xs font-bold text-white">
+                <button type="submit" disabled={busyPhoneId === 'new'} className="rounded-full bg-[#00236F] px-4 py-1.5 text-xs font-bold text-white">
                   Save Lead
                 </button>
               </div>
@@ -1078,8 +1420,8 @@ export function DashboardPage({
           )}
 
           {filteredPhones.length === 0 ? (
-            <div className="ap-card p-12 text-center text-xs text-slate-500">
-              No phone-only leads yet. Posts without an email address will be saved here automatically.
+            <div className="ap-card p-12 text-center text-xs text-[#444651]">
+              No phone-only leads yet. Posts without an email address save here automatically for one-click WhatsApp outreach.
             </div>
           ) : (
             <div className="grid gap-4 lg:grid-cols-2">
@@ -1087,45 +1429,52 @@ export function DashboardPage({
                 const waHref = lead.whatsappUrl || formatWhatsAppHref(lead.phoneNumber);
                 const busy = busyPhoneId === lead.id;
                 const draft = noteDrafts[lead.id] ?? lead.notes;
+                const displayCompany = cleanCompanyDisplay(lead.company);
+                const mono = getCompanyMonogram(displayCompany);
                 return (
                   <div key={lead.id} className="ap-card flex flex-col gap-3 p-5">
                     <div className="flex items-start justify-between gap-2">
-                      <div>
-                        <div className="flex flex-wrap items-center gap-2">
-                          <span className="text-sm font-bold text-slate-900">{lead.company || 'Unknown Company'}</span>
-                          <span className={`rounded-full px-2 py-0.5 text-[10px] font-bold ring-1 ${pillClasses(lead.status)}`}>
-                            {prettyStatus(lead.status)}
-                          </span>
+                      <div className="flex items-center gap-3">
+                        <div className={`flex h-9 w-9 shrink-0 items-center justify-center rounded-lg text-xs font-bold ${mono.className}`}>
+                          {mono.text}
                         </div>
-                        <div className="text-xs text-slate-600">
-                          {lead.role || 'Hiring Lead'}
-                          {lead.location ? ` · ${lead.location}` : ''}
+                        <div>
+                          <div className="flex flex-wrap items-center gap-2">
+                            <span className="text-sm font-bold text-[#1A1B21]">{displayCompany}</span>
+                            <span className={`rounded-full px-2 py-0.5 text-[10px] font-bold ring-1 ${pillClasses(lead.status)}`}>
+                              {prettyStatus(lead.status)}
+                            </span>
+                          </div>
+                          <div className="text-xs text-[#444651]">
+                            {cleanRoleDisplay(lead.role || 'Hiring Lead')}
+                            {lead.location ? ` · ${lead.location}` : ''}
+                          </div>
                         </div>
                       </div>
                       {lead.contactName && (
-                        <span className="inline-flex items-center gap-1 text-[11px] text-slate-500">
+                        <span className="inline-flex items-center gap-1 text-[11px] text-[#757682]">
                           <UserCheck className="h-3 w-3" /> {lead.contactName}
                         </span>
                       )}
                     </div>
 
-                    <div className="flex flex-wrap items-center gap-2 rounded-2xl bg-amber-50/70 px-3.5 py-2.5 ring-1 ring-amber-200/70">
-                      <Phone className="h-4 w-4 text-amber-700" />
-                      <span className="text-sm font-bold text-slate-900 tabular-nums">{lead.phoneNumber}</span>
+                    <div className="flex flex-wrap items-center gap-2 rounded-xl border border-[#006C4A]/20 bg-[#E6FAF1]/55 px-3.5 py-2.5">
+                      <Phone className="h-4 w-4 text-[#006C4A]" />
+                      <span className="text-sm font-bold text-[#1A1B21] tabular-nums">{lead.phoneNumber}</span>
                       <div className="ml-auto flex items-center gap-1.5">
                         <button
                           type="button"
                           onClick={() => void copy(lead.phoneNumber, `p-${lead.id}`)}
-                          className="inline-flex items-center gap-1 rounded-full bg-white px-2.5 py-1 text-[10px] font-semibold text-slate-700 ring-1 ring-slate-200"
+                          className="inline-flex items-center gap-1 rounded-full border border-[#E1E1EF] bg-white px-2.5 py-1 text-[10px] font-semibold text-[#1A1B21]"
                         >
-                          {copiedKey === `p-${lead.id}` ? <Check className="h-3 w-3 text-emerald-600" /> : <Copy className="h-3 w-3" />}
+                          {copiedKey === `p-${lead.id}` ? <Check className="h-3 w-3 text-[#006C4A]" /> : <Copy className="h-3 w-3" />}
                           {copiedKey === `p-${lead.id}` ? 'Copied' : 'Copy'}
                         </button>
-                        <a href={`tel:${lead.phoneNumber}`} className="rounded-full bg-white px-2.5 py-1 text-[10px] font-semibold text-slate-700 ring-1 ring-slate-200">
+                        <a href={`tel:${lead.phoneNumber}`} className="rounded-full border border-[#E1E1EF] bg-white px-2.5 py-1 text-[10px] font-semibold text-[#1A1B21]">
                           Call
                         </a>
                         {waHref && (
-                          <a href={waHref} target="_blank" rel="noreferrer" className="inline-flex items-center gap-1 rounded-full bg-emerald-600 px-2.5 py-1 text-[10px] font-semibold text-white">
+                          <a href={waHref} target="_blank" rel="noreferrer" className="inline-flex items-center gap-1 rounded-full bg-[#006C4A] px-2.5 py-1 text-[10px] font-semibold text-white hover:bg-[#00553A]">
                             <MessageCircle className="h-3 w-3" /> WhatsApp
                           </a>
                         )}
@@ -1133,21 +1482,21 @@ export function DashboardPage({
                     </div>
 
                     {lead.sourceSnippet && (
-                      <p className="line-clamp-3 text-xs leading-relaxed text-slate-600">{lead.sourceSnippet}</p>
+                      <p className="line-clamp-3 text-xs leading-relaxed text-[#444651]">{lead.sourceSnippet}</p>
                     )}
 
-                    <div className="mt-auto flex flex-wrap items-center gap-2 border-t border-slate-100 pt-3">
+                    <div className="mt-auto flex flex-wrap items-center gap-2 border-t border-[#E1E1EF]/80 pt-3">
                       <input
                         value={draft}
                         onChange={(e) => setNoteDrafts((prev) => ({ ...prev, [lead.id]: e.target.value }))}
                         placeholder="Notes..."
-                        className="min-w-0 flex-1 rounded-xl border border-slate-200 px-2.5 py-1.5 text-[11px] outline-none focus:border-[#204887]"
+                        className="ap-field min-w-0 flex-1 py-1.5 text-[11px]"
                       />
                       <button
                         type="button"
                         disabled={busy || draft === lead.notes}
                         onClick={() => void handleUpdatePhone(lead, { notes: draft })}
-                        className="rounded-lg bg-slate-100 px-2.5 py-1.5 text-[11px] font-semibold text-slate-700 disabled:opacity-40"
+                        className="rounded-lg bg-[#F4F3FA] px-2.5 py-1.5 text-[11px] font-semibold text-[#1A1B21] disabled:opacity-40"
                       >
                         Save
                       </button>
@@ -1155,12 +1504,12 @@ export function DashboardPage({
                         type="button"
                         disabled={busy || lead.status === 'contacted'}
                         onClick={() => void handleUpdatePhone(lead, { status: 'contacted' })}
-                        className="rounded-full bg-emerald-50 px-2.5 py-1 text-[11px] font-semibold text-emerald-700 disabled:opacity-40"
+                        className="rounded-full bg-[#E6FAF1] px-2.5 py-1 text-[11px] font-semibold text-[#006C4A] disabled:opacity-40"
                       >
                         Contacted
                       </button>
                       {lead.sourceUrl && (
-                        <a href={lead.sourceUrl} target="_blank" rel="noreferrer" className="text-slate-400 hover:text-[#204887]" title="Open post">
+                        <a href={lead.sourceUrl} target="_blank" rel="noreferrer" className="text-[#757682] hover:text-[#00236F]" title="Open post">
                           <ExternalLink className="h-3.5 w-3.5" />
                         </a>
                       )}
@@ -1182,15 +1531,15 @@ export function DashboardPage({
         </section>
       )}
 
-      {/* TAB 3: DAILY REPORTS */}
+      {/* TAB: DAILY REPORTS */}
       {activeTab === 'reports' && (
         <section className="grid gap-4 lg:grid-cols-12">
           <div className="ap-card overflow-hidden lg:col-span-4">
-            <div className="border-b border-slate-100 px-5 py-3 text-xs font-bold text-slate-800">
+            <div className="border-b border-[#E1E1EF]/80 px-5 py-3 text-xs font-bold text-[#1A1B21]">
               Run History
             </div>
             {summary?.reports.length ? (
-              <div className="max-h-[540px] divide-y divide-slate-100 overflow-y-auto">
+              <div className="ap-scroll max-h-[540px] divide-y divide-[#E1E1EF]/70 overflow-y-auto">
                 {summary.reports.map((report) => {
                   const active = selectedReport?.id === report.id;
                   return (
@@ -1198,15 +1547,15 @@ export function DashboardPage({
                       key={report.id}
                       type="button"
                       onClick={() => setSelectedReportId(report.id)}
-                      className={`w-full px-5 py-3.5 text-left transition-colors ${active ? 'bg-[#eef4ff]' : 'hover:bg-slate-50'}`}
+                      className={`w-full px-5 py-3.5 text-left transition-colors ${active ? 'bg-[#EFF0FF]' : 'hover:bg-[#F4F3FA]'}`}
                     >
                       <div className="flex items-center justify-between gap-2">
-                        <span className="text-xs font-bold text-slate-900">{formatFullDate(report.runDate)}</span>
+                        <span className="text-xs font-bold text-[#1A1B21]">{formatFullDate(report.runDate)}</span>
                         <span className={`rounded-full px-2 py-0.5 text-[10px] font-bold ring-1 ${pillClasses(report.phase)}`}>
                           {prettyStatus(report.phase)}
                         </span>
                       </div>
-                      <div className="mt-1 text-[11px] text-slate-500">
+                      <div className="mt-1 text-[11px] text-[#444651] tabular-nums">
                         {report.appliedCount} applied · {report.failedCount} failed · {report.phoneLeadsSaved} phone
                       </div>
                     </button>
@@ -1214,32 +1563,32 @@ export function DashboardPage({
                 })}
               </div>
             ) : (
-              <div className="p-10 text-center text-xs text-slate-500">
-                No reports yet. Click <strong>Run Now</strong> to generate your first report.
+              <div className="p-10 text-center text-xs text-[#444651]">
+                No reports yet. Click <strong>Run Now</strong> to generate your first daily report.
               </div>
             )}
           </div>
 
           <div className="ap-card space-y-4 p-5 lg:col-span-8">
             {!selectedReport ? (
-              <div className="py-12 text-center text-xs text-slate-500">Select a report on the left.</div>
+              <div className="py-12 text-center text-xs text-[#444651]">Select a report on the left.</div>
             ) : (
               <>
-                <div className="space-y-1.5 border-b border-slate-100 pb-3">
+                <div className="space-y-1.5 border-b border-[#E1E1EF]/80 pb-3">
                   <div className="flex flex-wrap items-center gap-2">
-                    <h2 className="text-sm font-bold text-slate-900">Report · {formatFullDate(selectedReport.runDate)}</h2>
+                    <h2 className="text-sm font-bold text-[#1A1B21]">Report · {formatFullDate(selectedReport.runDate)}</h2>
                     <span className={`rounded-full px-2 py-0.5 text-[10px] font-bold ring-1 ${pillClasses(selectedReport.phase)}`}>
                       {prettyStatus(selectedReport.phase)}
                     </span>
-                    <span className="rounded-full bg-slate-100 px-2 py-0.5 text-[10px] font-semibold text-slate-600">
+                    <span className="rounded-full bg-[#F4F3FA] px-2 py-0.5 text-[10px] font-semibold text-[#444651]">
                       {prettyStatus(selectedReport.triggerType)}
                     </span>
                   </div>
-                  <p className="text-xs text-slate-600">{selectedReport.summary}</p>
+                  <p className="text-xs text-[#444651]">{selectedReport.summary}</p>
                 </div>
 
                 {selectedReport.gateNotes.length > 0 && (
-                  <div className="rounded-xl bg-amber-50 p-3.5 text-xs text-amber-900 ring-1 ring-amber-200">
+                  <div className="rounded-xl bg-[#FFEDE6] p-3.5 text-xs text-[#552000] ring-1 ring-[#95491C]/20">
                     <div className="font-bold">Action Needed</div>
                     <ul className="mt-1 list-disc space-y-0.5 pl-4 text-[11px]">
                       {selectedReport.gateNotes.map((n, i) => <li key={i}>{n}</li>)}
@@ -1248,42 +1597,42 @@ export function DashboardPage({
                 )}
 
                 <div className="grid gap-4 md:grid-cols-2">
-                  <div className="rounded-2xl border border-emerald-200/80 bg-emerald-50/30 p-4">
-                    <div className="mb-2.5 flex items-center gap-1.5 text-xs font-bold text-emerald-800">
+                  <div className="rounded-2xl border border-[#006C4A]/20 bg-[#E6FAF1]/35 p-4">
+                    <div className="mb-2.5 flex items-center gap-1.5 text-xs font-bold text-[#006C4A]">
                       <CheckCircle2 className="h-4 w-4" /> Applied ({selectedReport.appliedCompanies.length})
                     </div>
-                    <div className="max-h-80 space-y-2 overflow-y-auto">
+                    <div className="ap-scroll max-h-80 space-y-2 overflow-y-auto">
                       {selectedReport.appliedCompanies.length === 0 ? (
-                        <p className="text-[11px] text-slate-500">None sent in this run.</p>
+                        <p className="text-[11px] text-[#444651]">None sent in this run.</p>
                       ) : (
                         selectedReport.appliedCompanies.map((c, i) => (
-                          <div key={i} className="rounded-xl bg-white p-3 text-[11px] ring-1 ring-emerald-200/60">
-                            <div className="font-bold text-slate-900">{c.company}</div>
-                            <div className="text-slate-600">{c.role || 'Role'} · {c.email}</div>
+                          <div key={i} className="rounded-xl border border-[#006C4A]/15 bg-white p-3 text-[11px]">
+                            <div className="font-bold text-[#1A1B21]">{cleanCompanyDisplay(c.company)}</div>
+                            <div className="text-[#444651]">{cleanRoleDisplay(c.role || 'Role')} · {c.email}</div>
                           </div>
                         ))
                       )}
                     </div>
                   </div>
 
-                  <div className="rounded-2xl border border-amber-200/80 bg-amber-50/30 p-4">
-                    <div className="mb-2.5 flex items-center gap-1.5 text-xs font-bold text-amber-900">
+                  <div className="rounded-2xl border border-[#95491C]/20 bg-[#FFEDE6]/35 p-4">
+                    <div className="mb-2.5 flex items-center gap-1.5 text-xs font-bold text-[#95491C]">
                       <XCircle className="h-4 w-4" /> Not Applied ({selectedReport.notAppliedItems.length})
                     </div>
-                    <div className="max-h-80 space-y-2 overflow-y-auto">
+                    <div className="ap-scroll max-h-80 space-y-2 overflow-y-auto">
                       {selectedReport.notAppliedItems.length === 0 ? (
-                        <p className="text-[11px] text-slate-500">Nothing skipped or failed.</p>
+                        <p className="text-[11px] text-[#444651]">Nothing skipped or failed.</p>
                       ) : (
                         selectedReport.notAppliedItems.map((it, i) => (
-                          <div key={i} className="rounded-xl bg-white p-3 text-[11px] ring-1 ring-amber-200/60">
+                          <div key={i} className="rounded-xl border border-[#95491C]/15 bg-white p-3 text-[11px]">
                             <div className="flex items-center justify-between gap-2">
-                              <span className="font-bold text-slate-900">{it.company}</span>
+                              <span className="font-bold text-[#1A1B21]">{cleanCompanyDisplay(it.company)}</span>
                               <span className={`rounded-full px-2 py-0.5 text-[10px] font-bold ring-1 ${pillClasses(it.status)}`}>
                                 {prettyStatus(it.status)}
                               </span>
                             </div>
-                            <div className="text-slate-600">{it.email || it.phone}</div>
-                            <div className="mt-0.5 text-[10px] text-slate-500">{it.reason}</div>
+                            <div className="text-[#444651]">{it.email || it.phone}</div>
+                            <div className="mt-0.5 text-[10px] text-[#757682]">{it.reason}</div>
                           </div>
                         ))
                       )}
@@ -1296,7 +1645,6 @@ export function DashboardPage({
         </section>
       )}
 
-      {/* Clean Slide-Over Application Detail Drawer */}
       <ApplicationDetailDrawer
         entry={drawerEntry}
         timeZone={tz}

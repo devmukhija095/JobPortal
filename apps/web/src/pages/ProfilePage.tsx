@@ -1,4 +1,5 @@
 import {
+  AlertCircle,
   ArrowRight,
   Award,
   Briefcase,
@@ -27,9 +28,11 @@ import {
   type FormEvent,
   type KeyboardEvent,
 } from 'react';
+import { Link } from 'react-router-dom';
 import { api } from '../api/client';
 import { springs } from '../lib/motion-tokens';
-import type { CandidateProfile } from '../types';
+import { normalizeSkillList, splitDelimitedOutsideParens } from '../lib/ui-format';
+import type { CandidateProfile, CandidateProject } from '../types';
 
 interface ProfilePageProps {
   profile: CandidateProfile;
@@ -53,24 +56,24 @@ function TagInput({
   placeholder,
   items,
   suggestions = [],
-  chipClass = 'bg-[#eaf1ff] text-[#204887]',
+  chipClass = 'border-[#E1E1EF] bg-[#FAF8FF] text-[#1A1B21]',
   onChange,
 }: TagInputProps) {
   const [draft, setDraft] = useState('');
 
   function addItem(raw: string) {
-    const clean = raw.trim();
-    if (!clean) return;
-    if (items.some((x) => x.toLowerCase() === clean.toLowerCase())) {
+    const tokens = splitDelimitedOutsideParens(raw);
+    if (tokens.length === 0) {
       setDraft('');
       return;
     }
-    onChange([...items, clean]);
+    const merged = normalizeSkillList([...items, ...tokens]);
+    onChange(merged);
     setDraft('');
   }
 
   function handleKeyDown(e: KeyboardEvent<HTMLInputElement>) {
-    if (e.key === 'Enter' || e.key === ',') {
+    if (e.key === 'Enter') {
       e.preventDefault();
       addItem(draft);
     } else if (e.key === 'Backspace' && !draft && items.length > 0) {
@@ -84,38 +87,52 @@ function TagInput({
 
   return (
     <div>
-      <label className="mb-1.5 block text-xs font-semibold text-slate-600">{label}</label>
-      <div className="flex flex-wrap items-center gap-1.5 rounded-xl bg-slate-100/85 p-2 transition focus-within:bg-white focus-within:ring-2 focus-within:ring-[#204887]/20">
-        {items.map((item) => (
-          <span
-            key={item}
-            className={`inline-flex items-center gap-1 rounded-lg px-2.5 py-1 text-xs font-semibold ${chipClass}`}
-          >
-            <span>{item}</span>
-            <button
-              type="button"
-              onClick={() => onChange(items.filter((x) => x !== item))}
-              className="rounded opacity-70 transition hover:opacity-100"
-              aria-label={`Remove ${item}`}
+      <div className="mb-1.5 flex items-center justify-between">
+        <label className="text-xs font-semibold text-[#1A1B21]">{label}</label>
+        <span className="text-[11px] font-medium text-[#757682] tabular-nums">
+          {items.length} added
+        </span>
+      </div>
+      <div className="flex flex-wrap items-center gap-1.5 rounded-xl border border-[#E1E1EF] bg-[#FAF8FF] p-2.5 transition focus-within:border-[#00236F] focus-within:bg-white focus-within:ring-2 focus-within:ring-[#00236F]/10">
+        {items.map((item) => {
+          const isComplex = item.includes('(');
+          return (
+            <span
+              key={item}
+              className={`inline-flex items-center gap-1.5 rounded-lg border px-2.5 py-1 text-xs font-semibold ${
+                isComplex
+                  ? 'border-[#00236F]/30 bg-[#EFF0FF] text-[#00236F]'
+                  : chipClass
+              }`}
             >
-              <X className="h-3 w-3" />
-            </button>
-          </span>
-        ))}
+              <span>{item}</span>
+              <button
+                type="button"
+                onClick={() => onChange(items.filter((x) => x !== item))}
+                className="rounded text-[#757682] transition hover:text-[#1A1B21]"
+                aria-label={`Remove ${item}`}
+              >
+                <X className="h-3 w-3" />
+              </button>
+            </span>
+          );
+        })}
         <input
           type="text"
           value={draft}
           onChange={(e) => setDraft(e.target.value)}
           onKeyDown={handleKeyDown}
-          onBlur={() => addItem(draft)}
-          placeholder={items.length === 0 ? placeholder : 'Add & press Enter...'}
-          className="min-w-[130px] flex-1 bg-transparent px-1.5 py-1 text-sm text-slate-900 placeholder:text-slate-400 outline-none"
+          onBlur={() => {
+            if (draft.trim()) addItem(draft);
+          }}
+          placeholder={items.length === 0 ? placeholder : '+ Add skill...'}
+          className="min-w-[120px] flex-1 rounded-lg border border-dashed border-transparent bg-transparent px-2 py-1 text-xs text-[#1A1B21] placeholder:text-[#757682] outline-none focus:border-[#E1E1EF]"
         />
         {draft.trim() && (
           <button
             type="button"
             onClick={() => addItem(draft)}
-            className="inline-flex items-center gap-1 rounded-lg bg-[#204887] px-2.5 py-1 text-xs font-semibold text-white transition hover:bg-[#173566]"
+            className="inline-flex items-center gap-1 rounded-lg bg-[#00236F] px-2.5 py-1 text-xs font-semibold text-white transition hover:bg-[#1E3A8A]"
           >
             <Plus className="h-3 w-3" />
             <span>Add</span>
@@ -130,7 +147,7 @@ function TagInput({
               key={s}
               type="button"
               onClick={() => addItem(s)}
-              className="rounded-full bg-slate-100 px-2.5 py-1 text-[11px] font-medium text-slate-600 transition hover:bg-[#eaf1ff] hover:text-[#204887]"
+              className="rounded-full border border-[#E1E1EF] bg-white px-2.5 py-0.5 text-[11px] font-medium text-[#444651] transition hover:border-[#00236F]/30 hover:bg-[#EFF0FF] hover:text-[#00236F]"
             >
               + {s}
             </button>
@@ -154,7 +171,10 @@ export function ProfilePage({
   onProfileUpdated,
   onContinueToPlatforms,
 }: ProfilePageProps) {
-  const [form, setForm] = useState(profile);
+  const [form, setForm] = useState<CandidateProfile>(() => ({
+    ...profile,
+    skills: normalizeSkillList(profile.skills),
+  }));
   const [saving, setSaving] = useState(false);
   const [uploading, setUploading] = useState(false);
   const [analyzing, setAnalyzing] = useState(false);
@@ -165,9 +185,33 @@ export function ProfilePage({
   const [drawerOpen, setDrawerOpen] = useState(false);
   const [drawerTab, setDrawerTab] = useState<DrawerTab>('identity');
 
+  const [variantCount, setVariantCount] = useState(0);
+  const [projects, setProjects] = useState<CandidateProject[]>([]);
+  const [emailConnected, setEmailConnected] = useState<boolean | null>(null);
+
   useEffect(() => {
-    setForm(profile);
+    setForm({
+      ...profile,
+      skills: normalizeSkillList(profile.skills),
+    });
   }, [profile]);
+
+  useEffect(() => {
+    let active = true;
+    Promise.all([
+      api.resumesList().catch(() => ({ resumes: [] })),
+      api.projectsList().catch(() => ({ projects: [] })),
+      api.outreachGetSettings().catch(() => null),
+    ]).then(([r, p, s]) => {
+      if (!active) return;
+      setVariantCount(r.resumes.length);
+      setProjects(p.projects);
+      if (s) setEmailConnected(s.settings.isConfigured);
+    });
+    return () => {
+      active = false;
+    };
+  }, []);
 
   useEffect(() => {
     if (!drawerOpen) return;
@@ -183,6 +227,7 @@ export function ProfilePage({
     setMessage('');
     setSaving(true);
     try {
+      const normalizedSkills = normalizeSkillList(form.skills);
       const res = await api.updateProfile({
         fullName: form.fullName,
         email: form.email,
@@ -199,7 +244,7 @@ export function ProfilePage({
         headline: form.headline,
         currentCompany: form.currentCompany,
         yearsExperience: Number(form.yearsExperience) || 0,
-        skills: form.skills,
+        skills: normalizedSkills,
         currentCtc: form.currentCtc,
         expectedCtc: form.expectedCtc,
         noticePeriod: form.noticePeriod,
@@ -224,9 +269,7 @@ export function ProfilePage({
       });
       onProfileUpdated(res.profile);
       setMessage('Candidate profile & application details saved.');
-      if (goNext) {
-        onContinueToPlatforms();
-      }
+      if (goNext) onContinueToPlatforms();
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Failed to save profile');
     } finally {
@@ -247,7 +290,7 @@ export function ProfilePage({
     setUploading(true);
     try {
       const res = await api.uploadResume(file);
-      setForm(res.profile);
+      setForm({ ...res.profile, skills: normalizeSkillList(res.profile.skills) });
       onProfileUpdated(res.profile);
       const count = res.extractedFields?.length ?? 0;
       if (count > 0 && res.extractedFields) {
@@ -274,18 +317,14 @@ export function ProfilePage({
     setAnalyzing(true);
     try {
       const res = await api.analyzeResume();
-      setForm(res.profile);
+      setForm({ ...res.profile, skills: normalizeSkillList(res.profile.skills) });
       onProfileUpdated(res.profile);
       const count = res.extractedFields?.length ?? 0;
       if (count > 0 && res.extractedFields) {
         setExtractedSummary(res.extractedFields);
-        setMessage(
-          `Re-analyzed "${res.profile.resumeFilename}" and populated ${count} profile field(s).`,
-        );
+        setMessage(`Re-analyzed "${res.profile.resumeFilename}" and populated ${count} profile field(s).`);
       } else {
-        setMessage(
-          `No additional structured fields could be read from "${res.profile.resumeFilename}".`,
-        );
+        setMessage(`No additional structured fields could be read from "${res.profile.resumeFilename}".`);
       }
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Resume analysis failed');
@@ -305,31 +344,29 @@ export function ProfilePage({
     e.preventDefault();
     setDragActive(false);
     const file = e.dataTransfer.files?.[0];
-    if (file) {
-      await processResumeFile(file);
-    }
+    if (file) await processResumeFile(file);
   }
+
+  const sectionStatus = useMemo<Record<DrawerTab, boolean>>(() => ({
+    identity: Boolean(form.fullName.trim() && form.email.trim() && form.phone.trim()),
+    address: Boolean(form.dateOfBirth.trim() && form.gender.trim() && form.postalCode.trim()),
+    education: Boolean(form.highestDegree.trim() && form.university.trim()),
+    eligibility: Boolean(form.headline.trim() || form.noticePeriod.trim() || form.workAuthorization.trim()),
+    links: Boolean(form.linkedinUrl.trim() || form.githubUrl.trim() || form.preferredRoles.length > 0),
+  }), [form]);
+
+  const completedSectionCount = Object.values(sectionStatus).filter(Boolean).length;
 
   const readiness = useMemo(() => {
     const checks = [
-      { label: 'Name & Role Headline', ok: Boolean(form.fullName.trim() && form.headline.trim()) },
-      { label: 'Email & Mobile', ok: Boolean(form.email.trim() && form.phone.trim()) },
-      {
-        label: 'Personal & Address (DOB, Gender, PIN)',
-        ok: Boolean(form.dateOfBirth.trim() && form.gender.trim() && form.postalCode.trim()),
-      },
-      {
-        label: 'Education Background',
-        ok: Boolean(form.highestDegree.trim() && form.university.trim()),
-      },
-      { label: 'Skills & Target Roles', ok: form.skills.length > 0 && form.preferredRoles.length > 0 },
-      { label: 'Resume Attached', ok: Boolean(profile.resumeFilename) },
+      { label: 'Identity & Contact', ok: Boolean(form.fullName.trim() && form.email.trim() && form.phone.trim() && form.headline.trim()), tab: 'identity' as DrawerTab },
+      { label: 'Education & Eligibility', ok: Boolean(form.highestDegree.trim() && form.university.trim()), tab: 'education' as DrawerTab },
+      { label: 'Personal & Address', ok: Boolean(form.dateOfBirth.trim() && form.gender.trim() && form.postalCode.trim()), tab: 'address' as DrawerTab },
+      { label: 'Skills & Target Roles', ok: form.skills.length > 0 && form.preferredRoles.length > 0, tab: 'links' as DrawerTab },
+      { label: 'Resume Attached', ok: Boolean(profile.resumeFilename), tab: 'identity' as DrawerTab },
     ];
     const done = checks.filter((c) => c.ok).length;
-    return {
-      checks,
-      percent: Math.round((done / checks.length) * 100),
-    };
+    return { checks, percent: Math.round((done / checks.length) * 100) };
   }, [form, profile.resumeFilename]);
 
   const openEditor = (tab: DrawerTab) => {
@@ -338,21 +375,42 @@ export function ProfilePage({
   };
 
   const firstName = form.fullName.trim().split(/\s+/)[0];
+  const initials = (form.fullName.trim() || form.email || 'AP')
+    .split(/[\s@._-]+/)
+    .filter(Boolean)
+    .slice(0, 2)
+    .map((p) => p[0]?.toUpperCase() ?? '')
+    .join('');
+
+  const ringRadius = 26;
+  const ringCircumference = 2 * Math.PI * ringRadius;
+  const ringOffset = ringCircumference - (readiness.percent / 100) * ringCircumference;
 
   return (
     <>
-      <div className="gp-animate-fade-up mx-auto max-w-5xl space-y-6 px-4 pb-16 pt-6 sm:px-6">
-        {/* Minimal Editorial Welcome Header */}
+      <div className="gp-animate-fade-up mx-auto max-w-[1380px] space-y-4 px-4 py-5 sm:px-6">
+        {/* Editorial Header */}
         <div className="flex flex-col justify-between gap-4 lg:flex-row lg:items-end">
-          <div className="space-y-1.5">
-            <p className="text-xs font-semibold uppercase tracking-widest text-[#204887]/80">
-              Candidate Identity &amp; Vault
-            </p>
-            <h1 className="text-3xl font-bold tracking-tight text-slate-900 sm:text-[2rem]">
-              {firstName ? `Ready to apply, ${firstName}` : 'Start with your resume'}
-            </h1>
-            <p className="max-w-lg text-sm text-slate-500">
-              Drop your resume once. ApplyPilot reads your profile and fills job applications across all 14 portals automatically.
+          <div className="space-y-1">
+            <div className="flex flex-wrap items-center gap-2">
+              <h1 className="text-2xl font-bold tracking-tight text-[#1A1B21]">
+                Candidate Identity &amp; Vault
+              </h1>
+              {emailConnected !== null && (
+                <span
+                  className={`inline-flex items-center gap-1 rounded-full px-2.5 py-0.5 text-[11px] font-bold ring-1 ${
+                    emailConnected
+                      ? 'bg-[#E6FAF1] text-[#006C4A] ring-[#006C4A]/20'
+                      : 'bg-[#FFEDE6] text-[#95491C] ring-[#95491C]/20'
+                  }`}
+                >
+                  <span className={`h-1.5 w-1.5 rounded-full ${emailConnected ? 'bg-[#006C4A]' : 'bg-[#95491C]'}`} />
+                  {emailConnected ? 'Email: Connected' : 'Email: Setup needed'}
+                </span>
+              )}
+            </div>
+            <p className="text-xs text-[#444651] sm:text-sm">
+              {firstName ? `Ready to apply, ${firstName}` : 'Start with your resume'} · Drop your resume once to auto-fill all 14 verified portals.
             </p>
           </div>
 
@@ -360,7 +418,7 @@ export function ProfilePage({
             <button
               type="button"
               onClick={() => openEditor('identity')}
-              className="ap-press inline-flex items-center gap-1.5 rounded-full bg-white px-4 py-2.5 text-xs font-semibold text-slate-700 shadow-[0_2px_12px_-4px_rgba(15,23,42,0.08)] hover:text-[#204887]"
+              className="ap-press inline-flex items-center gap-1.5 rounded-full border border-[#E1E1EF] bg-white px-4 py-2 text-xs font-semibold text-[#1A1B21] shadow-2xs hover:bg-[#F4F3FA]"
             >
               <SlidersHorizontal className="h-3.5 w-3.5" />
               <span>Edit All Details</span>
@@ -370,7 +428,7 @@ export function ProfilePage({
               type="button"
               onClick={() => void saveProfile(false)}
               disabled={saving}
-              className="ap-press inline-flex items-center gap-1.5 rounded-full bg-white px-4 py-2.5 text-xs font-semibold text-slate-700 shadow-[0_2px_12px_-4px_rgba(15,23,42,0.08)] hover:text-[#204887] disabled:opacity-60"
+              className="ap-press inline-flex items-center gap-1.5 rounded-full border border-[#E1E1EF] bg-white px-4 py-2 text-xs font-semibold text-[#1A1B21] shadow-2xs hover:bg-[#F4F3FA] disabled:opacity-60"
             >
               <Save className="h-3.5 w-3.5" />
               <span>{saving ? 'Saving...' : 'Save Draft'}</span>
@@ -380,32 +438,29 @@ export function ProfilePage({
               type="button"
               onClick={() => void saveProfile(true)}
               disabled={saving}
-              className="ap-press inline-flex items-center gap-2 rounded-full bg-[#204887] px-5 py-2.5 text-xs font-semibold text-white shadow-[0_8px_20px_-6px_rgba(32,72,135,0.5)] hover:bg-[#173566] disabled:opacity-60"
+              className="ap-press inline-flex items-center gap-2 rounded-full bg-[#00236F] px-5 py-2 text-xs font-bold text-white shadow-[0_8px_20px_-6px_rgba(0,35,111,0.48)] hover:bg-[#1E3A8A] disabled:opacity-60"
             >
-              <span>Save &amp; Select Platform</span>
+              <span>Save &amp; Choose Platform</span>
               <ArrowRight className="h-3.5 w-3.5" />
             </button>
           </div>
         </div>
 
         {error && (
-          <div className="rounded-2xl bg-rose-50 px-4 py-3 text-xs font-medium text-rose-700 shadow-2xs">
+          <div className="rounded-2xl bg-rose-50 px-4 py-3 text-xs font-medium text-rose-700 ring-1 ring-rose-200">
             {error}
           </div>
         )}
         {message && (
-          <div className="rounded-2xl bg-white px-5 py-3.5 text-xs font-medium text-[#204887] shadow-[0_6px_22px_-10px_rgba(32,72,135,0.22)]">
+          <div className="ap-card px-5 py-3.5 text-xs font-medium text-[#00236F]">
             <div className="flex items-center gap-2">
-              <Sparkles className="h-4 w-4 shrink-0 text-[#204887]" />
+              <Sparkles className="h-4 w-4 shrink-0 text-[#00236F]" />
               <span>{message}</span>
             </div>
             {extractedSummary.length > 0 && (
               <div className="mt-2.5 flex flex-wrap gap-1.5">
                 {extractedSummary.map((item) => (
-                  <span
-                    key={item}
-                    className="rounded-full bg-[#eaf1ff] px-2.5 py-0.5 text-[11px] font-semibold text-[#204887]"
-                  >
+                  <span key={item} className="rounded-full bg-[#EFF0FF] px-2.5 py-0.5 text-[11px] font-semibold text-[#00236F]">
                     ✓ {item}
                   </span>
                 ))}
@@ -414,8 +469,8 @@ export function ProfilePage({
           </div>
         )}
 
-        {/* Magic Resume Dropzone Hero Card */}
-        <div className="ap-card p-6 sm:p-7">
+        {/* Active Resume Strip */}
+        <div className="ap-card p-4 sm:p-5">
           {!profile.resumeFilename ? (
             <label
               onDragOver={(e) => {
@@ -424,173 +479,223 @@ export function ProfilePage({
               }}
               onDragLeave={() => setDragActive(false)}
               onDrop={handleDrop}
-              className={`group flex cursor-pointer flex-col items-center justify-center rounded-2xl px-6 py-10 text-center transition-all duration-300 ${
+              className={`group flex cursor-pointer flex-col items-center justify-center rounded-2xl border border-dashed px-6 py-9 text-center transition-all ${
                 dragActive
-                  ? 'bg-[#e3edff] ring-2 ring-[#204887]/40'
-                  : 'bg-[#f6f8fc] hover:bg-[#edf3ff]'
+                  ? 'border-[#00236F] bg-[#EFF0FF]'
+                  : 'border-[#C5C5D3] bg-[#FAF8FF] hover:border-[#00236F]/40 hover:bg-[#EFF0FF]/60'
               }`}
             >
-              <div className="flex h-14 w-14 items-center justify-center rounded-2xl bg-white text-[#204887] shadow-[0_8px_20px_-6px_rgba(32,72,135,0.2)] transition-transform duration-300 group-hover:-translate-y-0.5 group-hover:scale-105">
-                <Upload className="h-6 w-6" />
+              <div className="flex h-12 w-12 items-center justify-center rounded-2xl bg-white text-[#00236F] shadow-sm ring-1 ring-[#E1E1EF]">
+                <Upload className="h-5 w-5" />
               </div>
-              <h2 className="mt-4 text-base font-bold tracking-tight text-slate-900">
+              <h2 className="mt-3 text-sm font-bold text-[#1A1B21]">
                 {uploading ? 'Reading & auto-filling your profile…' : 'Drop your resume to auto-fill everything'}
               </h2>
-              <p className="mt-1 max-w-md text-xs text-slate-500">
-                Extracts contact info, skills, education, DOB, achievements, and links instantly. Supports PDF, DOC, DOCX, and TXT.
+              <p className="mt-1 max-w-md text-xs text-[#444651]">
+                Extracts contact info, skills, education, achievements, and links automatically. PDF, DOC, DOCX, or TXT.
               </p>
-              <span className="mt-4 inline-flex items-center gap-1.5 rounded-full bg-[#204887] px-4 py-2 text-xs font-semibold text-white shadow-xs transition group-hover:bg-[#173566]">
-                <Plus className="h-3.5 w-3.5" />
-                <span>Choose Resume File</span>
+              <span className="mt-3.5 inline-flex items-center gap-1.5 rounded-full bg-[#00236F] px-4 py-2 text-xs font-semibold text-white">
+                <Plus className="h-3.5 w-3.5" /> Choose Resume File
               </span>
-              <input
-                type="file"
-                accept=".pdf,.doc,.docx,.txt"
-                disabled={uploading}
-                onChange={handleResumeUpload}
-                className="hidden"
-              />
+              <input type="file" accept=".pdf,.doc,.docx,.txt" disabled={uploading} onChange={handleResumeUpload} className="hidden" />
             </label>
           ) : (
-            <div className="flex flex-col justify-between gap-4 rounded-2xl bg-[#f5f8fe] p-5 sm:flex-row sm:items-center">
+            <div className="flex flex-col justify-between gap-4 sm:flex-row sm:items-center">
               <div className="flex min-w-0 items-center gap-3.5">
-                <div className="flex h-12 w-12 shrink-0 items-center justify-center rounded-2xl bg-emerald-500/12 text-emerald-700">
-                  <FileText className="h-6 w-6" />
+                <div className="flex h-11 w-11 shrink-0 flex-col items-center justify-center rounded-xl border border-[#E1E1EF] bg-[#FAF8FF] text-[#00236F] shadow-2xs">
+                  <FileText className="h-4 w-4" />
+                  <span className="text-[8px] font-bold tracking-wider">PDF</span>
                 </div>
                 <div className="min-w-0">
-                  <div className="flex items-center gap-2">
-                    <span className="truncate text-sm font-bold text-slate-900">
-                      {profile.resumeFilename}
+                  <div className="flex flex-wrap items-center gap-2">
+                    <span className="truncate text-sm font-bold text-[#1A1B21]">
+                      {profile.resumeFilename} · Active Resume · {Math.max(1, Math.round(profile.resumeSize / 1024))} KB
                     </span>
-                    <span className="rounded-full bg-emerald-500/15 px-2.5 py-0.5 text-[10px] font-bold text-emerald-700">
-                      Active Resume
-                    </span>
+                    <Link
+                      to="/settings?tab=resumes"
+                      className="rounded-full bg-[#EFF0FF] px-2.5 py-0.5 text-[10px] font-bold text-[#00236F] hover:bg-[#DFE3FF]"
+                    >
+                      {variantCount > 0 ? `${variantCount} role-tailored variant${variantCount === 1 ? '' : 's'}` : 'Manage variants'}
+                    </Link>
                   </div>
-                  <p className="mt-0.5 text-xs text-slate-500">
-                    {Math.max(1, Math.round(profile.resumeSize / 1024))} KB · Automatically attached on job forms
+                  <p className="mt-0.5 text-xs text-[#444651] tabular-nums">
+                    Parsed highlights: {form.skills.length} skills · {projects.length} projects · {form.preferredRoles.length} target role(s)
                   </p>
                 </div>
               </div>
 
-              <div className="flex flex-wrap items-center gap-2">
+              <div className="flex shrink-0 flex-wrap items-center gap-2">
                 <a
                   href={api.downloadResumeUrl()}
                   target="_blank"
                   rel="noreferrer"
-                  className="inline-flex items-center gap-1.5 rounded-full bg-white px-3.5 py-2 text-xs font-semibold text-slate-700 shadow-2xs transition hover:text-[#204887]"
+                  className="inline-flex items-center gap-1.5 rounded-full border border-[#E1E1EF] bg-white px-3.5 py-1.5 text-xs font-semibold text-[#1A1B21] hover:bg-[#F4F3FA]"
                 >
-                  <Download className="h-3.5 w-3.5" />
-                  <span>View</span>
+                  <Download className="h-3.5 w-3.5" /> View
                 </a>
                 <button
                   type="button"
                   disabled={analyzing || uploading}
                   onClick={handleAnalyzeExistingResume}
-                  className="inline-flex items-center gap-1.5 rounded-full bg-white px-3.5 py-2 text-xs font-semibold text-[#204887] shadow-2xs transition hover:bg-[#eaf1ff] disabled:opacity-60"
+                  className="inline-flex items-center gap-1.5 rounded-full border border-[#E1E1EF] bg-white px-3.5 py-1.5 text-xs font-semibold text-[#00236F] hover:bg-[#EFF0FF] disabled:opacity-60"
                 >
                   <RefreshCw className={`h-3.5 w-3.5 ${analyzing ? 'animate-spin' : ''}`} />
-                  <span>{analyzing ? 'Analyzing…' : 'Re-analyze'}</span>
+                  {analyzing ? 'Analyzing…' : 'Re-analyze'}
                 </button>
-                <label className="inline-flex cursor-pointer items-center gap-1.5 rounded-full bg-[#204887] px-4 py-2 text-xs font-semibold text-white transition hover:bg-[#173566]">
+                <label className="inline-flex cursor-pointer items-center gap-1.5 rounded-full border border-[#00236F]/25 bg-[#EFF0FF] px-3.5 py-1.5 text-xs font-bold text-[#00236F] hover:bg-[#E1E4FF]">
                   <Upload className="h-3.5 w-3.5" />
                   <span>{uploading ? 'Uploading…' : 'Replace'}</span>
-                  <input
-                    type="file"
-                    accept=".pdf,.doc,.docx,.txt"
-                    disabled={uploading}
-                    onChange={handleResumeUpload}
-                    className="hidden"
-                  />
+                  <input type="file" accept=".pdf,.doc,.docx,.txt" disabled={uploading} onChange={handleResumeUpload} className="hidden" />
                 </label>
               </div>
             </div>
           )}
         </div>
 
-        {/* Auto-Filled Candidate Bento + Inline Essentials */}
-        <div className="grid gap-6 lg:grid-cols-12">
-          {/* Left Persona & Readiness Bento (5 cols) */}
-          <div className="flex flex-col justify-between overflow-hidden rounded-3xl bg-gradient-to-br from-[#162d54] via-[#1c3d72] to-[#204887] p-6 text-white shadow-[0_20px_44px_-16px_rgba(32,72,135,0.45)] lg:col-span-5">
-            <div>
-              <div className="flex items-start justify-between gap-2">
-                <div>
-                  <span className="text-[10px] font-bold uppercase tracking-widest text-blue-200/80">
-                    Candidate Card
-                  </span>
-                  <h2 className="mt-1 text-xl font-bold tracking-tight text-white">
-                    {form.fullName.trim() || 'Your Name'}
-                  </h2>
-                  <p className="text-xs text-blue-100/85">
-                    {form.headline.trim() || 'Upload resume or fill headline'}
-                  </p>
+        {/* Balanced 2-Column Layout */}
+        <div className="grid gap-5 lg:grid-cols-12">
+          {/* Executive Cobalt Candidate Credential Card (5 cols) */}
+          <div className="ap-identity-mesh flex flex-col justify-between overflow-hidden rounded-2xl p-6 text-white shadow-[0_20px_44px_-16px_rgba(0,35,111,0.5)] lg:col-span-5">
+            <div className="space-y-5">
+              <div className="flex items-start justify-between gap-3">
+                <div className="flex items-center gap-3.5">
+                  <div className="flex h-13 w-13 shrink-0 items-center justify-center rounded-2xl bg-white/14 text-lg font-bold tracking-tight ring-1 ring-white/25 backdrop-blur-xs">
+                    {initials}
+                  </div>
+                  <div className="min-w-0">
+                    <h2 className="truncate text-xl font-bold tracking-tight text-white">
+                      {form.fullName.trim() || 'Your Name'}
+                    </h2>
+                    <p className="truncate text-xs text-blue-100/85">
+                      {form.headline.trim() || 'Add your target role headline'}
+                    </p>
+                  </div>
                 </div>
-                <span className="rounded-full bg-white/15 px-3 py-1 text-xs font-semibold tabular-nums backdrop-blur-xs">
+                <span className="shrink-0 rounded-full bg-white/12 px-2.5 py-1 text-[11px] font-semibold tabular-nums ring-1 ring-white/15">
                   {form.yearsExperience || 0} yrs
                 </span>
               </div>
 
-              {/* Smooth Readiness Bar */}
-              <div className="mt-6 rounded-2xl bg-white/10 p-3.5 backdrop-blur-xs">
-                <div className="flex items-center justify-between text-xs font-semibold">
-                  <span className="text-blue-100">Application Readiness</span>
-                  <span className="font-mono tabular-nums text-white">{readiness.percent}%</span>
+              {/* Glass Readiness Module with Circular SVG Ring */}
+              <div className="flex items-center gap-4 rounded-2xl border border-white/12 bg-white/8 p-4 backdrop-blur-xs">
+                <div className="relative flex h-16 w-16 shrink-0 items-center justify-center">
+                  <svg className="h-16 w-16 -rotate-90" viewBox="0 0 64 64" aria-hidden="true">
+                    <circle cx="32" cy="32" r={ringRadius} fill="none" stroke="rgba(255,255,255,0.16)" strokeWidth="5" />
+                    <circle
+                      cx="32"
+                      cy="32"
+                      r={ringRadius}
+                      fill="none"
+                      stroke="#68DBA9"
+                      strokeWidth="5"
+                      strokeLinecap="round"
+                      strokeDasharray={ringCircumference}
+                      strokeDashoffset={ringOffset}
+                      className="transition-all duration-500"
+                    />
+                  </svg>
+                  <span className="absolute text-sm font-bold text-white tabular-nums">
+                    {readiness.percent}%
+                  </span>
                 </div>
-                <div className="mt-2 h-1.5 w-full overflow-hidden rounded-full bg-white/15">
-                  <div
-                    className="h-full rounded-full bg-gradient-to-r from-[#85b2f9] to-emerald-300 transition-all duration-500"
-                    style={{ width: `${readiness.percent}%` }}
-                  />
-                </div>
-                <div className="mt-3 grid grid-cols-2 gap-1.5">
+
+                <div className="min-w-0 flex-1 space-y-1.5">
                   {readiness.checks.map((c) => (
-                    <div key={c.label} className="flex items-center gap-1.5 text-[11px]">
-                      <CheckCircle2
-                        className={`h-3 w-3 shrink-0 ${
-                          c.ok ? 'text-emerald-300' : 'text-white/30'
-                        }`}
-                      />
-                      <span className={`truncate ${c.ok ? 'text-white' : 'text-blue-100/60'}`}>
-                        {c.label}
+                    <button
+                      key={c.label}
+                      type="button"
+                      onClick={() => openEditor(c.tab)}
+                      className={`flex w-full items-center justify-between gap-2 rounded-lg px-2 py-0.5 text-left text-[11px] transition ${
+                        c.ok ? 'hover:bg-white/8' : 'bg-white/10 ring-1 ring-amber-300/35 hover:bg-white/15'
+                      }`}
+                    >
+                      <span className="flex min-w-0 items-center gap-1.5">
+                        {c.ok ? (
+                          <CheckCircle2 className="h-3 w-3 shrink-0 text-[#68DBA9]" />
+                        ) : (
+                          <AlertCircle className="h-3 w-3 shrink-0 text-amber-300" />
+                        )}
+                        <span className={`truncate ${c.ok ? 'text-white' : 'font-semibold text-amber-100'}`}>
+                          {c.label}
+                        </span>
                       </span>
-                    </div>
+                      <span className={`shrink-0 text-[10px] font-bold ${c.ok ? 'text-[#68DBA9]' : 'rounded bg-[#FFEDE6] px-1.5 py-0.5 text-[#552000]'}`}>
+                        {c.ok ? 'Complete' : 'Action'}
+                      </span>
+                    </button>
                   ))}
                 </div>
               </div>
 
-              <div className="mt-5 space-y-2 text-xs text-blue-100/90">
-                <div className="flex items-center gap-2">
-                  <MapPin className="h-3.5 w-3.5 text-[#85b2f9]" />
-                  <span className="truncate">
-                    {form.location.trim() || 'City not set'}
-                    {form.state.trim() ? `, ${form.state}` : ''}
-                    {form.postalCode.trim() ? ` · ${form.postalCode}` : ''}
-                  </span>
-                </div>
-                <div className="flex items-center gap-2">
-                  <Briefcase className="h-3.5 w-3.5 text-[#85b2f9]" />
-                  <span className="truncate">
-                    {form.noticePeriod.trim() || 'Notice period open'}
-                    {form.expectedCtc.trim() ? ` · Expected: ${form.expectedCtc}` : ''}
-                  </span>
-                </div>
-                {(form.highestDegree || form.university) && (
-                  <div className="flex items-center gap-2">
-                    <GraduationCap className="h-3.5 w-3.5 text-[#85b2f9]" />
-                    <span className="truncate">
-                      {[form.highestDegree, form.university].filter(Boolean).join(' · ')}
+              {/* Clean Full-Readable Details (No Truncation Cutoffs) */}
+              <div className="grid gap-3 text-xs sm:grid-cols-2">
+                <div>
+                  <div className="text-[10px] font-semibold uppercase tracking-wider text-blue-200/70">Location</div>
+                  <div className="mt-0.5 flex items-center gap-1.5 text-white">
+                    <MapPin className="h-3.5 w-3.5 shrink-0 text-[#85b2f9]" />
+                    <span>
+                      {[form.location, form.state].filter(Boolean).join(', ') || 'Not set'}
                     </span>
                   </div>
+                </div>
+                <div>
+                  <div className="text-[10px] font-semibold uppercase tracking-wider text-blue-200/70">Notice Period</div>
+                  <div className="mt-0.5 flex items-center gap-1.5 text-white">
+                    <Briefcase className="h-3.5 w-3.5 shrink-0 text-[#85b2f9]" />
+                    <span>{form.noticePeriod.trim() || 'Open / Immediate'}</span>
+                  </div>
+                </div>
+                {(form.highestDegree || form.university) && (
+                  <div className="sm:col-span-2">
+                    <div className="text-[10px] font-semibold uppercase tracking-wider text-blue-200/70">Education</div>
+                    <div className="mt-0.5 flex items-start gap-1.5 leading-snug text-white">
+                      <GraduationCap className="mt-0.5 h-3.5 w-3.5 shrink-0 text-[#85b2f9]" />
+                      <span>{[form.highestDegree, form.university].filter(Boolean).join(', ')}</span>
+                    </div>
+                  </div>
+                )}
+              </div>
+
+              {/* Portfolio Projects Strip */}
+              <div className="space-y-2">
+                <div className="flex items-center justify-between text-[10px] font-semibold uppercase tracking-wider text-blue-200/70">
+                  <span>Portfolio Projects</span>
+                  <Link to="/settings?tab=resumes" className="text-blue-100 normal-case hover:underline">
+                    {projects.length} linked
+                  </Link>
+                </div>
+                {projects.length > 0 ? (
+                  <div className="grid grid-cols-1 gap-1.5 sm:grid-cols-3">
+                    {projects.slice(0, 3).map((proj) => (
+                      <a
+                        key={proj.id}
+                        href={proj.url}
+                        target="_blank"
+                        rel="noreferrer"
+                        className="truncate rounded-lg border border-white/15 bg-white/8 px-2.5 py-1.5 text-[11px] font-medium text-white hover:bg-white/14"
+                      >
+                        • {proj.name}
+                      </a>
+                    ))}
+                  </div>
+                ) : (
+                  <Link
+                    to="/settings?tab=resumes"
+                    className="block rounded-lg border border-dashed border-white/25 px-3 py-2 text-[11px] text-blue-100/85 hover:bg-white/8"
+                  >
+                    + Link portfolio projects to auto-mention in outreach emails
+                  </Link>
                 )}
               </div>
             </div>
 
-            <div className="mt-6 flex flex-wrap items-center gap-3 border-t border-white/15 pt-4 text-xs">
+            <div className="mt-5 flex flex-wrap items-center gap-2 border-t border-white/15 pt-4 text-xs">
               {form.linkedinUrl && (
                 <a
                   href={form.linkedinUrl}
                   target="_blank"
                   rel="noreferrer"
-                  className="inline-flex items-center gap-1 font-medium text-blue-100 hover:text-white"
+                  className="inline-flex items-center gap-1.5 rounded-full bg-white/10 px-3 py-1 font-medium text-white hover:bg-white/20"
                 >
                   <Linkedin className="h-3.5 w-3.5" /> LinkedIn
                 </a>
@@ -600,52 +705,49 @@ export function ProfilePage({
                   href={form.githubUrl}
                   target="_blank"
                   rel="noreferrer"
-                  className="inline-flex items-center gap-1 font-medium text-blue-100 hover:text-white"
+                  className="inline-flex items-center gap-1.5 rounded-full bg-white/10 px-3 py-1 font-medium text-white hover:bg-white/20"
                 >
                   <Globe className="h-3.5 w-3.5" /> GitHub
                 </a>
               )}
               {form.achievements.length > 0 && (
-                <span className="inline-flex items-center gap-1 text-amber-200">
+                <span className="inline-flex items-center gap-1 rounded-full bg-amber-300/15 px-3 py-1 font-medium text-amber-200">
                   <Award className="h-3.5 w-3.5" /> {form.achievements.length} award(s)
                 </span>
               )}
             </div>
           </div>
 
-          {/* Right Essential Snapshot & Quick Pill Controls (7 cols) */}
+          {/* Right Quick Essentials Card (7 cols) */}
           <div className="ap-card flex flex-col justify-between space-y-5 p-6 lg:col-span-7">
             <div className="space-y-4">
-              <div className="flex items-center justify-between">
-                <h2 className="text-sm font-bold tracking-tight text-slate-900">
-                  Quick Essentials
-                </h2>
-                <button
-                  type="button"
-                  onClick={() => openEditor('identity')}
-                  className="text-xs font-semibold text-[#204887] hover:underline"
-                >
-                  Open full editor →
-                </button>
+              <div className="flex items-center justify-between gap-2">
+                <div className="flex items-center gap-2">
+                  <span className="flex h-7 w-7 items-center justify-center rounded-lg bg-[#EFF0FF] text-[#00236F]">
+                    <SlidersHorizontal className="h-3.5 w-3.5" />
+                  </span>
+                  <h2 className="text-sm font-bold tracking-tight text-[#1A1B21]">
+                    Quick Essentials
+                  </h2>
+                </div>
+                <span className="text-[11px] font-medium text-[#757682]">
+                  Auto-synced to job forms
+                </span>
               </div>
 
               <div className="grid gap-3 sm:grid-cols-2">
                 <div>
-                  <label className="mb-1 block text-xs font-medium text-slate-500">
-                    Full Name
-                  </label>
+                  <label className="mb-1 block text-xs font-semibold text-[#1A1B21]">Full Name</label>
                   <input
                     type="text"
                     value={form.fullName}
                     onChange={(e) => setForm({ ...form, fullName: e.target.value })}
-                    placeholder="e.g. Aarav Sharma"
+                    placeholder="e.g. Alex Rivera"
                     className="ap-field"
                   />
                 </div>
                 <div>
-                  <label className="mb-1 block text-xs font-medium text-slate-500">
-                    Application Email
-                  </label>
+                  <label className="mb-1 block text-xs font-semibold text-[#1A1B21]">Application Email</label>
                   <input
                     type="email"
                     value={form.email}
@@ -655,9 +757,7 @@ export function ProfilePage({
                   />
                 </div>
                 <div>
-                  <label className="mb-1 block text-xs font-medium text-slate-500">
-                    Phone / Mobile
-                  </label>
+                  <label className="mb-1 block text-xs font-semibold text-[#1A1B21]">Phone / Mobile</label>
                   <input
                     type="tel"
                     value={form.phone}
@@ -667,9 +767,7 @@ export function ProfilePage({
                   />
                 </div>
                 <div>
-                  <label className="mb-1 block text-xs font-medium text-slate-500">
-                    Target City
-                  </label>
+                  <label className="mb-1 block text-xs font-semibold text-[#1A1B21]">Target City</label>
                   <input
                     type="text"
                     value={form.location}
@@ -681,7 +779,7 @@ export function ProfilePage({
               </div>
 
               <TagInput
-                label="Core Skills"
+                label="Core Skills (Parsed from Resume)"
                 placeholder="Type a skill & press Enter..."
                 items={form.skills}
                 suggestions={['React', 'TypeScript', 'Node.js', 'Python', 'AWS']}
@@ -689,53 +787,58 @@ export function ProfilePage({
               />
             </div>
 
-            {/* Smooth Section Quick-Jump Pills that slide open the full editor drawer */}
-            <div className="rounded-2xl bg-slate-50/90 p-3.5">
-              <div className="mb-2 text-[11px] font-semibold text-slate-500">
-                Fine-tune detailed sections for ATS questionnaires
+            {/* Unified ATS Section Completion Cards */}
+            <div className="border-t border-[#E1E1EF]/80 pt-4">
+              <div className="mb-2.5 flex items-center justify-between">
+                <span className="text-xs font-semibold text-[#444651]">ATS Section Completion</span>
+                <span className="text-[11px] font-medium text-[#757682] tabular-nums">
+                  {completedSectionCount} of {DRAWER_TABS.length} complete
+                </span>
               </div>
-              <div className="flex flex-wrap gap-1.5">
-                {DRAWER_TABS.map((tab) => (
-                  <button
-                    key={tab.id}
-                    type="button"
-                    onClick={() => openEditor(tab.id)}
-                    className="rounded-full bg-white px-3 py-1.5 text-xs font-semibold text-slate-700 shadow-2xs transition hover:bg-[#eaf1ff] hover:text-[#204887]"
-                  >
-                    {tab.label}
-                  </button>
-                ))}
+              <div className="flex flex-wrap gap-2">
+                {DRAWER_TABS.map((tab) => {
+                  const ok = sectionStatus[tab.id];
+                  return (
+                    <button
+                      key={tab.id}
+                      type="button"
+                      onClick={() => openEditor(tab.id)}
+                      className={`ap-press inline-flex items-center gap-1.5 rounded-full px-3 py-1.5 text-xs font-semibold ring-1 transition ${
+                        ok
+                          ? 'bg-[#E6FAF1] text-[#006C4A] ring-[#006C4A]/20 hover:bg-[#d4f7e7]'
+                          : 'bg-[#FFEDE6] text-[#95491C] ring-[#95491C]/25 hover:bg-[#ffe1d6]'
+                      }`}
+                    >
+                      <span>{tab.label}</span>
+                      <span className="font-bold">{ok ? '✓' : '!'}</span>
+                    </button>
+                  );
+                })}
               </div>
             </div>
           </div>
         </div>
       </div>
 
-      {/* Smooth Slide-Over Full Profile Editor Drawer (kept mounted in DOM so resume autofill stays synced & accessible) */}
+      {/* Slide-Over Full Profile Editor Drawer */}
       <div
         className={`fixed inset-0 z-50 transition-opacity duration-300 ${
           drawerOpen ? 'pointer-events-auto opacity-100' : 'pointer-events-none opacity-0'
         }`}
         aria-hidden={!drawerOpen}
       >
-        <div
-          onClick={() => setDrawerOpen(false)}
-          className="absolute inset-0 bg-slate-900/20 backdrop-blur-xs"
-        />
+        <div onClick={() => setDrawerOpen(false)} className="absolute inset-0 bg-[#1A1B21]/25 backdrop-blur-xs" />
 
         <motion.aside
           initial={false}
           animate={{ x: drawerOpen ? 0 : '100%' }}
           transition={springs.gentle}
-          className="fixed inset-y-0 right-0 flex w-full max-w-2xl flex-col bg-white shadow-2xl"
+          className="fixed inset-y-0 right-0 flex w-full max-w-2xl flex-col border-l border-[#E1E1EF] bg-white shadow-2xl"
         >
-          {/* Drawer Header */}
           <div className="flex items-center justify-between px-6 pb-3 pt-5">
             <div>
-              <h2 className="text-lg font-bold tracking-tight text-slate-900">
-                Complete Application Details
-              </h2>
-              <p className="text-xs text-slate-500">
+              <h2 className="text-lg font-bold tracking-tight text-[#1A1B21]">Complete Application Details</h2>
+              <p className="text-xs text-[#444651]">
                 Pre-fills personal info, address, education, EEO disclosures, and custom links.
               </p>
             </div>
@@ -743,13 +846,12 @@ export function ProfilePage({
               type="button"
               onClick={() => setDrawerOpen(false)}
               aria-label="Close profile details drawer"
-              className="ap-press flex h-8 w-8 items-center justify-center rounded-full bg-slate-100 text-slate-500 hover:bg-slate-200 hover:text-slate-900"
+              className="ap-press flex h-8 w-8 items-center justify-center rounded-full bg-[#F4F3FA] text-[#444651] hover:bg-[#E9E7EF]"
             >
               <X className="h-4 w-4" />
             </button>
           </div>
 
-          {/* Drawer Pill Tabs with Smooth Shared Indicator */}
           <div className="flex flex-wrap gap-1 px-6 pb-4">
             {DRAWER_TABS.map((t) => {
               const active = drawerTab === t.id;
@@ -759,14 +861,14 @@ export function ProfilePage({
                   type="button"
                   onClick={() => setDrawerTab(t.id)}
                   className={`ap-press relative rounded-full px-3.5 py-1.5 text-xs font-semibold ${
-                    active ? 'text-white' : 'bg-slate-100 text-slate-600 hover:bg-slate-200/70'
+                    active ? 'text-white' : 'bg-[#F4F3FA] text-[#444651] hover:bg-[#E9E7EF]'
                   }`}
                 >
                   {active && (
                     <motion.span
                       layoutId="ap-profile-drawer-tab"
                       transition={springs.snappy}
-                      className="absolute inset-0 rounded-full bg-[#204887] shadow-xs"
+                      className="absolute inset-0 rounded-full bg-[#00236F] shadow-xs"
                     />
                   )}
                   <span className="relative z-10">{t.label}</span>
@@ -775,61 +877,27 @@ export function ProfilePage({
             })}
           </div>
 
-          {/* Form inside Drawer */}
           <form onSubmit={handleSubmit} className="ap-scroll flex-1 overflow-y-auto px-6 pb-8">
             <div className={drawerTab === 'identity' ? 'grid gap-4 sm:grid-cols-2' : 'hidden'}>
               <div>
-                <label className="mb-1 block text-xs font-medium text-slate-600">Full Name *</label>
-                <input
-                  type="text"
-                  required
-                  value={form.fullName}
-                  onChange={(e) => setForm({ ...form, fullName: e.target.value })}
-                  className="ap-field"
-                />
+                <label className="mb-1 block text-xs font-medium text-[#444651]">Full Name *</label>
+                <input type="text" required value={form.fullName} onChange={(e) => setForm({ ...form, fullName: e.target.value })} className="ap-field" />
               </div>
               <div>
-                <label className="mb-1 block text-xs font-medium text-slate-600">
-                  Application Email *
-                </label>
-                <input
-                  type="email"
-                  required
-                  value={form.email}
-                  onChange={(e) => setForm({ ...form, email: e.target.value })}
-                  className="ap-field"
-                />
+                <label className="mb-1 block text-xs font-medium text-[#444651]">Application Email *</label>
+                <input type="email" required value={form.email} onChange={(e) => setForm({ ...form, email: e.target.value })} className="ap-field" />
               </div>
               <div>
-                <label className="mb-1 block text-xs font-medium text-slate-600">
-                  Phone / Mobile *
-                </label>
-                <input
-                  type="tel"
-                  required
-                  value={form.phone}
-                  onChange={(e) => setForm({ ...form, phone: e.target.value })}
-                  className="ap-field"
-                />
+                <label className="mb-1 block text-xs font-medium text-[#444651]">Phone / Mobile *</label>
+                <input type="tel" required value={form.phone} onChange={(e) => setForm({ ...form, phone: e.target.value })} className="ap-field" />
               </div>
               <div>
-                <label className="mb-1 block text-xs font-medium text-slate-600">
-                  Date of Birth (DOB)
-                </label>
-                <input
-                  type="date"
-                  value={form.dateOfBirth}
-                  onChange={(e) => setForm({ ...form, dateOfBirth: e.target.value })}
-                  className="ap-field"
-                />
+                <label className="mb-1 block text-xs font-medium text-[#444651]">Date of Birth (DOB)</label>
+                <input type="date" value={form.dateOfBirth} onChange={(e) => setForm({ ...form, dateOfBirth: e.target.value })} className="ap-field" />
               </div>
               <div>
-                <label className="mb-1 block text-xs font-medium text-slate-600">Gender</label>
-                <select
-                  value={form.gender}
-                  onChange={(e) => setForm({ ...form, gender: e.target.value })}
-                  className="ap-field"
-                >
+                <label className="mb-1 block text-xs font-medium text-[#444651]">Gender</label>
+                <select value={form.gender} onChange={(e) => setForm({ ...form, gender: e.target.value })} className="ap-field">
                   <option value="">Select gender...</option>
                   <option value="Male">Male</option>
                   <option value="Female">Female</option>
@@ -838,232 +906,93 @@ export function ProfilePage({
                 </select>
               </div>
               <div>
-                <label className="mb-1 block text-xs font-medium text-slate-600">
-                  Nationality / Citizenship
-                </label>
-                <input
-                  type="text"
-                  value={form.nationality}
-                  onChange={(e) => setForm({ ...form, nationality: e.target.value })}
-                  placeholder="e.g. Indian"
-                  className="ap-field"
-                />
+                <label className="mb-1 block text-xs font-medium text-[#444651]">Nationality / Citizenship</label>
+                <input type="text" value={form.nationality} onChange={(e) => setForm({ ...form, nationality: e.target.value })} placeholder="e.g. Indian" className="ap-field" />
               </div>
               <div className="sm:col-span-2">
-                <label className="mb-1 block text-xs font-medium text-slate-600">
-                  Languages Known
-                </label>
-                <input
-                  type="text"
-                  value={form.languagesKnown}
-                  onChange={(e) => setForm({ ...form, languagesKnown: e.target.value })}
-                  placeholder="e.g. English, Hindi"
-                  className="ap-field"
-                />
+                <label className="mb-1 block text-xs font-medium text-[#444651]">Languages Known</label>
+                <input type="text" value={form.languagesKnown} onChange={(e) => setForm({ ...form, languagesKnown: e.target.value })} placeholder="e.g. English, Hindi" className="ap-field" />
               </div>
             </div>
 
             <div className={drawerTab === 'address' ? 'grid gap-4 sm:grid-cols-2' : 'hidden'}>
               <div className="sm:col-span-2">
-                <label className="mb-1 block text-xs font-medium text-slate-600">
-                  Street Address / Locality
-                </label>
-                <input
-                  type="text"
-                  value={form.streetAddress}
-                  onChange={(e) => setForm({ ...form, streetAddress: e.target.value })}
-                  placeholder="e.g. 42 Malviya Nagar"
-                  className="ap-field"
-                />
+                <label className="mb-1 block text-xs font-medium text-[#444651]">Street Address / Locality</label>
+                <input type="text" value={form.streetAddress} onChange={(e) => setForm({ ...form, streetAddress: e.target.value })} placeholder="e.g. 42 Indiranagar" className="ap-field" />
               </div>
               <div>
-                <label className="mb-1 block text-xs font-medium text-slate-600">Current City</label>
-                <input
-                  type="text"
-                  value={form.location}
-                  onChange={(e) => setForm({ ...form, location: e.target.value })}
-                  className="ap-field"
-                />
+                <label className="mb-1 block text-xs font-medium text-[#444651]">Current City</label>
+                <input type="text" value={form.location} onChange={(e) => setForm({ ...form, location: e.target.value })} className="ap-field" />
               </div>
               <div>
-                <label className="mb-1 block text-xs font-medium text-slate-600">
-                  State / Province
-                </label>
-                <input
-                  type="text"
-                  value={form.state}
-                  onChange={(e) => setForm({ ...form, state: e.target.value })}
-                  className="ap-field"
-                />
+                <label className="mb-1 block text-xs font-medium text-[#444651]">State / Province</label>
+                <input type="text" value={form.state} onChange={(e) => setForm({ ...form, state: e.target.value })} className="ap-field" />
               </div>
               <div>
-                <label className="mb-1 block text-xs font-medium text-slate-600">Country</label>
-                <input
-                  type="text"
-                  value={form.country}
-                  onChange={(e) => setForm({ ...form, country: e.target.value })}
-                  className="ap-field"
-                />
+                <label className="mb-1 block text-xs font-medium text-[#444651]">Country</label>
+                <input type="text" value={form.country} onChange={(e) => setForm({ ...form, country: e.target.value })} className="ap-field" />
               </div>
               <div>
-                <label className="mb-1 block text-xs font-medium text-slate-600">
-                  PIN / Postal / ZIP Code
-                </label>
-                <input
-                  type="text"
-                  value={form.postalCode}
-                  onChange={(e) => setForm({ ...form, postalCode: e.target.value })}
-                  className="ap-field"
-                />
+                <label className="mb-1 block text-xs font-medium text-[#444651]">PIN / Postal / ZIP Code</label>
+                <input type="text" value={form.postalCode} onChange={(e) => setForm({ ...form, postalCode: e.target.value })} className="ap-field" />
               </div>
             </div>
 
             <div className={drawerTab === 'education' ? 'grid gap-4 sm:grid-cols-2' : 'hidden'}>
               <div>
-                <label className="mb-1 block text-xs font-medium text-slate-600">
-                  Highest Degree / Qualification
-                </label>
-                <input
-                  type="text"
-                  value={form.highestDegree}
-                  onChange={(e) => setForm({ ...form, highestDegree: e.target.value })}
-                  placeholder="e.g. B.Tech / B.E."
-                  className="ap-field"
-                />
+                <label className="mb-1 block text-xs font-medium text-[#444651]">Highest Degree / Qualification</label>
+                <input type="text" value={form.highestDegree} onChange={(e) => setForm({ ...form, highestDegree: e.target.value })} placeholder="e.g. B.Tech / B.E." className="ap-field" />
               </div>
               <div>
-                <label className="mb-1 block text-xs font-medium text-slate-600">
-                  Field of Study / Branch
-                </label>
-                <input
-                  type="text"
-                  value={form.fieldOfStudy}
-                  onChange={(e) => setForm({ ...form, fieldOfStudy: e.target.value })}
-                  placeholder="e.g. Computer Science"
-                  className="ap-field"
-                />
+                <label className="mb-1 block text-xs font-medium text-[#444651]">Field of Study / Branch</label>
+                <input type="text" value={form.fieldOfStudy} onChange={(e) => setForm({ ...form, fieldOfStudy: e.target.value })} placeholder="e.g. Computer Science" className="ap-field" />
               </div>
               <div className="sm:col-span-2">
-                <label className="mb-1 block text-xs font-medium text-slate-600">
-                  University / College Name
-                </label>
-                <input
-                  type="text"
-                  value={form.university}
-                  onChange={(e) => setForm({ ...form, university: e.target.value })}
-                  className="ap-field"
-                />
+                <label className="mb-1 block text-xs font-medium text-[#444651]">University / College Name</label>
+                <input type="text" value={form.university} onChange={(e) => setForm({ ...form, university: e.target.value })} className="ap-field" />
               </div>
               <div>
-                <label className="mb-1 block text-xs font-medium text-slate-600">
-                  Graduation Year
-                </label>
-                <input
-                  type="text"
-                  value={form.graduationYear}
-                  onChange={(e) => setForm({ ...form, graduationYear: e.target.value })}
-                  className="ap-field"
-                />
+                <label className="mb-1 block text-xs font-medium text-[#444651]">Graduation Year</label>
+                <input type="text" value={form.graduationYear} onChange={(e) => setForm({ ...form, graduationYear: e.target.value })} className="ap-field" />
               </div>
               <div>
-                <label className="mb-1 block text-xs font-medium text-slate-600">
-                  CGPA / Percentage
-                </label>
-                <input
-                  type="text"
-                  value={form.cgpaOrPercentage}
-                  onChange={(e) => setForm({ ...form, cgpaOrPercentage: e.target.value })}
-                  className="ap-field"
-                />
+                <label className="mb-1 block text-xs font-medium text-[#444651]">CGPA / Percentage</label>
+                <input type="text" value={form.cgpaOrPercentage} onChange={(e) => setForm({ ...form, cgpaOrPercentage: e.target.value })} className="ap-field" />
               </div>
             </div>
 
             <div className={drawerTab === 'eligibility' ? 'grid gap-4 sm:grid-cols-2' : 'hidden'}>
               <div>
-                <label className="mb-1 block text-xs font-medium text-slate-600">
-                  Headline / Current Role
-                </label>
-                <input
-                  type="text"
-                  value={form.headline}
-                  onChange={(e) => setForm({ ...form, headline: e.target.value })}
-                  className="ap-field"
-                />
+                <label className="mb-1 block text-xs font-medium text-[#444651]">Headline / Current Role</label>
+                <input type="text" value={form.headline} onChange={(e) => setForm({ ...form, headline: e.target.value })} className="ap-field" />
               </div>
               <div>
-                <label className="mb-1 block text-xs font-medium text-slate-600">
-                  Current / Last Company
-                </label>
-                <input
-                  type="text"
-                  value={form.currentCompany}
-                  onChange={(e) => setForm({ ...form, currentCompany: e.target.value })}
-                  className="ap-field"
-                />
+                <label className="mb-1 block text-xs font-medium text-[#444651]">Current / Last Company</label>
+                <input type="text" value={form.currentCompany} onChange={(e) => setForm({ ...form, currentCompany: e.target.value })} className="ap-field" />
               </div>
               <div>
-                <label className="mb-1 block text-xs font-medium text-slate-600">
-                  Years of Experience
-                </label>
-                <input
-                  type="number"
-                  min={0}
-                  max={60}
-                  step="0.5"
-                  value={form.yearsExperience}
-                  onChange={(e) =>
-                    setForm({ ...form, yearsExperience: Number(e.target.value) || 0 })
-                  }
-                  className="ap-field"
-                />
+                <label className="mb-1 block text-xs font-medium text-[#444651]">Years of Experience</label>
+                <input type="number" min={0} max={60} step="0.5" value={form.yearsExperience} onChange={(e) => setForm({ ...form, yearsExperience: Number(e.target.value) || 0 })} className="ap-field" />
               </div>
               <div>
-                <label className="mb-1 block text-xs font-medium text-slate-600">
-                  Notice Period
-                </label>
-                <input
-                  type="text"
-                  value={form.noticePeriod}
-                  onChange={(e) => setForm({ ...form, noticePeriod: e.target.value })}
-                  className="ap-field"
-                />
+                <label className="mb-1 block text-xs font-medium text-[#444651]">Notice Period</label>
+                <input type="text" value={form.noticePeriod} onChange={(e) => setForm({ ...form, noticePeriod: e.target.value })} className="ap-field" />
               </div>
               <div>
-                <label className="mb-1 block text-xs font-medium text-slate-600">Current CTC</label>
-                <input
-                  type="text"
-                  value={form.currentCtc}
-                  onChange={(e) => setForm({ ...form, currentCtc: e.target.value })}
-                  className="ap-field"
-                />
+                <label className="mb-1 block text-xs font-medium text-[#444651]">Current CTC</label>
+                <input type="text" value={form.currentCtc} onChange={(e) => setForm({ ...form, currentCtc: e.target.value })} className="ap-field" />
               </div>
               <div>
-                <label className="mb-1 block text-xs font-medium text-slate-600">Expected CTC</label>
-                <input
-                  type="text"
-                  value={form.expectedCtc}
-                  onChange={(e) => setForm({ ...form, expectedCtc: e.target.value })}
-                  className="ap-field"
-                />
+                <label className="mb-1 block text-xs font-medium text-[#444651]">Expected CTC</label>
+                <input type="text" value={form.expectedCtc} onChange={(e) => setForm({ ...form, expectedCtc: e.target.value })} className="ap-field" />
               </div>
               <div className="sm:col-span-2">
-                <label className="mb-1 block text-xs font-medium text-slate-600">
-                  Work Authorization
-                </label>
-                <input
-                  type="text"
-                  value={form.workAuthorization}
-                  onChange={(e) => setForm({ ...form, workAuthorization: e.target.value })}
-                  className="ap-field"
-                />
+                <label className="mb-1 block text-xs font-medium text-[#444651]">Work Authorization</label>
+                <input type="text" value={form.workAuthorization} onChange={(e) => setForm({ ...form, workAuthorization: e.target.value })} className="ap-field" />
               </div>
               <div>
-                <label className="mb-1 block text-xs font-medium text-slate-600">Work Mode</label>
-                <select
-                  value={form.workModePreference}
-                  onChange={(e) => setForm({ ...form, workModePreference: e.target.value })}
-                  className="ap-field"
-                >
+                <label className="mb-1 block text-xs font-medium text-[#444651]">Work Mode</label>
+                <select value={form.workModePreference} onChange={(e) => setForm({ ...form, workModePreference: e.target.value })} className="ap-field">
                   <option value="">Any / Flexible</option>
                   <option value="Hybrid">Hybrid</option>
                   <option value="Remote">Remote</option>
@@ -1071,44 +1000,22 @@ export function ProfilePage({
                 </select>
               </div>
               <div>
-                <label className="mb-1 block text-xs font-medium text-slate-600">
-                  Requires Sponsorship?
-                </label>
-                <select
-                  value={form.requiresSponsorship ? 'yes' : 'no'}
-                  onChange={(e) =>
-                    setForm({ ...form, requiresSponsorship: e.target.value === 'yes' })
-                  }
-                  className="ap-field"
-                >
+                <label className="mb-1 block text-xs font-medium text-[#444651]">Requires Sponsorship?</label>
+                <select value={form.requiresSponsorship ? 'yes' : 'no'} onChange={(e) => setForm({ ...form, requiresSponsorship: e.target.value === 'yes' })} className="ap-field">
                   <option value="no">No</option>
                   <option value="yes">Yes</option>
                 </select>
               </div>
               <div>
-                <label className="mb-1 block text-xs font-medium text-slate-600">
-                  Willing to Relocate?
-                </label>
-                <select
-                  value={form.willingToRelocate ? 'yes' : 'no'}
-                  onChange={(e) =>
-                    setForm({ ...form, willingToRelocate: e.target.value === 'yes' })
-                  }
-                  className="ap-field"
-                >
+                <label className="mb-1 block text-xs font-medium text-[#444651]">Willing to Relocate?</label>
+                <select value={form.willingToRelocate ? 'yes' : 'no'} onChange={(e) => setForm({ ...form, willingToRelocate: e.target.value === 'yes' })} className="ap-field">
                   <option value="yes">Yes</option>
                   <option value="no">No</option>
                 </select>
               </div>
               <div>
-                <label className="mb-1 block text-xs font-medium text-slate-600">
-                  Disability Disclosure (EEO)
-                </label>
-                <select
-                  value={form.disabilityStatus}
-                  onChange={(e) => setForm({ ...form, disabilityStatus: e.target.value })}
-                  className="ap-field"
-                >
+                <label className="mb-1 block text-xs font-medium text-[#444651]">Disability Disclosure (EEO)</label>
+                <select value={form.disabilityStatus} onChange={(e) => setForm({ ...form, disabilityStatus: e.target.value })} className="ap-field">
                   <option value="">Prefer not to say</option>
                   <option value="No">No</option>
                   <option value="Yes">Yes</option>
@@ -1116,14 +1023,8 @@ export function ProfilePage({
                 </select>
               </div>
               <div>
-                <label className="mb-1 block text-xs font-medium text-slate-600">
-                  Veteran Status (EEO)
-                </label>
-                <select
-                  value={form.veteranStatus}
-                  onChange={(e) => setForm({ ...form, veteranStatus: e.target.value })}
-                  className="ap-field"
-                >
+                <label className="mb-1 block text-xs font-medium text-[#444651]">Veteran Status (EEO)</label>
+                <select value={form.veteranStatus} onChange={(e) => setForm({ ...form, veteranStatus: e.target.value })} className="ap-field">
                   <option value="">Prefer not to say</option>
                   <option value="Not a protected veteran">Not a protected veteran</option>
                   <option value="Protected veteran">Protected veteran</option>
@@ -1135,31 +1036,16 @@ export function ProfilePage({
             <div className={drawerTab === 'links' ? 'space-y-4' : 'hidden'}>
               <div className="grid gap-3 sm:grid-cols-3">
                 <div>
-                  <label className="mb-1 block text-xs font-medium text-slate-600">LinkedIn</label>
-                  <input
-                    type="url"
-                    value={form.linkedinUrl}
-                    onChange={(e) => setForm({ ...form, linkedinUrl: e.target.value })}
-                    className="ap-field"
-                  />
+                  <label className="mb-1 block text-xs font-medium text-[#444651]">LinkedIn</label>
+                  <input type="url" value={form.linkedinUrl} onChange={(e) => setForm({ ...form, linkedinUrl: e.target.value })} className="ap-field" />
                 </div>
                 <div>
-                  <label className="mb-1 block text-xs font-medium text-slate-600">GitHub</label>
-                  <input
-                    type="url"
-                    value={form.githubUrl}
-                    onChange={(e) => setForm({ ...form, githubUrl: e.target.value })}
-                    className="ap-field"
-                  />
+                  <label className="mb-1 block text-xs font-medium text-[#444651]">GitHub</label>
+                  <input type="url" value={form.githubUrl} onChange={(e) => setForm({ ...form, githubUrl: e.target.value })} className="ap-field" />
                 </div>
                 <div>
-                  <label className="mb-1 block text-xs font-medium text-slate-600">Portfolio</label>
-                  <input
-                    type="url"
-                    value={form.portfolioUrl}
-                    onChange={(e) => setForm({ ...form, portfolioUrl: e.target.value })}
-                    className="ap-field"
-                  />
+                  <label className="mb-1 block text-xs font-medium text-[#444651]">Portfolio</label>
+                  <input type="url" value={form.portfolioUrl} onChange={(e) => setForm({ ...form, portfolioUrl: e.target.value })} className="ap-field" />
                 </div>
               </div>
 
@@ -1167,7 +1053,7 @@ export function ProfilePage({
                 label="Target Job Titles"
                 placeholder="e.g. Frontend Engineer"
                 items={form.preferredRoles}
-                chipClass="bg-emerald-50 text-emerald-700"
+                chipClass="border-[#006C4A]/20 bg-[#E6FAF1] text-[#006C4A]"
                 suggestions={['Full Stack Engineer', 'Frontend Developer', 'Software Engineer']}
                 onChange={(preferredRoles) => setForm({ ...form, preferredRoles })}
               />
@@ -1176,7 +1062,7 @@ export function ProfilePage({
                 label="Preferred Locations"
                 placeholder="e.g. Bengaluru, Remote"
                 items={form.preferredLocations}
-                chipClass="bg-sky-50 text-sky-700"
+                chipClass="border-[#00236F]/20 bg-[#EFF0FF] text-[#00236F]"
                 suggestions={['Bengaluru', 'Remote', 'Pune', 'Hyderabad']}
                 onChange={(preferredLocations) => setForm({ ...form, preferredLocations })}
               />
@@ -1185,41 +1071,22 @@ export function ProfilePage({
                 label="Achievements, Awards & Certifications"
                 placeholder="e.g. Hackathon Finalist, AWS Certified..."
                 items={form.achievements}
-                chipClass="bg-amber-50 text-amber-800"
-                suggestions={[
-                  'Winner — College Tech Hackathon',
-                  'Solved 300+ DSA problems',
-                  'AWS Certified Cloud Practitioner',
-                ]}
+                chipClass="border-[#95491C]/20 bg-[#FFEDE6] text-[#95491C]"
+                suggestions={['Winner — College Tech Hackathon', 'Solved 300+ DSA problems', 'AWS Certified Cloud Practitioner']}
                 onChange={(achievements) => setForm({ ...form, achievements })}
               />
 
               <div>
-                <label className="mb-1 block text-xs font-medium text-slate-600">
-                  Cover Note / Recruiter Pitch
-                </label>
-                <textarea
-                  rows={4}
-                  value={form.summary}
-                  onChange={(e) => setForm({ ...form, summary: e.target.value })}
-                  className="ap-field"
-                />
+                <label className="mb-1 block text-xs font-medium text-[#444651]">Cover Note / Recruiter Pitch</label>
+                <textarea rows={4} value={form.summary} onChange={(e) => setForm({ ...form, summary: e.target.value })} className="ap-field" />
               </div>
             </div>
 
             <div className="mt-8 flex items-center justify-end gap-2.5 pt-4">
-              <button
-                type="button"
-                onClick={() => setDrawerOpen(false)}
-                className="ap-press rounded-full bg-slate-100 px-4 py-2 text-xs font-semibold text-slate-600 hover:bg-slate-200"
-              >
+              <button type="button" onClick={() => setDrawerOpen(false)} className="ap-press rounded-full bg-[#F4F3FA] px-4 py-2 text-xs font-semibold text-[#1A1B21] hover:bg-[#E9E7EF]">
                 Done
               </button>
-              <button
-                type="submit"
-                disabled={saving}
-                className="ap-press rounded-full bg-[#204887] px-5 py-2 text-xs font-semibold text-white hover:bg-[#173566] disabled:opacity-60"
-              >
+              <button type="submit" disabled={saving} className="ap-press rounded-full bg-[#00236F] px-5 py-2 text-xs font-bold text-white hover:bg-[#1E3A8A] disabled:opacity-60">
                 {saving ? 'Saving...' : 'Save Changes'}
               </button>
             </div>
