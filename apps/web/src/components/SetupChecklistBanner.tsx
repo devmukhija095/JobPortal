@@ -1,23 +1,13 @@
-import { ArrowRight, CheckCircle2, FileText, Mail, ShieldCheck, Sparkles } from 'lucide-react';
-import { formatHourLabel, getCountdownToHour } from '../lib/ui-format';
+import { CheckCircle2, FileText, Mail, ShieldCheck, Sparkles } from 'lucide-react';
 
 interface SetupChecklistBannerProps {
   hasResume: boolean;
   resumeFilename?: string;
   smtpConfigured: boolean;
   linkedInSessionSaved: boolean;
-  automationEnabled: boolean;
-  scanStartHour?: number;
-  scanStartMinute?: number;
-  scanEndHour?: number;
-  scanEndMinute?: number;
-  timeZone?: string;
   onGoResume: () => void;
   onGoEmailSettings: () => void;
   onGoLinkedIn: () => void;
-  onGoSchedule?: () => void;
-  onEnableAutopilot: () => void;
-  enabling?: boolean;
 }
 
 export function SetupChecklistBanner({
@@ -25,18 +15,9 @@ export function SetupChecklistBanner({
   resumeFilename,
   smtpConfigured,
   linkedInSessionSaved,
-  automationEnabled,
-  scanStartHour = 4,
-  scanStartMinute = 0,
-  scanEndHour = 7,
-  scanEndMinute = 0,
-  timeZone = 'Asia/Kolkata',
   onGoResume,
   onGoEmailSettings,
   onGoLinkedIn,
-  onGoSchedule,
-  onEnableAutopilot,
-  enabling,
 }: SetupChecklistBannerProps) {
   const steps = [
     {
@@ -71,9 +52,8 @@ export function SetupChecklistBanner({
   const completedCount = steps.filter((s) => s.done).length;
   const allReady = completedCount === steps.length;
 
-  // Compact live armed strip when all 3 steps are ready AND autopilot is enabled
-  if (allReady && automationEnabled) {
-    const countdown = getCountdownToHour(scanStartHour, timeZone, scanStartMinute);
+  // Compact ready strip once all 3 steps are connected
+  if (allReady) {
     return (
       <section className="ap-card flex flex-wrap items-center justify-between gap-3 px-4 py-2.5">
         <div className="flex flex-wrap items-center gap-3">
@@ -86,21 +66,12 @@ export function SetupChecklistBanner({
               <span key={i} className="h-1.5 w-6 rounded-full bg-[#006C4A]" />
             ))}
           </div>
-          <span className="text-xs font-bold text-[#1A1B21]">3 of 3 ready · Autopilot Armed</span>
-          <span className="text-xs text-[#444651] tabular-nums">
-            Next scan: {formatHourLabel(scanStartHour, scanStartMinute)} · {countdown}
+          <span className="text-xs font-bold text-[#1A1B21]">All connected</span>
+          <span className="text-xs text-[#444651]">
+            Use <span className="font-semibold text-[#1A1B21]">Scan Jobs</span> to collect leads or{' '}
+            <span className="font-semibold text-[#1A1B21]">Run &amp; Apply</span> to scan and send emails.
           </span>
         </div>
-        {onGoSchedule && (
-          <button
-            type="button"
-            onClick={onGoSchedule}
-            className="ap-press inline-flex items-center gap-1 rounded-full bg-[#EFF0FF] px-3 py-1.5 text-[11px] font-bold text-[#00236F] hover:bg-[#E1E4FF]"
-          >
-            <span>Configure Schedule</span>
-            <ArrowRight className="h-3 w-3" />
-          </button>
-        )}
       </section>
     );
   }
@@ -115,9 +86,7 @@ export function SetupChecklistBanner({
           <div>
             <div className="flex flex-wrap items-center gap-2">
               <h2 className="text-sm font-bold text-[#1A1B21]">
-                {allReady
-                  ? '3 of 3 ready · Turn on daily autopilot'
-                  : `Quick Setup · ${completedCount} of ${steps.length} complete`}
+                {`Quick Setup · ${completedCount} of ${steps.length} complete`}
               </h2>
               <div className="hidden items-center gap-1 sm:flex">
                 {steps.map((s) => (
@@ -129,24 +98,10 @@ export function SetupChecklistBanner({
               </div>
             </div>
             <p className="text-xs text-[#444651]">
-              {allReady
-                ? `Everything is connected. Arm daily autopilot to scan at ${formatHourLabel(scanStartHour, scanStartMinute)} and apply at ${formatHourLabel(scanEndHour, scanEndMinute)}.`
-                : 'Complete these 3 steps once to unlock automated discovery, email outreach, and reply tracking.'}
+              Complete these 3 steps once to unlock on-demand job scanning, email outreach, and reply tracking.
             </p>
           </div>
         </div>
-
-        {allReady && !automationEnabled && (
-          <button
-            type="button"
-            disabled={enabling}
-            onClick={onEnableAutopilot}
-            className="ap-press inline-flex shrink-0 items-center gap-1.5 rounded-full bg-[#006C4A] px-4 py-2 text-xs font-bold text-white shadow-xs hover:bg-[#00553A] disabled:opacity-60"
-          >
-            <span>Turn On Autopilot</span>
-            <ArrowRight className="h-3.5 w-3.5" />
-          </button>
-        )}
       </div>
 
       {!allReady && (

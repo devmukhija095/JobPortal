@@ -79,7 +79,19 @@ export function getChromiumLaunchArgs(extra: string[] = []): string[] {
   ];
   const containerFlags =
     process.platform === 'linux'
-      ? ['--no-sandbox', '--disable-setuid-sandbox', '--disable-dev-shm-usage']
+      ? [
+          '--no-sandbox',
+          '--disable-setuid-sandbox',
+          '--disable-dev-shm-usage',
+          '--disable-gpu',
+          '--disable-software-rasterizer',
+          '--disable-extensions',
+          '--disable-background-networking',
+          '--disable-default-apps',
+          '--disable-component-update',
+          '--disable-domain-reliability',
+          '--renderer-process-limit=2',
+        ]
       : [];
   return Array.from(new Set([...perfAndStealthFlags, ...extra, ...containerFlags]));
 }

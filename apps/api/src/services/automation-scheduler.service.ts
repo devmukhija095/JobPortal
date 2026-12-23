@@ -9,7 +9,7 @@ import {
   createNodemailerTransport,
   type MailTransportFactory,
 } from './email-outreach.service.js';
-import { isInsidePreferredSendWindow, type MxResolver } from './email-safety.service.js';
+import { type MxResolver } from './email-safety.service.js';
 import {
   syncJobAlertEmails,
   syncUserImapReplies,
@@ -211,7 +211,7 @@ export class AutomationSchedulerService {
       void this.tick();
     }, intervalMs);
     this.timer.unref?.();
-    // Run a quick initial check shortly after boot so restarts during 4 AM–7 AM+ resume promptly.
+    // Check periodically for optional read-only IMAP reply sync (manual Scan / Run & Apply only).
     setTimeout(() => {
       void this.tick();
     }, 3_000).unref?.();
@@ -237,43 +237,7 @@ export class AutomationSchedulerService {
         if (this.inFlightUsers.has(user.id)) continue;
         try {
           const settings = await this.store.getEmailOutreachSettingsView(user.id, user.email);
-          if (!settings.automationEnabled) continue;
-          const local = getLocalDateParts(this.nowFn(), settings.automationTimezone);
-          const action = evaluateScheduleAction({
-            enabled: settings.automationEnabled,
-            dateKey: local.dateKey,
-            hour: local.hour,
-            minute: local.minute,
-            scanStartHour: settings.scanStartHour,
-            scanStartMinute: settings.scanStartMinute,
-            scanEndHour: settings.scanEndHour,
-            scanEndMinute: settings.scanEndMinute,
-            lastScanDate: settings.lastScanDate,
-            lastApplyDate: settings.lastApplyDate,
-          });
-          if (action === 'scan') {
-            await this.runScanPhase(
-              { id: user.id, email: user.email, accessToken: '' },
-              { triggerType: 'scheduled', dateKey: local.dateKey },
-            );
-          } else if (action === 'apply') {
-            if (
-              isInsidePreferredSendWindow({
-                enabled: settings.sendWindowEnabled,
-                currentHour: local.hour,
-                currentMinute: local.minute,
-                startHour: settings.sendWindowStartHour,
-                startMinute: settings.sendWindowStartMinute,
-                endHour: settings.sendWindowEndHour,
-                endMinute: settings.sendWindowEndMinute,
-              })
-            ) {
-              await this.runApplyPhase(
-                { id: user.id, email: user.email, accessToken: '' },
-                { triggerType: 'scheduled', dateKey: local.dateKey },
-              );
-            }
-          } else if (settings.imapSyncEnabled && settings.isConfigured) {
+          if (settings.imapSyncEnabled && settings.isConfigured) {
             const lastSyncMs = settings.lastImapSyncAt
               ? new Date(settings.lastImapSyncAt).getTime()
               : 0;
@@ -750,7 +714,13 @@ export class AutomationSchedulerService {
       });
       const finishedAt = this.nowFn().toISOString();
       const gateNotes = batch.error ? [...scanRes.gateNotes, batch.error] : scanRes.gateNotes;
-      const phase: AutomationRunReport['phase'] = batch.error ? 'paused' : 'completed';
+      const scanFailed =
+        scanRes.gateNotes.length > 0 &&
+        scanRes.emailsFound === 0 &&
+        scanRes.phoneLeadsAdded.length === 0 &&
+        scanRes.savedJobsCount === 0 &&
+        batch.sent === 0;
+      const phase: AutomationRunReport['phase'] = batch.error || scanFailed ? 'paused' : 'completed';
 
       const payload = buildAutomationRunReportPayload({
         runDate: dateKey,

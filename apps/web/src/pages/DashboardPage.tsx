@@ -1,7 +1,6 @@
 import {
   AlertTriangle,
   BarChart3,
-  Bot,
   Briefcase,
   Calendar,
   Check,
@@ -37,7 +36,6 @@ import { SetupChecklistBanner } from '../components/SetupChecklistBanner';
 import {
   cleanCompanyDisplay,
   cleanRoleDisplay,
-  formatHourLabel,
   formatWhatsAppHref,
   getCompanyMonogram,
 } from '../lib/ui-format';
@@ -180,7 +178,6 @@ export function DashboardPage({
 
   const [runningAction, setRunningAction] = useState<'scan' | 'apply' | 'full' | null>(null);
   const [syncingReplies, setSyncingReplies] = useState(false);
-  const [enablingAutopilot, setEnablingAutopilot] = useState(false);
 
   // Phone leads state
   const [phoneFilter, setPhoneFilter] = useState<'all' | PhoneLeadStatus>('all');
@@ -234,38 +231,6 @@ export function DashboardPage({
     }
   };
 
-  const handleEnableAutopilot = async () => {
-    if (!summary) return;
-    setEnablingAutopilot(true);
-    setNotice(null);
-    try {
-      const res = await api.automationSaveConfig({
-        automationEnabled: !summary.automation.automationEnabled,
-      });
-      setSummary((prev) => (prev ? { ...prev, automation: res.automation } : prev));
-      const startLbl = formatHourLabel(res.automation.scanStartHour, res.automation.scanStartMinute);
-      const endLbl = formatHourLabel(res.automation.scanEndHour, res.automation.scanEndMinute);
-      const sameTime =
-        res.automation.scanStartHour === res.automation.scanEndHour &&
-        (res.automation.scanStartMinute ?? 0) === (res.automation.scanEndMinute ?? 0);
-      setNotice({
-        kind: res.automation.automationEnabled ? 'success' : 'warning',
-        text: res.automation.automationEnabled
-          ? sameTime
-            ? `Autopilot ON: runs daily at ${startLbl} (${res.automation.automationTimezone}) to scan and apply automatically.`
-            : `Autopilot ON: scans ${startLbl}–${endLbl} (${res.automation.automationTimezone}), then applies automatically.`
-          : 'Autopilot paused.',
-      });
-    } catch (err) {
-      setNotice({
-        kind: 'error',
-        text: err instanceof Error ? err.message : 'Could not update autopilot.',
-      });
-    } finally {
-      setEnablingAutopilot(false);
-    }
-  };
-
   const handleRun = async (action: 'scan' | 'apply' | 'full') => {
     setShowMoreMenu(false);
     setRunningAction(action);
@@ -278,8 +243,10 @@ export function DashboardPage({
         setActiveTab('reports');
       }
       if (res.summary.byDate.length > 0) setSelectedDate(res.summary.byDate[0]!.date);
+      const hasWarnings =
+        res.report?.phase === 'paused' || (res.report?.gateNotes?.length ?? 0) > 0;
       setNotice({
-        kind: res.report?.phase === 'paused' ? 'warning' : 'success',
+        kind: hasWarnings ? 'warning' : 'success',
         text: res.report?.summary || 'Run finished.',
       });
     } catch (err) {
@@ -585,35 +552,6 @@ export function DashboardPage({
           <h1 className="text-xl font-bold tracking-tight text-[#1A1B21] sm:text-2xl">
             Command Dashboard
           </h1>
-          {auto && (
-            <button
-              type="button"
-              disabled={enablingAutopilot}
-              onClick={() => void handleEnableAutopilot()}
-              title="Click to toggle daily autopilot"
-              className={`inline-flex items-center gap-1.5 rounded-full px-3 py-1 text-[11px] font-bold ring-1 transition-colors ${
-                auto.automationEnabled
-                  ? 'bg-[#E6FAF1] text-[#006C4A] ring-[#006C4A]/20 hover:bg-[#d3f6e6]'
-                  : 'bg-white text-[#444651] ring-[#E1E1EF] hover:bg-[#F4F3FA]'
-              }`}
-            >
-              <span
-                className={`h-1.5 w-1.5 rounded-full ${
-                  auto.automationEnabled ? 'bg-[#006C4A]' : 'bg-[#757682]'
-                }`}
-              />
-              <Bot className="h-3 w-3" />
-              <span>
-                Autopilot{' '}
-                {auto.automationEnabled
-                  ? auto.scanStartHour === auto.scanEndHour &&
-                    (auto.scanStartMinute ?? 0) === (auto.scanEndMinute ?? 0)
-                    ? `ON · ${formatHourLabel(auto.scanStartHour, auto.scanStartMinute)}`
-                    : `ON · ${formatHourLabel(auto.scanStartHour, auto.scanStartMinute)}–${formatHourLabel(auto.scanEndHour, auto.scanEndMinute)}`
-                  : 'OFF'}
-              </span>
-            </button>
-          )}
         </div>
 
         <div className="relative flex flex-wrap items-center gap-2">
@@ -630,11 +568,21 @@ export function DashboardPage({
           <button
             type="button"
             disabled={runningAction !== null}
+            onClick={() => void handleRun('scan')}
+            className="ap-press inline-flex items-center gap-1.5 rounded-full border border-[#00236F]/25 bg-[#EFF0FF] px-3.5 py-2 text-xs font-bold text-[#00236F] shadow-2xs hover:bg-[#E1E4FF] disabled:opacity-50"
+          >
+            {runningAction === 'scan' ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <Search className="h-3.5 w-3.5" />}
+            <span>{runningAction === 'scan' ? 'Scanning...' : 'Scan Jobs'}</span>
+          </button>
+
+          <button
+            type="button"
+            disabled={runningAction !== null}
             onClick={() => void handleRun('full')}
             className="ap-press inline-flex items-center gap-1.5 rounded-full bg-[#00236F] px-4 py-2 text-xs font-bold text-white shadow-[0_6px_18px_-6px_rgba(0,35,111,0.5)] hover:bg-[#1E3A8A] disabled:opacity-50"
           >
-            {runningAction ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <Play className="h-3.5 w-3.5" />}
-            <span>Run Now</span>
+            {runningAction === 'full' ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <Play className="h-3.5 w-3.5" />}
+            <span>{runningAction === 'full' ? 'Running...' : 'Run & Apply'}</span>
           </button>
 
           <div className="relative">
@@ -650,13 +598,6 @@ export function DashboardPage({
               <>
                 <div className="fixed inset-0 z-20" onClick={() => setShowMoreMenu(false)} />
                 <div className="absolute right-0 top-11 z-30 w-48 rounded-2xl border border-[#E1E1EF] bg-white p-1.5 shadow-xl">
-                  <button
-                    type="button"
-                    onClick={() => void handleRun('scan')}
-                    className="flex w-full items-center gap-2 rounded-xl px-3 py-2 text-left text-xs font-medium text-[#1A1B21] hover:bg-[#F4F3FA]"
-                  >
-                    <Search className="h-3.5 w-3.5 text-[#757682]" /> Scan Only
-                  </button>
                   <button
                     type="button"
                     onClick={() => void handleRun('apply')}
@@ -726,25 +667,16 @@ export function DashboardPage({
         </div>
       )}
 
-      {/* Compact Live Armed Strip OR 3-Step Setup Checklist */}
+      {/* Compact Ready Strip OR 3-Step Setup Checklist */}
       {auto && (
         <SetupChecklistBanner
           hasResume={auto.hasResume}
           resumeFilename={auto.resumeFilename}
           smtpConfigured={auto.smtpConfigured}
           linkedInSessionSaved={linkedInSaved}
-          automationEnabled={auto.automationEnabled}
-          scanStartHour={auto.scanStartHour}
-          scanStartMinute={auto.scanStartMinute}
-          scanEndHour={auto.scanEndHour}
-          scanEndMinute={auto.scanEndMinute}
-          timeZone={tz}
           onGoResume={onNavigateProfile}
           onGoEmailSettings={() => navigate('/settings')}
           onGoLinkedIn={() => onNavigatePlatform('linkedin')}
-          onGoSchedule={() => navigate('/settings?tab=autopilot')}
-          onEnableAutopilot={() => void handleEnableAutopilot()}
-          enabling={enablingAutopilot}
         />
       )}
 

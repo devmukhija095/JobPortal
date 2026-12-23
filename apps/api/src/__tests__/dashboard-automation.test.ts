@@ -620,7 +620,11 @@ test('dashboard, 4 AM automation toggle, run reports, and phone-only leads work 
     assert.equal(toggleRes.statusCode, 200);
     assert.equal(toggleRes.json().automation.automationEnabled, true);
 
-    // Run full cycle immediately (simulates 4-7 AM scan + 7 AM+ apply + report)
+    // Even if automationEnabled is toggled ON in DB, scheduler.tick() no longer auto-triggers scans on a timer
+    await scheduler.tick();
+    assert.equal(scanCalls, 0);
+
+    // Run full cycle immediately (simulates manual Run & Apply button)
     const runRes = await app.inject({
       method: 'POST',
       url: '/api/automation/run',
@@ -701,6 +705,22 @@ test('dashboard, 4 AM automation toggle, run reports, and phone-only leads work 
     });
     assert.equal(delRes.statusCode, 200);
     assert.equal(delRes.json().deleted, true);
+
+    // Verify scan crash marks report paused and reports scan error (not CAPTCHA/sign-in gate)
+    agent.scanOutreachEmails = async () => {
+      throw new Error('page.waitForTimeout: Page crashed');
+    };
+    const crashRes = await app.inject({
+      method: 'POST',
+      url: '/api/automation/run',
+      headers,
+      payload: { action: 'full', skipDelay: true },
+    });
+    assert.equal(crashRes.statusCode, 200);
+    const crashReport = crashRes.json().report;
+    assert.equal(crashReport.phase, 'paused');
+    assert.match(crashReport.summary, /scan error/i);
+    assert.doesNotMatch(crashReport.summary, /sign-in\/CAPTCHA/i);
 
     // Invalid timezone rejected
     const badTz = await app.inject({

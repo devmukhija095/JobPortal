@@ -3,7 +3,6 @@ import {
   CheckCircle2,
   ChevronDown,
   ChevronUp,
-  Clock,
   FileText,
   FolderGit2,
   Loader2,
@@ -20,12 +19,7 @@ import { useCallback, useEffect, useMemo, useState, type FormEvent } from 'react
 import { useNavigate, useSearchParams } from 'react-router-dom';
 import { api } from '../api/client';
 import { ReferralsAndQaTab, ResumesAndProjectsTab } from '../components/SettingsPowerTabs';
-import {
-  formatHourLabel,
-  parseTimeInputValue,
-  splitDelimitedOutsideParens,
-  toTimeInputValue,
-} from '../lib/ui-format';
+import { splitDelimitedOutsideParens } from '../lib/ui-format';
 import type {
   CandidateProfile,
   EmailOutreachSettingsView,
@@ -37,16 +31,6 @@ import type {
 } from '../types';
 
 type SettingsSection = 'email' | 'autopilot' | 'template' | 'resumes' | 'referrals';
-
-const COMMON_TIMEZONES = [
-  { value: 'Asia/Kolkata', label: 'India (IST · Asia/Kolkata)' },
-  { value: 'UTC', label: 'UTC' },
-  { value: 'Asia/Dubai', label: 'Dubai (GST · Asia/Dubai)' },
-  { value: 'Asia/Singapore', label: 'Singapore (SGT · Asia/Singapore)' },
-  { value: 'Europe/London', label: 'London (UK · Europe/London)' },
-  { value: 'America/New_York', label: 'New York (ET · America/New_York)' },
-  { value: 'America/Los_Angeles', label: 'Los Angeles (PT · America/Los_Angeles)' },
-];
 
 const TEMPLATE_CHIPS = [
   { label: 'Greeting', token: '{{greeting}}' },
@@ -136,13 +120,7 @@ export function SettingsPage({ platforms, profile }: SettingsPageProps) {
   const [imapPort, setImapPort] = useState(993);
   const [showAdvancedEmail, setShowAdvancedEmail] = useState(false);
 
-  // Autopilot & Alerts
-  const [automationEnabled, setAutomationEnabled] = useState(false);
-  const [automationTimezone, setAutomationTimezone] = useState('Asia/Kolkata');
-  const [scanStartHour, setScanStartHour] = useState(4);
-  const [scanStartMinute, setScanStartMinute] = useState(0);
-  const [scanEndHour, setScanEndHour] = useState(7);
-  const [scanEndMinute, setScanEndMinute] = useState(0);
+  // Targeting & Safety
   const [automationPlatforms, setAutomationPlatforms] = useState<PlatformName[]>(['linkedin']);
   const [keywordChips, setKeywordChips] = useState<string[]>([]);
   const [keywordDraft, setKeywordDraft] = useState('');
@@ -166,11 +144,6 @@ export function SettingsPage({ platforms, profile }: SettingsPageProps) {
   const [warmupEnabled, setWarmupEnabled] = useState(false);
   const [warmupStartCap, setWarmupStartCap] = useState(5);
   const [warmupStepPerDay, setWarmupStepPerDay] = useState(3);
-  const [sendWindowEnabled, setSendWindowEnabled] = useState(false);
-  const [sendWindowStartHour, setSendWindowStartHour] = useState(9);
-  const [sendWindowStartMinute, setSendWindowStartMinute] = useState(0);
-  const [sendWindowEndHour, setSendWindowEndHour] = useState(12);
-  const [sendWindowEndMinute, setSendWindowEndMinute] = useState(0);
   const [preflightMxEnabled, setPreflightMxEnabled] = useState(true);
   const [autoAttachCoverLetter, setAutoAttachCoverLetter] = useState(false);
   const [autoPickResume, setAutoPickResume] = useState(true);
@@ -211,12 +184,6 @@ export function SettingsPage({ platforms, profile }: SettingsPageProps) {
       else if (effectiveHost.includes('yahoo')) setSelectedPresetId('yahoo');
       else setSelectedPresetId('custom');
 
-      setAutomationEnabled(s.automationEnabled);
-      setAutomationTimezone(s.automationTimezone || 'Asia/Kolkata');
-      setScanStartHour(s.scanStartHour);
-      setScanStartMinute(s.scanStartMinute ?? 0);
-      setScanEndHour(s.scanEndHour);
-      setScanEndMinute(s.scanEndMinute ?? 0);
       setAutomationPlatforms(s.automationPlatforms.length > 0 ? s.automationPlatforms : ['linkedin']);
       setKeywordChips(s.automationKeywords);
       setDigestEmailEnabled(s.digestEmailEnabled);
@@ -237,11 +204,6 @@ export function SettingsPage({ platforms, profile }: SettingsPageProps) {
       setWarmupEnabled(Boolean(s.warmupEnabled));
       setWarmupStartCap(s.warmupStartCap ?? 5);
       setWarmupStepPerDay(s.warmupStepPerDay ?? 3);
-      setSendWindowEnabled(Boolean(s.sendWindowEnabled));
-      setSendWindowStartHour(s.sendWindowStartHour ?? 9);
-      setSendWindowStartMinute(s.sendWindowStartMinute ?? 0);
-      setSendWindowEndHour(s.sendWindowEndHour ?? 12);
-      setSendWindowEndMinute(s.sendWindowEndMinute ?? 0);
       setPreflightMxEnabled(s.preflightMxEnabled ?? true);
       setAutoAttachCoverLetter(Boolean(s.autoAttachCoverLetter));
       setAutoPickResume(s.autoPickResume ?? true);
@@ -364,10 +326,9 @@ export function SettingsPage({ platforms, profile }: SettingsPageProps) {
     }
   };
 
-  const handleSaveAutopilot = async (enabledOverride?: boolean) => {
+  const handleSaveAutopilot = async () => {
     setSaving(true);
     setNotice(null);
-    const nextEnabled = enabledOverride !== undefined ? enabledOverride : automationEnabled;
     try {
       const atsBoardTargets = atsTargetsText
         .split(/[,\n]+/)
@@ -375,12 +336,7 @@ export function SettingsPage({ platforms, profile }: SettingsPageProps) {
         .filter(Boolean)
         .slice(0, 30);
       const res = await api.automationSaveConfig({
-        automationEnabled: nextEnabled,
-        automationTimezone,
-        scanStartHour: Number(scanStartHour),
-        scanStartMinute: Number(scanStartMinute),
-        scanEndHour: Number(scanEndHour),
-        scanEndMinute: Number(scanEndMinute),
+        automationEnabled: false,
         automationPlatforms: automationPlatforms.length > 0 ? automationPlatforms : ['linkedin'],
         automationKeywords: keywordChips.slice(0, 12),
         automationMaxScrolls: Number(maxScrolls),
@@ -402,11 +358,7 @@ export function SettingsPage({ platforms, profile }: SettingsPageProps) {
         warmupEnabled,
         warmupStartCap: Number(warmupStartCap) || 5,
         warmupStepPerDay: Number(warmupStepPerDay) || 3,
-        sendWindowEnabled,
-        sendWindowStartHour: Number(sendWindowStartHour),
-        sendWindowStartMinute: Number(sendWindowStartMinute),
-        sendWindowEndHour: Number(sendWindowEndHour),
-        sendWindowEndMinute: Number(sendWindowEndMinute),
+        sendWindowEnabled: false,
         preflightMxEnabled,
         autoAttachCoverLetter,
         autoPickResume,
@@ -422,19 +374,12 @@ export function SettingsPage({ platforms, profile }: SettingsPageProps) {
       });
       setTelegramBotToken('');
       hydrate(res.settings);
-      const startLbl = formatHourLabel(scanStartHour, scanStartMinute);
-      const endLbl = formatHourLabel(scanEndHour, scanEndMinute);
-      const sameTime = scanStartHour === scanEndHour && scanStartMinute === scanEndMinute;
       setNotice({
-        kind: nextEnabled ? 'success' : 'warning',
-        text: nextEnabled
-          ? sameTime
-            ? `Autopilot ON: runs daily at ${startLbl} (${automationTimezone}) to scan and email matching jobs.`
-            : `Autopilot ON: scans ${startLbl}–${endLbl}, then emails matching jobs automatically.`
-          : 'Autopilot settings saved (currently OFF).',
+        kind: 'success',
+        text: 'Targeting & safety settings saved.',
       });
     } catch (err) {
-      setNotice({ kind: 'error', text: err instanceof Error ? err.message : 'Could not save autopilot settings.' });
+      setNotice({ kind: 'error', text: err instanceof Error ? err.message : 'Could not save settings.' });
     } finally {
       setSaving(false);
     }
@@ -517,49 +462,6 @@ export function SettingsPage({ platforms, profile }: SettingsPageProps) {
 
   const rampMax = Math.max(1, ...rampDays.map((d) => d.cap));
 
-  // Visual 24-hour ruler percentages (exact minute precision)
-  const scanStartTotal =
-    Math.min(23, Math.max(0, scanStartHour)) * 60 + Math.min(59, Math.max(0, scanStartMinute));
-  const scanEndTotal =
-    Math.min(23, Math.max(0, scanEndHour)) * 60 + Math.min(59, Math.max(0, scanEndMinute));
-  const sendStartTotal =
-    Math.min(23, Math.max(0, sendWindowStartHour)) * 60 + Math.min(59, Math.max(0, sendWindowStartMinute));
-  const sendEndTotal =
-    Math.min(23, Math.max(0, sendWindowEndHour)) * 60 + Math.min(59, Math.max(0, sendWindowEndMinute));
-
-  const scanIsExact = scanStartTotal === scanEndTotal;
-  const scanIsOvernight = scanEndTotal < scanStartTotal;
-  const scanWidthPct = scanIsExact
-    ? 6
-    : scanIsOvernight
-      ? Math.max(4, ((1440 - scanStartTotal) / 1440) * 100)
-      : Math.max(4, ((scanEndTotal - scanStartTotal) / 1440) * 100);
-  const scanLeftPct = Math.min((scanStartTotal / 1440) * 100, 100 - scanWidthPct);
-  const scanWrapWidthPct = scanIsOvernight ? (scanEndTotal / 1440) * 100 : 0;
-
-  const sendIsExact = sendStartTotal === sendEndTotal;
-  const sendIsOvernight = sendEndTotal < sendStartTotal;
-  const sendWidthPct = sendIsExact
-    ? 100
-    : sendIsOvernight
-      ? Math.max(4, ((1440 - sendStartTotal) / 1440) * 100)
-      : Math.max(4, ((sendEndTotal - sendStartTotal) / 1440) * 100);
-  const sendLeftPct = sendIsExact ? 0 : Math.min((sendStartTotal / 1440) * 100, 100 - sendWidthPct);
-  const sendWrapWidthPct = sendIsOvernight ? (sendEndTotal / 1440) * 100 : 0;
-
-  const draftStartMin = scanIsOvernight ? scanEndTotal : scanEndTotal;
-  const draftEndMin =
-    sendWindowEnabled && !sendIsExact && !scanIsOvernight && sendStartTotal > draftStartMin
-      ? sendStartTotal
-      : draftStartMin;
-  const draftWidthPct = draftEndMin > draftStartMin ? ((draftEndMin - draftStartMin) / 1440) * 100 : 0;
-  const scanBarLabel = scanIsExact
-    ? `${toTimeInputValue(scanStartHour, scanStartMinute)}`
-    : `${toTimeInputValue(scanStartHour, scanStartMinute)}–${toTimeInputValue(scanEndHour, scanEndMinute)} Scan`;
-  const sendBarLabel = sendIsExact
-    ? 'All day Send'
-    : `${toTimeInputValue(sendWindowStartHour, sendWindowStartMinute)}–${toTimeInputValue(sendWindowEndHour, sendWindowEndMinute)} Send`;
-
   const activePreset = presets.find((p) => p.id === selectedPresetId);
   const linkedInSaved = platforms.some((p) => p.platform === 'linkedin' && p.sessionSaved);
   const hasTelegram = Boolean(settings?.hasTelegramBotToken || telegramChatId.trim());
@@ -580,7 +482,7 @@ export function SettingsPage({ platforms, profile }: SettingsPageProps) {
       {/* Compact Header */}
       <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
         <h1 className="text-xl font-bold tracking-tight text-[#1A1B21] sm:text-2xl">
-          Autopilot &amp; Settings
+          Settings
         </h1>
 
         <div className="flex flex-wrap items-center gap-2 text-[11px] font-bold">
@@ -646,10 +548,10 @@ export function SettingsPage({ platforms, profile }: SettingsPageProps) {
               },
               {
                 id: 'autopilot' as const,
-                label: 'Daily Autopilot',
-                badge: automationEnabled ? 'Active' : 'Off',
-                badgeTone: automationEnabled ? 'blue' : 'slate',
-                icon: Clock,
+                label: 'Targeting & Safety',
+                badge: `${automationPlatforms.length} portal${automationPlatforms.length === 1 ? '' : 's'}`,
+                badgeTone: 'blue',
+                icon: SlidersHorizontal,
               },
               {
                 id: 'template' as const,
@@ -877,95 +779,22 @@ export function SettingsPage({ platforms, profile }: SettingsPageProps) {
             </form>
           )}
 
-          {/* SECTION 2: DAILY AUTOPILOT (3 Rich Cards + 24h Ruler + Warm-Up Chart) */}
+          {/* SECTION 2: TARGETING & SAFETY (On-Demand Scan & Apply) */}
           {section === 'autopilot' && (
             <div className="space-y-4">
-              {/* Card 1: Daily Schedule + 24-Hour Horizontal Ruler */}
+              {/* Card 1: Scan Keywords & Digest */}
               <div className="ap-card space-y-4 p-5">
                 <div className="flex flex-wrap items-center justify-between gap-3">
                   <div className="flex items-center gap-2.5">
                     <span className="flex h-8 w-8 items-center justify-center rounded-lg bg-[#EFF0FF] text-[#00236F]">
-                      <Clock className="h-4 w-4" />
+                      <Sparkles className="h-4 w-4" />
                     </span>
                     <div>
-                      <h2 className="text-sm font-bold text-[#1A1B21]">Daily Schedule</h2>
-                      <p className="text-[11px] text-[#757682] tabular-nums">
-                        {scanIsExact
-                          ? `Daily run at ${formatHourLabel(scanStartHour, scanStartMinute)} (Scan → Apply)`
-                          : `${formatHourLabel(scanStartHour, scanStartMinute)}–${formatHourLabel(scanEndHour, scanEndMinute)} Scan → Auto-Apply`}{' '}
-                        · {automationTimezone}
+                      <h2 className="text-sm font-bold text-[#1A1B21]">Search Keywords &amp; Digest</h2>
+                      <p className="text-[11px] text-[#757682]">
+                        Runs only when you click <span className="font-semibold text-[#1A1B21]">Scan Jobs</span> or <span className="font-semibold text-[#1A1B21]">Run &amp; Apply</span> on the Dashboard.
                       </p>
                     </div>
-                  </div>
-                  <button
-                    type="button"
-                    role="switch"
-                    aria-checked={automationEnabled}
-                    onClick={() => {
-                      const next = !automationEnabled;
-                      setAutomationEnabled(next);
-                      void handleSaveAutopilot(next);
-                    }}
-                    className={`relative inline-flex h-6 w-11 shrink-0 items-center rounded-full transition-colors ${
-                      automationEnabled ? 'bg-[#00236F]' : 'bg-[#DAD9E1]'
-                    }`}
-                  >
-                    <span
-                      className={`inline-block h-4.5 w-4.5 rounded-full bg-white shadow transition-transform ${
-                        automationEnabled ? 'translate-x-[22px]' : 'translate-x-1'
-                      }`}
-                    />
-                  </button>
-                </div>
-
-                {/* Visual 24-Hour Horizontal Schedule Ruler */}
-                <div className="rounded-xl border border-[#E1E1EF] bg-[#FAF8FF] p-3.5">
-                  <div className="relative h-7 w-full overflow-hidden rounded-lg bg-[#EEEDF4]">
-                    {scanWrapWidthPct > 0 && (
-                      <div
-                        className="absolute top-0 bottom-0 bg-[#00236F]"
-                        style={{ left: '0%', width: `${scanWrapWidthPct}%` }}
-                      />
-                    )}
-                    <div
-                      className="absolute top-0 bottom-0 flex items-center justify-center truncate bg-[#00236F] px-1.5 text-[10px] font-bold text-white tabular-nums"
-                      style={{ left: `${scanLeftPct}%`, width: `${scanWidthPct}%` }}
-                      title={scanBarLabel}
-                    >
-                      {scanBarLabel}
-                    </div>
-                    {draftWidthPct > 2 && (
-                      <div
-                        className="absolute top-0 bottom-0 flex items-center justify-center truncate bg-[#EFF0FF] px-1 text-[10px] font-semibold text-[#00236F]"
-                        style={{ left: `${(draftStartMin / 1440) * 100}%`, width: `${draftWidthPct}%` }}
-                      >
-                        Draft
-                      </div>
-                    )}
-                    {sendWindowEnabled && sendWrapWidthPct > 0 && (
-                      <div
-                        className="absolute top-0 bottom-0 bg-[#006C4A]/90"
-                        style={{ left: '0%', width: `${sendWrapWidthPct}%` }}
-                      />
-                    )}
-                    {sendWindowEnabled && (
-                      <div
-                        className="absolute top-0 bottom-0 flex items-center justify-center truncate bg-[#006C4A]/90 px-1.5 text-[10px] font-bold text-white tabular-nums"
-                        style={{ left: `${sendLeftPct}%`, width: `${sendWidthPct}%` }}
-                        title={sendBarLabel}
-                      >
-                        {sendBarLabel}
-                      </div>
-                    )}
-                  </div>
-                  <div className="mt-1.5 flex justify-between text-[10px] font-medium text-[#757682] tabular-nums">
-                    <span>00:00</span>
-                    <span>04:00</span>
-                    <span>07:00</span>
-                    <span>09:00</span>
-                    <span>12:00</span>
-                    <span>18:00</span>
-                    <span>24:00</span>
                   </div>
                 </div>
 
@@ -1012,7 +841,7 @@ export function SettingsPage({ platforms, profile }: SettingsPageProps) {
                   </div>
 
                   <div className="flex shrink-0 items-center gap-2">
-                    <span className="text-xs font-medium text-[#444651]">Morning Digest</span>
+                    <span className="text-xs font-medium text-[#444651]">Run Summary Digest</span>
                     <button
                       type="button"
                       role="switch"
@@ -1030,53 +859,9 @@ export function SettingsPage({ platforms, profile }: SettingsPageProps) {
                     </button>
                   </div>
                 </div>
-
-                {/* Compact Timezone & Window Inputs */}
-                <div className="grid gap-3 border-t border-[#E1E1EF]/80 pt-3 sm:grid-cols-3">
-                  <div>
-                    <label className="mb-1 block text-[11px] font-semibold text-[#444651]">Timezone</label>
-                    <select value={automationTimezone} onChange={(e) => setAutomationTimezone(e.target.value)} className="ap-field py-1.5 text-xs">
-                      {COMMON_TIMEZONES.map((tz) => (
-                        <option key={tz.value} value={tz.value}>{tz.label}</option>
-                      ))}
-                    </select>
-                  </div>
-                  <div>
-                    <label className="mb-1 block text-[11px] font-semibold text-[#444651]">Start Scanning</label>
-                    <input
-                      type="time"
-                      aria-label="Start Scanning"
-                      value={toTimeInputValue(scanStartHour, scanStartMinute)}
-                      onChange={(e) => {
-                        const parsed = parseTimeInputValue(e.target.value);
-                        if (parsed) {
-                          setScanStartHour(parsed.hour);
-                          setScanStartMinute(parsed.minute);
-                        }
-                      }}
-                      className="ap-field py-1.5 text-xs tabular-nums"
-                    />
-                  </div>
-                  <div>
-                    <label className="mb-1 block text-[11px] font-semibold text-[#444651]">Start Applying</label>
-                    <input
-                      type="time"
-                      aria-label="Start Applying"
-                      value={toTimeInputValue(scanEndHour, scanEndMinute)}
-                      onChange={(e) => {
-                        const parsed = parseTimeInputValue(e.target.value);
-                        if (parsed) {
-                          setScanEndHour(parsed.hour);
-                          setScanEndMinute(parsed.minute);
-                        }
-                      }}
-                      className="ap-field py-1.5 text-xs tabular-nums"
-                    />
-                  </div>
-                </div>
               </div>
 
-              {/* Card 2: Deliverability & Safety + 7-Day Warm-Up Ramp Chart */}
+              {/* Card 2: Deliverability & Safety + Warm-Up Ramp Chart */}
               <div className="ap-card space-y-4 p-5">
                 <div className="flex items-center gap-2.5">
                   <span className="flex h-8 w-8 items-center justify-center rounded-lg bg-[#E6FAF1] text-[#006C4A]">
@@ -1087,7 +872,7 @@ export function SettingsPage({ platforms, profile }: SettingsPageProps) {
 
                 <div className="grid gap-3 lg:grid-cols-12">
                   {/* Warm-Up Cap Ramp Bar Chart */}
-                  <div className="rounded-xl border border-[#E1E1EF] bg-[#FAF8FF] p-3.5 lg:col-span-6">
+                  <div className="rounded-xl border border-[#E1E1EF] bg-[#FAF8FF] p-3.5 lg:col-span-8">
                     <div className="mb-2.5 flex items-center justify-between text-[11px]">
                       <span className="font-semibold text-[#444651]">Warm-Up Daily Cap Ramp</span>
                       <span className="font-bold text-[#00236F] tabular-nums">
@@ -1114,46 +899,7 @@ export function SettingsPage({ platforms, profile }: SettingsPageProps) {
                     </div>
                   </div>
 
-                  {/* Send Window & Follow-Up Cadence */}
-                  <div className="rounded-xl border border-[#E1E1EF] bg-[#FAF8FF] p-3.5 lg:col-span-3">
-                    <div className="text-[11px] font-semibold text-[#444651]">Preferred Send Window</div>
-                    <div className="mt-1 text-sm font-bold text-[#1A1B21] tabular-nums">
-                      {sendIsExact
-                        ? 'Any time'
-                        : `${formatHourLabel(sendWindowStartHour, sendWindowStartMinute)}–${formatHourLabel(sendWindowEndHour, sendWindowEndMinute)}`}
-                    </div>
-                    <div className="mt-0.5 text-[10px] text-[#757682]">Peak recruiter open rate</div>
-                    <div className="mt-2 grid grid-cols-2 gap-1">
-                      <input
-                        type="time"
-                        aria-label="Send Window Start"
-                        value={toTimeInputValue(sendWindowStartHour, sendWindowStartMinute)}
-                        onChange={(e) => {
-                          const parsed = parseTimeInputValue(e.target.value);
-                          if (parsed) {
-                            setSendWindowStartHour(parsed.hour);
-                            setSendWindowStartMinute(parsed.minute);
-                          }
-                        }}
-                        className="rounded-lg border border-[#E1E1EF] bg-white px-1.5 py-1 text-[10px] tabular-nums"
-                      />
-                      <input
-                        type="time"
-                        aria-label="Send Window End"
-                        value={toTimeInputValue(sendWindowEndHour, sendWindowEndMinute)}
-                        onChange={(e) => {
-                          const parsed = parseTimeInputValue(e.target.value);
-                          if (parsed) {
-                            setSendWindowEndHour(parsed.hour);
-                            setSendWindowEndMinute(parsed.minute);
-                          }
-                        }}
-                        className="rounded-lg border border-[#E1E1EF] bg-white px-1.5 py-1 text-[10px] tabular-nums"
-                      />
-                    </div>
-                  </div>
-
-                  <div className="rounded-xl border border-[#E1E1EF] bg-[#FAF8FF] p-3.5 lg:col-span-3">
+                  <div className="rounded-xl border border-[#E1E1EF] bg-[#FAF8FF] p-3.5 lg:col-span-4">
                     <div className="text-[11px] font-semibold text-[#444651]">Follow-Up Cadence</div>
                     <div className="mt-1 text-sm font-bold text-[#1A1B21] tabular-nums">
                       {maxFollowUps}× after {followUpDays} days
@@ -1239,7 +985,6 @@ export function SettingsPage({ platforms, profile }: SettingsPageProps) {
                   <ToggleRow label="Auto-Attach PDF Cover Letter" checked={autoAttachCoverLetter} onChange={setAutoAttachCoverLetter} />
                   <ToggleRow label="Attach Resume PDF" checked={attachResume} onChange={setAttachResume} />
                   <ToggleRow label="AI Message Personalization" checked={useLlmPersonalize} onChange={setUseLlmPersonalize} />
-                  <ToggleRow label="Restrict Sends to Window" checked={sendWindowEnabled} onChange={setSendWindowEnabled} />
                   <ToggleRow label="Scan Job-Alert Emails" checked={jobAlertImapEnabled} onChange={setJobAlertImapEnabled} />
                 </div>
 
@@ -1380,7 +1125,7 @@ export function SettingsPage({ platforms, profile }: SettingsPageProps) {
                     className="ap-press inline-flex items-center gap-1.5 rounded-full bg-[#00236F] px-5 py-2 text-xs font-bold text-white shadow-sm hover:bg-[#1E3A8A] disabled:opacity-50"
                   >
                     {saving ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <Save className="h-3.5 w-3.5" />}
-                    <span>Save Autopilot Settings</span>
+                    <span>Save Settings</span>
                   </button>
                 </div>
               </div>

@@ -1023,6 +1023,7 @@ export class BrowserAgentService {
   private channelEmitters = new Map<string, EventEmitter>();
   private channelSubscriberCounts = new Map<string, number>();
   private attachedPageListenersSet = new WeakSet<Page>();
+  private crashedPagesSet = new WeakSet<Page>();
 
   constructor(private readonly store: DataStoreService) {}
 
@@ -1324,7 +1325,7 @@ export class BrowserAgentService {
           quality: 64,
           maxWidth: VIEWPORT_WIDTH,
           maxHeight: VIEWPORT_HEIGHT,
-          everyNthFrame: 1,
+          everyNthFrame: 2,
         }),
         4000,
       );
@@ -1347,6 +1348,21 @@ export class BrowserAgentService {
       return;
     }
     this.attachedPageListenersSet.add(page);
+
+    page.on('crash', () => {
+      this.crashedPagesSet.add(page);
+      if (session.cdp) {
+        const prevCdp = session.cdp;
+        session.cdp = null;
+        void withTimeout(prevCdp.detach(), 1000).catch(() => undefined);
+      }
+      if (session.page === page) {
+        session.page = null;
+        session.status = 'error';
+        session.pauseMessage = 'Browser tab crashed due to low memory; it will restart automatically on the next action.';
+        this.emitState(session);
+      }
+    });
 
     page.on('close', () => {
       session.workerOwnedPages?.delete(page);
@@ -1792,138 +1808,228 @@ export class BrowserAgentService {
     phoneLeads: ExtractedPhoneLead[];
   }> {
     const mode = options.mode === 'linkedin_posts' ? 'linkedin_posts' : 'current_page';
-    const session = await this.getActivePage(user, platform);
-    const page = session.page;
-    if (!page || page.isClosed()) {
-      return {
-        url: session.currentUrl,
-        gate: 'none',
-        gateReason: 'Browser page is not open.',
-        leads: [],
-        phoneLeads: [],
-      };
-    }
+    const isPageCrashError = (err: unknown): boolean => {
+      const msg = err instanceof Error ? err.message : String(err ?? '');
+      return /page crashed|target closed|target page, context or browser has been closed|session closed|context closed|browser has been closed/i.test(
+        msg,
+      );
+    };
 
-    if (mode === 'linkedin_posts') {
-      const q = (options.query ?? '').trim() || 'hiring software engineer email';
-      const searchUrl = `https://www.linkedin.com/search/results/content/?keywords=${encodeURIComponent(
-        q,
-      )}&sortBy=%22date_posted%22`;
-      await page.goto(searchUrl, { waitUntil: 'domcontentloaded', timeout: 30_000 }).catch(() => undefined);
-      await page.waitForTimeout(1800);
-      session.currentUrl = page.url() || searchUrl;
-    }
+    const runSingleScan = async (): Promise<{
+      url: string;
+      gate: 'none' | 'login' | 'captcha';
+      gateReason: string;
+      leads: ExtractedOutreachLead[];
+      phoneLeads: ExtractedPhoneLead[];
+    }> => {
+      const session = await this.getActivePage(user, platform);
+      const useDedicatedTab =
+        mode === 'linkedin_posts' && Boolean(session.context);
+      let scanPage: Page | null = null;
+      let ownsScanPage = false;
 
-    const gate = await detectPortalGate(page);
-    if (gate.kind === 'login' || gate.kind === 'captcha') {
-      return {
-        url: page.url() || session.currentUrl,
-        gate: gate.kind,
-        gateReason: gate.reason,
-        leads: [],
-        phoneLeads: [],
-      };
-    }
-
-    if (mode === 'linkedin_posts') {
-      const scrolls = Math.max(0, Math.min(5, options.maxScrolls ?? 2));
-      for (let i = 0; i < scrolls; i++) {
-        await page.evaluate(() => window.scrollBy(0, Math.round(window.innerHeight * 0.85))).catch(() => undefined);
-        await page.waitForTimeout(1300);
+      if (useDedicatedTab) {
+        scanPage = await session.context!.newPage();
+        ownsScanPage = true;
+      } else {
+        scanPage = session.page;
       }
-    }
 
-    const rawPosts = await page
-      .evaluate((isLinkedInFeed) => {
-        const collectMailtos = (root: ParentNode): string[] =>
-          Array.from(root.querySelectorAll('a[href^="mailto:"]'))
-            .map((a) => (a as HTMLAnchorElement).href || '')
-            .filter(Boolean);
+      if (!scanPage || scanPage.isClosed() || this.crashedPagesSet.has(scanPage)) {
+        if (ownsScanPage && scanPage && !scanPage.isClosed()) {
+          await scanPage.close().catch(() => undefined);
+        }
+        throw new Error('Page crashed before scan could start.');
+      }
 
-        const collectTels = (root: ParentNode): string[] =>
-          Array.from(root.querySelectorAll('a[href^="tel:"]'))
-            .map((a) => (a as HTMLAnchorElement).href || '')
-            .filter(Boolean);
+      const routeHandler = async (route: { request: () => { resourceType: () => string }; abort: () => Promise<void>; continue: () => Promise<void> }) => {
+        const type = route.request().resourceType();
+        if (type === 'media' || type === 'font') {
+          await route.abort().catch(() => undefined);
+          return;
+        }
+        await route.continue().catch(() => undefined);
+      };
 
-        const collectPostUrl = (root: ParentNode): string => {
-          const anchor = root.querySelector(
-            'a[href*="/feed/update/"], a[href*="/posts/"], a[href*="/jobs/view/"]',
-          ) as HTMLAnchorElement | null;
-          return anchor?.href || window.location.href;
-        };
-
-        const postSelectors = [
-          '[data-urn^="urn:li:activity"]',
-          '.feed-shared-update-v2',
-          'article',
-          '[data-test-post-card]',
-        ];
-
-        const matchedContainers = isLinkedInFeed
-          ? Array.from(document.querySelectorAll(postSelectors.join(', ')))
-          : Array.from(document.querySelectorAll(postSelectors.join(', '))).slice(0, 40);
-
-        if (matchedContainers.length > 0) {
-          const seenTexts = new Set<string>();
-          const items: Array<{
-            text: string;
-            authorName: string;
-            url: string;
-            mailtoLinks: string[];
-            telLinks: string[];
-          }> = [];
-          for (const el of matchedContainers.slice(0, 50)) {
-            const text = ((el as HTMLElement).innerText || el.textContent || '').trim();
-            if (text.length < 15) continue;
-            const key = text.slice(0, 140);
-            if (seenTexts.has(key)) continue;
-            seenTexts.add(key);
-
-            const authorEl = el.querySelector(
-              '.update-components-actor__name, .feed-shared-actor__name, [data-author-name], header strong, h3',
-            );
-            const authorName = (authorEl?.textContent || '').replace(/\s+/g, ' ').trim().slice(0, 80);
-            items.push({
-              text: text.slice(0, 3000),
-              authorName,
-              url: collectPostUrl(el),
-              mailtoLinks: collectMailtos(el),
-              telLinks: collectTels(el),
-            });
+      try {
+        if (mode === 'linkedin_posts') {
+          await scanPage.route('**/*', routeHandler).catch(() => undefined);
+          const q = (options.query ?? '').trim() || 'hiring software engineer email';
+          const searchUrl = `https://www.linkedin.com/search/results/content/?keywords=${encodeURIComponent(
+            q,
+          )}&sortBy=%22date_posted%22`;
+          try {
+            await scanPage.goto(searchUrl, { waitUntil: 'domcontentloaded', timeout: 30_000 });
+          } catch (navErr) {
+            if (isPageCrashError(navErr) || this.crashedPagesSet.has(scanPage) || scanPage.isClosed()) {
+              throw navErr;
+            }
           }
-          if (items.length > 0) return items;
+          if (this.crashedPagesSet.has(scanPage) || scanPage.isClosed()) {
+            throw new Error('Page crashed during navigation.');
+          }
+          await scanPage.waitForTimeout(1800);
+          if (!ownsScanPage) {
+            session.currentUrl = scanPage.url() || searchUrl;
+          }
         }
 
-        // Fallback: whole visible page text + mailto/tel links (works on job boards & ATS pages)
-        const pageText = (document.body?.innerText || '').trim().slice(0, 30_000);
-        return pageText
-          ? [
-              {
-                text: pageText,
-                authorName: '',
-                url: window.location.href,
-                mailtoLinks: collectMailtos(document),
-                telLinks: collectTels(document),
-              },
-            ]
-          : [];
-      }, mode === 'linkedin_posts')
-      .catch(() => []);
+        const gate = await detectPortalGate(scanPage);
+        if (gate.kind === 'login' || gate.kind === 'captcha') {
+          return {
+            url: scanPage.url() || session.currentUrl,
+            gate: gate.kind,
+            gateReason: gate.reason,
+            leads: [],
+            phoneLeads: [],
+          };
+        }
 
-    const { emailLeads, phoneLeads } = extractLeadsAndPhoneLeadsFromPosts({
-      posts: rawPosts,
-      platform,
-      sourceType: mode === 'linkedin_posts' ? 'linkedin_post' : 'page_scan',
-      excludeEmails: options.excludeEmails,
-    });
+        if (mode === 'linkedin_posts') {
+          const scrolls = Math.max(0, Math.min(5, options.maxScrolls ?? 2));
+          for (let i = 0; i < scrolls; i++) {
+            try {
+              await scanPage.evaluate(() => window.scrollBy(0, Math.round(window.innerHeight * 0.85)));
+            } catch (scrollErr) {
+              if (isPageCrashError(scrollErr) || this.crashedPagesSet.has(scanPage) || scanPage.isClosed()) {
+                throw scrollErr;
+              }
+            }
+            await scanPage.waitForTimeout(1300);
+          }
+        }
 
-    return {
-      url: page.url() || session.currentUrl,
-      gate: 'none',
-      gateReason: '',
-      leads: emailLeads,
-      phoneLeads,
+        let rawPosts: Array<{
+          text: string;
+          authorName: string;
+          url: string;
+          mailtoLinks: string[];
+          telLinks: string[];
+        }> = [];
+
+        try {
+          rawPosts = await scanPage.evaluate((isLinkedInFeed) => {
+            const collectMailtos = (root: ParentNode): string[] =>
+              Array.from(root.querySelectorAll('a[href^="mailto:"]'))
+                .map((a) => (a as HTMLAnchorElement).href || '')
+                .filter(Boolean);
+
+            const collectTels = (root: ParentNode): string[] =>
+              Array.from(root.querySelectorAll('a[href^="tel:"]'))
+                .map((a) => (a as HTMLAnchorElement).href || '')
+                .filter(Boolean);
+
+            const collectPostUrl = (root: ParentNode): string => {
+              const anchor = root.querySelector(
+                'a[href*="/feed/update/"], a[href*="/posts/"], a[href*="/jobs/view/"]',
+              ) as HTMLAnchorElement | null;
+              return anchor?.href || window.location.href;
+            };
+
+            const postSelectors = [
+              '[data-urn^="urn:li:activity"]',
+              '.feed-shared-update-v2',
+              'article',
+              '[data-test-post-card]',
+            ];
+
+            const matchedContainers = isLinkedInFeed
+              ? Array.from(document.querySelectorAll(postSelectors.join(', ')))
+              : Array.from(document.querySelectorAll(postSelectors.join(', '))).slice(0, 40);
+
+            if (matchedContainers.length > 0) {
+              const seenTexts = new Set<string>();
+              const items: Array<{
+                text: string;
+                authorName: string;
+                url: string;
+                mailtoLinks: string[];
+                telLinks: string[];
+              }> = [];
+              for (const el of matchedContainers.slice(0, 50)) {
+                const text = ((el as HTMLElement).innerText || el.textContent || '').trim();
+                if (text.length < 15) continue;
+                const key = text.slice(0, 140);
+                if (seenTexts.has(key)) continue;
+                seenTexts.add(key);
+
+                const authorEl = el.querySelector(
+                  '.update-components-actor__name, .feed-shared-actor__name, [data-author-name], header strong, h3',
+                );
+                const authorName = (authorEl?.textContent || '').replace(/\s+/g, ' ').trim().slice(0, 80);
+                items.push({
+                  text: text.slice(0, 3000),
+                  authorName,
+                  url: collectPostUrl(el),
+                  mailtoLinks: collectMailtos(el),
+                  telLinks: collectTels(el),
+                });
+              }
+              if (items.length > 0) return items;
+            }
+
+            // Fallback: whole visible page text + mailto/tel links (works on job boards & ATS pages)
+            const pageText = (document.body?.innerText || '').trim().slice(0, 30_000);
+            return pageText
+              ? [
+                  {
+                    text: pageText,
+                    authorName: '',
+                    url: window.location.href,
+                    mailtoLinks: collectMailtos(document),
+                    telLinks: collectTels(document),
+                  },
+                ]
+              : [];
+          }, mode === 'linkedin_posts');
+        } catch (evalErr) {
+          if (isPageCrashError(evalErr) || this.crashedPagesSet.has(scanPage) || scanPage.isClosed()) {
+            throw evalErr;
+          }
+          rawPosts = [];
+        }
+
+        const { emailLeads, phoneLeads } = extractLeadsAndPhoneLeadsFromPosts({
+          posts: rawPosts,
+          platform,
+          sourceType: mode === 'linkedin_posts' ? 'linkedin_post' : 'page_scan',
+          excludeEmails: options.excludeEmails,
+        });
+
+        return {
+          url: scanPage.url() || session.currentUrl,
+          gate: 'none',
+          gateReason: '',
+          leads: emailLeads,
+          phoneLeads,
+        };
+      } finally {
+        if (mode === 'linkedin_posts') {
+          await scanPage.unroute('**/*', routeHandler).catch(() => undefined);
+        }
+        if (ownsScanPage && !scanPage.isClosed()) {
+          await scanPage.close().catch(() => undefined);
+        }
+      }
     };
+
+    let lastCrashErr: unknown = null;
+    for (let attempt = 0; attempt < 2; attempt++) {
+      try {
+        return await runSingleScan();
+      } catch (err) {
+        if (!isPageCrashError(err)) {
+          throw err;
+        }
+        lastCrashErr = err;
+        // Recycle the dead browser session so retry starts clean with saved cookies
+        await this.closeSession(user.id, platform).catch(() => undefined);
+      }
+    }
+    const detail = lastCrashErr instanceof Error ? lastCrashErr.message : 'Page crashed';
+    throw new Error(
+      `Browser tab crashed while loading ${platform} (${detail}). This usually happens under low container memory on Railway — try lowering Scroll Depth to 1 in Settings → Targeting & Safety or retry in a moment.`,
+    );
   }
 
   subscribe(
@@ -1965,11 +2071,20 @@ export class BrowserAgentService {
   }
 
   private async getActivePage(user: AuthUser, platform: PlatformName): Promise<ManagedSession> {
-    const existing = this.sessions.get(this.sessionKey(user.id, platform));
-    if (!existing || !existing.page || existing.page.isClosed()) {
+    const key = this.sessionKey(user.id, platform);
+    const existing = this.sessions.get(key);
+    const isDead =
+      !existing ||
+      !existing.page ||
+      existing.page.isClosed() ||
+      this.crashedPagesSet.has(existing.page);
+    if (isDead) {
+      if (existing?.page && this.crashedPagesSet.has(existing.page)) {
+        await this.closeSession(user.id, platform).catch(() => undefined);
+      }
       await this.ensureSession(user, platform);
     }
-    return this.sessions.get(this.sessionKey(user.id, platform))!;
+    return this.sessions.get(key)!;
   }
 
   async forwardMouse(

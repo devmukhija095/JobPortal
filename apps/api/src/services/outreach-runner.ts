@@ -684,7 +684,16 @@ export function buildAutomationRunReportPayload(params: {
     }
   }
   if (params.gateNotes.length > 0) {
-    parts.push(`${params.gateNotes.length} portal gate notice(s) require manual sign-in/CAPTCHA.`);
+    const gateCount = params.gateNotes.filter((n) =>
+      /paused at (login|captcha) gate/i.test(n),
+    ).length;
+    const scanErrorCount = params.gateNotes.length - gateCount;
+    if (gateCount > 0) {
+      parts.push(`${gateCount} portal gate notice(s) require manual sign-in/CAPTCHA.`);
+    }
+    if (scanErrorCount > 0) {
+      parts.push(`${scanErrorCount} scan error(s) occurred (see Action Needed).`);
+    }
   }
 
   return {
