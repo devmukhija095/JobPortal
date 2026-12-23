@@ -50,9 +50,10 @@ Canonical project instructions for coding agents (Antigravity, Cursor, Claude Co
   - `/platforms` → `PlatformSelectPage`
   - `/platform/:platform` → `PlatformAgentStudioPage` (`mode="studio"`)
   - `/platform/:platform/queue` → `WorkspacePage` (`mode="queue"`)
-  - `/dashboard` → `DashboardPage` (date-wise stacked chart & click-to-inspect details, 4 AM–7 AM → auto-apply enable/disable toggle & config, daily run reports showing applied vs not-applied companies, and phone-only leads queue)
-  - `/outreach` → `EmailOutreachPage` (SMTP settings, template, LinkedIn/page scan, paste/CSV/manual import, draft review & send)
-- Shared components (`components/`): `SplashScreen`, `BrandMark`, `AgentConfigModal`, `AgentTrainingModal`, `PlatformBadge`, `StepHeader`.
+  - `/dashboard` → `DashboardPage` (results-first landing page when profile is ready: 3-step setup checklist that auto-hides, 4 KPIs, 14-day chart + scannable date rows opening `ApplicationDetailDrawer`, phone-only leads, and daily run reports)
+  - `/settings` → `SettingsPage` (unified 3-tab settings hub: simple Email Connection with collapsed Advanced SMTP/IMAP, 4 AM Autopilot & alerts, and Sample Message Template)
+  - `/outreach` → `EmailOutreachPage` (review/send queue + focused 1-card-at-a-time Find & Import switcher)
+- Shared components (`components/`): `SplashScreen`, `BrandMark`, `AgentConfigModal`, `AgentTrainingModal`, `PlatformBadge`, `StepHeader`, `SetupChecklistBanner`, `ApplicationDetailDrawer`.
 - API client & types: `api/client.ts`, `types.ts`, `lib/motion-tokens.ts`.
 - Tests: `apps/web/src/__tests__/client.test.ts`, `apps/web/src/__tests__/smoke.test.ts`.
 

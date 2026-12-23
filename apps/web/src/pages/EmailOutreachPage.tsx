@@ -130,6 +130,7 @@ export function EmailOutreachPage({
   const [syncingReplies, setSyncingReplies] = useState(false);
 
   // Discovery / Import state
+  const [importMode, setImportMode] = useState<'linkedin' | 'page' | 'paste' | 'manual'>('linkedin');
   const [scanPlatform, setScanPlatform] = useState<PlatformName>(initialPlatform);
   const [linkedInQuery, setLinkedInQuery] = useState(
     profile.preferredRoles[0] ? `hiring ${profile.preferredRoles[0]} email` : 'hiring software engineer email',
@@ -181,7 +182,7 @@ export function EmailOutreachPage({
       setResumeFilename(settingsRes.resumeFilename);
       setItems(itemsRes.items);
       if (!settingsRes.settings.isConfigured && itemsRes.items.length === 0) {
-        setActiveTab('settings');
+        setActiveTab('import');
       }
     } catch (err) {
       setNotice({
@@ -684,8 +685,7 @@ export function EmailOutreachPage({
         <div className="inline-flex items-center gap-1 rounded-full bg-white p-1 shadow-xs ring-1 ring-slate-900/5">
           {[
             { id: 'queue' as const, label: `Queue & Send (${items.length})`, icon: Send },
-            { id: 'import' as const, label: 'Find & Import Emails', icon: Sparkles },
-            { id: 'settings' as const, label: 'Email & Template Settings', icon: Settings2 },
+            { id: 'import' as const, label: 'Find & Import', icon: Sparkles },
           ].map((tab) => {
             const Icon = tab.icon;
             const active = activeTab === tab.id;
@@ -703,6 +703,13 @@ export function EmailOutreachPage({
               </button>
             );
           })}
+          <Link
+            to="/settings"
+            className="ap-press inline-flex items-center gap-1.5 rounded-full px-4 py-2 text-xs font-semibold text-slate-600 transition hover:text-slate-900"
+          >
+            <Settings2 className="h-3.5 w-3.5" />
+            <span>Email &amp; Schedule Settings</span>
+          </Link>
         </div>
 
         {activeTab === 'queue' && (
@@ -1012,18 +1019,34 @@ export function EmailOutreachPage({
         </section>
       )}
 
-      {/* TAB 2: FIND & IMPORT EMAILS */}
+      {/* TAB 2: FIND & IMPORT EMAILS (1 focused card at a time) */}
       {activeTab === 'import' && (
-        <section className="space-y-5">
-          <div className="flex items-start gap-3 rounded-2xl bg-blue-50/70 px-4 py-3 text-xs text-slate-700 ring-1 ring-blue-100">
-            <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0 text-[#204887]" />
-            <div>
-              <strong>Real-world platform note:</strong> LinkedIn post scanning uses your saved logged-in session gently and pauses immediately if login or CAPTCHA appears. Most other job boards hide recruiter emails behind Apply forms — scanning an open page extracts emails whenever present, and <strong>Paste Post / CSV</strong> works reliably for LinkedIn, X/Twitter, WhatsApp/Telegram forwards, and newsletters.
-            </div>
+        <section className="space-y-4">
+          <div className="flex flex-wrap items-center gap-1.5">
+            {[
+              { id: 'linkedin' as const, label: 'LinkedIn Scan' },
+              { id: 'page' as const, label: 'Open Page' },
+              { id: 'paste' as const, label: 'Paste Posts & CSV' },
+              { id: 'manual' as const, label: 'Add One Manually' },
+            ].map((m) => (
+              <button
+                key={m.id}
+                type="button"
+                onClick={() => setImportMode(m.id)}
+                className={`ap-press rounded-full px-4 py-1.5 text-xs font-semibold ring-1 transition-all ${
+                  importMode === m.id
+                    ? 'bg-slate-900 text-white ring-slate-900'
+                    : 'bg-white text-slate-600 ring-slate-200 hover:bg-slate-50'
+                }`}
+              >
+                {m.label}
+              </button>
+            ))}
           </div>
 
-          <div className="grid gap-5 lg:grid-cols-2">
+          <div className="max-w-2xl">
             {/* LinkedIn Hiring Posts Scan */}
+            {importMode === 'linkedin' && (
             <div className="ap-card space-y-4 p-6">
               <div className="flex items-center gap-2">
                 <Globe className="h-4 w-4 text-[#204887]" />
@@ -1069,8 +1092,10 @@ export function EmailOutreachPage({
                 </button>
               </div>
             </div>
+            )}
 
             {/* Scan Open Platform Page */}
+            {importMode === 'page' && (
             <div className="ap-card space-y-4 p-6">
               <div className="flex items-center gap-2">
                 <Globe className="h-4 w-4 text-emerald-700" />
@@ -1107,14 +1132,13 @@ export function EmailOutreachPage({
                 </button>
               </div>
             </div>
-          </div>
+            )}
 
-          {/* Paste Posts + CSV + Manual */}
-          <div className="grid gap-5 lg:grid-cols-2">
+            {importMode === 'paste' && (
             <form onSubmit={handleImportPaste} className="ap-card space-y-3 p-6">
               <h2 className="text-sm font-bold text-slate-900">Paste Hiring Posts (Any Platform)</h2>
               <p className="text-xs text-slate-500">
-                Paste one or multiple posts separated by blank lines or <code>---</code>. Works for LinkedIn, X/Twitter, WhatsApp, Telegram, or job descriptions.
+                Paste one or multiple posts separated by blank lines or <code>---</code>. Emails become drafts; phone-only posts save to Dashboard Phone Leads.
               </p>
               <textarea
                 rows={7}
@@ -1173,7 +1197,9 @@ export function EmailOutreachPage({
                 </label>
               </div>
             </form>
+            )}
 
+            {importMode === 'manual' && (
             <form onSubmit={handleAddManual} className="ap-card space-y-3 p-6">
               <h2 className="text-sm font-bold text-slate-900">Add Single Recipient Manually</h2>
               <p className="text-xs text-slate-500">
@@ -1242,6 +1268,7 @@ export function EmailOutreachPage({
                 Add &amp; Draft
               </button>
             </form>
+            )}
           </div>
         </section>
       )}

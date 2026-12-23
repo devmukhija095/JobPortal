@@ -1,4 +1,4 @@
-import { Briefcase, Compass, LayoutDashboard, LogOut, Mail, Menu, UserCircle2, X } from 'lucide-react';
+import { Compass, LayoutDashboard, LogOut, Mail, Menu, Settings2, UserCircle2, X } from 'lucide-react';
 import { motion } from 'motion/react';
 import { useState, type ReactNode } from 'react';
 import { NavLink } from 'react-router-dom';
@@ -6,7 +6,7 @@ import { springs } from '../lib/motion-tokens';
 import type { PlatformName } from '../types';
 import { BrandLockup } from './BrandMark';
 
-export type AppStep = 'dashboard' | 'profile' | 'platforms' | 'workspace' | 'outreach';
+export type AppStep = 'dashboard' | 'profile' | 'platforms' | 'workspace' | 'outreach' | 'settings';
 
 interface AppShellProps {
   email: string;
@@ -49,31 +49,30 @@ export function StepHeader({
       icon: LayoutDashboard,
     },
     {
+      id: 'outreach',
+      to: '/outreach',
+      label: 'Outreach',
+      icon: Mail,
+    },
+    {
+      id: 'platforms',
+      to: selectedPlatform ? `/platform/${selectedPlatform}` : '/platforms',
+      label: selectedPlatform ? `${selectedPlatformName ?? selectedPlatform}` : 'Platforms',
+      badge: totalAppliedCount > 0 ? `${totalAppliedCount}` : undefined,
+      icon: Compass,
+    },
+    {
       id: 'profile',
       to: '/profile',
-      label: 'Profile & Resume',
+      label: 'Profile',
       icon: UserCircle2,
       readyDot: profileReady,
     },
     {
-      id: 'platforms',
-      to: '/platforms',
-      label: 'Platforms (14)',
-      icon: Compass,
-    },
-    {
-      id: 'workspace',
-      to: selectedPlatform ? `/platform/${selectedPlatform}` : '/platforms',
-      label: selectedPlatform ? `${selectedPlatformName ?? selectedPlatform}` : 'Agent Studio',
-      badge: totalAppliedCount > 0 ? `${totalAppliedCount}` : undefined,
-      icon: Briefcase,
-      disabled: !selectedPlatform,
-    },
-    {
-      id: 'outreach',
-      to: '/outreach',
-      label: 'Email Outreach',
-      icon: Mail,
+      id: 'settings',
+      to: '/settings',
+      label: 'Settings',
+      icon: Settings2,
     },
   ];
 
@@ -100,7 +99,7 @@ export function StepHeader({
             </button>
 
             <NavLink
-              to="/profile"
+              to="/dashboard"
               data-app-header-logo
               className="inline-flex shrink-0 items-center gap-2 text-left transition-opacity duration-150 hover:opacity-85"
             >
@@ -115,7 +114,9 @@ export function StepHeader({
           >
             {navItems.map((item) => {
               const Icon = item.icon;
-              const isActive = activeStep === item.id;
+              const isActive =
+                activeStep === item.id ||
+                (item.id === 'platforms' && activeStep === 'workspace');
               if (item.disabled) {
                 return (
                   <span
@@ -198,7 +199,9 @@ export function StepHeader({
             <nav className="flex flex-col gap-1">
               {navItems.map((item) => {
                 const Icon = item.icon;
-                const isActive = activeStep === item.id;
+                const isActive =
+                activeStep === item.id ||
+                (item.id === 'platforms' && activeStep === 'workspace');
                 if (item.disabled) {
                   return (
                     <div

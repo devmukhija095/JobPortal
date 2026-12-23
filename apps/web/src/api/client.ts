@@ -445,6 +445,13 @@ export const api = {
     minDelaySeconds?: number;
     useLlmPersonalize?: boolean;
     attachResume?: boolean;
+    digestEmailEnabled?: boolean;
+    digestRecipientEmail?: string;
+    imapSyncEnabled?: boolean;
+    imapHost?: string;
+    imapPort?: number;
+    imapSecure?: boolean;
+    minMatchScore?: number;
   }) =>
     request<{ settings: EmailOutreachSettingsView; presets: SmtpPreset[] }>(
       '/api/outreach/settings',

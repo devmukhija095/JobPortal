@@ -14,6 +14,7 @@ import { StepHeader, type AppStep } from './components/StepHeader';
 import { LoginPage } from './pages/LoginPage';
 import { DashboardPage } from './pages/DashboardPage';
 import { EmailOutreachPage } from './pages/EmailOutreachPage';
+import { SettingsPage } from './pages/SettingsPage';
 import { PlatformAgentStudioPage } from './pages/PlatformAgentStudioPage';
 import { PlatformSelectPage } from './pages/PlatformSelectPage';
 import { ProfilePage } from './pages/ProfilePage';
@@ -57,6 +58,7 @@ function isKnownPlatform(val: string | undefined): val is PlatformName {
 
 function getActiveStepFromPath(pathname: string): AppStep {
   if (pathname.startsWith('/dashboard')) return 'dashboard';
+  if (pathname.startsWith('/settings')) return 'settings';
   if (pathname.startsWith('/profile')) return 'profile';
   if (pathname.startsWith('/outreach')) return 'outreach';
   if (pathname.startsWith('/platform/')) return 'workspace';
@@ -262,7 +264,7 @@ export function App() {
       profile?.phone.trim() &&
       profile?.resumeFilename,
   );
-  const defaultSignedInRoute = '/profile';
+  const defaultSignedInRoute = profileReady ? '/dashboard' : '/profile';
 
   const activeStep = getActiveStepFromPath(location.pathname);
   const selectedPlatformName =
@@ -382,12 +384,14 @@ export function App() {
                 element={
                   <DashboardPage
                     platforms={platforms}
-                    profile={profile}
-                    onNavigateOutreach={() => navigate('/outreach')}
                     onNavigateProfile={() => navigate('/profile')}
                     onNavigatePlatform={(p) => navigate(`/platform/${p}`)}
                   />
                 }
+              />
+              <Route
+                path="/settings"
+                element={<SettingsPage platforms={platforms} profile={profile} />}
               />
               <Route
                 path="/outreach"
