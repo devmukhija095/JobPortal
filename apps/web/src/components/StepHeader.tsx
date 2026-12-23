@@ -5,7 +5,6 @@ import { NavLink } from 'react-router-dom';
 import { springs } from '../lib/motion-tokens';
 import type { PlatformName } from '../types';
 import { BrandLockup } from './BrandMark';
-import { Footer } from './Footer';
 
 export type AppStep = 'dashboard' | 'profile' | 'platforms' | 'workspace' | 'outreach' | 'settings';
 
@@ -253,7 +252,6 @@ export function StepHeader({
       </header>
 
       <main className="min-w-0 flex-1">{children}</main>
-      <Footer />
     </div>
   );
 }
