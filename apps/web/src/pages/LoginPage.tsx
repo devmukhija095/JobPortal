@@ -662,7 +662,13 @@ export function LoginPage({ onAuthenticated }: LoginPageProps) {
 
       {/* RIGHT 42%: Strictly Centered Unscrollable Pure White Auth Panel */}
       <div className="relative flex h-full flex-1 items-center justify-center overflow-hidden bg-slate-50/70 px-5 py-4 lg:w-[42%] lg:bg-white lg:px-10">
-        <div className="w-full max-w-[380px] space-y-5 rounded-2xl border border-[#e0e0e0] bg-white p-6 shadow-xs lg:border-0 lg:p-0 lg:shadow-none">
+        <img
+          src="/app-bg-watermark.jpg"
+          alt=""
+          aria-hidden="true"
+          className="pointer-events-none absolute inset-0 h-full w-full select-none object-cover object-center opacity-80"
+        />
+        <div className="relative z-10 w-full max-w-[380px] space-y-5 rounded-2xl border border-[#e0e0e0] bg-white/95 p-6 shadow-xs backdrop-blur-[2px] lg:border-0 lg:bg-transparent lg:p-0 lg:shadow-none lg:backdrop-blur-none">
           {/* Mobile Brand Header */}
           <div className="flex items-center justify-center lg:hidden">
             <BrandLockup tone="light" size="sm" />

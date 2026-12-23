@@ -85,7 +85,14 @@ export function StepHeader({
     .join('');
 
   return (
-    <div className="flex min-h-screen flex-col text-slate-900">
+    <div className="relative flex min-h-screen flex-col text-slate-900">
+      {/* Subtle fixed ambient architectural watermark across all app screens */}
+      <img
+        src="/app-bg-watermark.jpg"
+        alt=""
+        aria-hidden="true"
+        className="pointer-events-none fixed inset-0 -z-10 h-full w-full select-none object-cover object-center opacity-85"
+      />
       {/* Minimal Borderless Floating Top Shell */}
       <header className="sticky top-0 z-40 bg-[#f5f7fb]/80 backdrop-blur-xl">
         <div className="mx-auto flex h-16 max-w-[1520px] items-center justify-between gap-4 px-4 sm:px-6">
