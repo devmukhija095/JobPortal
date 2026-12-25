@@ -23,6 +23,7 @@ export type JobStatus =
   | 'waiting_captcha'
   | 'waiting_login'
   | 'waiting_review'
+  | 'needs_confirmation'
   | 'applied'
   | 'skipped'
   | 'failed';
@@ -272,6 +273,7 @@ export interface AgentBatchWorkerStatus {
     | 'queued'
     | 'applying'
     | 'waiting_review'
+    | 'needs_confirmation'
     | 'waiting_captcha'
     | 'waiting_login'
     | 'applied'

@@ -125,6 +125,7 @@ function pillClasses(status: string): string {
     case 'low_match':
     case 'paused':
     case 'phone_only':
+    case 'needs_confirmation':
       return 'bg-[#FFEDE6] text-[#95491C] ring-[#95491C]/20';
     case 'failed':
       return 'bg-rose-50 text-rose-700 ring-rose-200/80';

@@ -22,7 +22,7 @@ const DEFAULT_PROVIDERS: AgentProviderMeta[] = [
   {
     id: 'claude',
     name: 'Anthropic Claude',
-    defaultModel: 'claude-sonnet-4-20250514',
+    defaultModel: 'claude-sonnet-5-6',
     defaultBaseUrl: 'https://api.anthropic.com/v1/messages',
     requiresKey: true,
     keyHint: 'sk-ant-...',

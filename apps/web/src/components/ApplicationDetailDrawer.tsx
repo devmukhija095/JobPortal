@@ -51,6 +51,8 @@ function statusClasses(status: string): string {
     case 'approved':
     case 'sending':
       return 'bg-[#EFF0FF] text-[#00236F] ring-[#00236F]/20';
+    case 'needs_confirmation':
+      return 'bg-[#FFEDE6] text-[#95491C] ring-[#95491C]/20';
     case 'failed':
       return 'bg-rose-50 text-rose-700 ring-rose-200';
     default:

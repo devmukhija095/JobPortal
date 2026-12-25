@@ -160,6 +160,7 @@ export interface AgentBatchWorkerStatus {
     | 'queued'
     | 'applying'
     | 'waiting_review'
+    | 'needs_confirmation'
     | 'waiting_captcha'
     | 'waiting_login'
     | 'applied'
@@ -249,7 +250,7 @@ async function withTimeout<T>(promise: Promise<T>, timeoutMs: number): Promise<T
 interface ParallelWorkerRecord {
   job: JobOpening;
   workerSession: ManagedSession;
-  outcome: 'gated' | 'review' | 'applied' | 'skipped' | 'aborted' | 'done' | 'failed' | null;
+  outcome: 'gated' | 'review' | 'needs_confirmation' | 'applied' | 'skipped' | 'aborted' | 'done' | 'failed' | null;
   status: AgentBatchWorkerStatus['status'];
   detail: string;
   settled: boolean;
@@ -400,30 +401,59 @@ export function findMatchingTrainedRule(
   return null;
 }
 
-const CITY_GEO_MAP: Array<{ keys: string[]; state: string; country: string; postalCode: string }> = [
-  { keys: ['jaipur', 'jagatpura', 'malviya nagar', 'vaishali nagar'], state: 'Rajasthan', country: 'India', postalCode: '302017' },
-  { keys: ['bengaluru', 'bangalore', 'koramangala', 'indiranagar', 'whitefield'], state: 'Karnataka', country: 'India', postalCode: '560001' },
-  { keys: ['mumbai', 'andheri', 'bandra', 'powai'], state: 'Maharashtra', country: 'India', postalCode: '400001' },
-  { keys: ['pune', 'hinjewadi', 'kharadi'], state: 'Maharashtra', country: 'India', postalCode: '411001' },
-  { keys: ['new delhi', 'delhi'], state: 'Delhi', country: 'India', postalCode: '110001' },
-  { keys: ['noida', 'greater noida'], state: 'Uttar Pradesh', country: 'India', postalCode: '201301' },
-  { keys: ['gurugram', 'gurgaon'], state: 'Haryana', country: 'India', postalCode: '122001' },
-  { keys: ['hyderabad', 'gachibowli', 'madhapur'], state: 'Telangana', country: 'India', postalCode: '500001' },
-  { keys: ['chennai', 'adyar'], state: 'Tamil Nadu', country: 'India', postalCode: '600001' },
-  { keys: ['kolkata', 'salt lake'], state: 'West Bengal', country: 'India', postalCode: '700001' },
-  { keys: ['ahmedabad', 'gandhinagar'], state: 'Gujarat', country: 'India', postalCode: '380001' },
-  { keys: ['chandigarh', 'mohali'], state: 'Chandigarh', country: 'India', postalCode: '160001' },
-  { keys: ['indore'], state: 'Madhya Pradesh', country: 'India', postalCode: '452001' },
-  { keys: ['kochi', 'ernakulam'], state: 'Kerala', country: 'India', postalCode: '682001' },
-];
-
 const PLACEHOLDER_OPTION_RE = /^(?:select(?:\s+an?)?(?:\s+option)?|choose(?:\s+one|\s+an?)?|please\s+select|none\s+selected|pick\s+one|-+|--.*)$/i;
 const BLOCKED_SECRET_FIELD_RE = /(password|passcode|otp|one.?time|verification\s*code|captcha|cvv|card\s*pin|security\s*code|g-recaptcha|h-captcha|cf-turnstile)/i;
-const NEGATIVE_ELIGIBILITY_RE = /(require[\s\w]{0,16}(?:visa|sponsorship)|need[\s\w]{0,16}(?:visa|sponsorship)|previously\s+(?:worked|employed)|former\s+employee|conflict\s+of\s+interest|family\s+member|relative\s+working|non[-\s]?compete|criminal|felony|misdemeanor|terminated|opt\s*out|do\s+not\s+contact)/i;
+const FINAL_SUBMIT_TEXT_RE = /\b(?:submit(?:\s+(?:my\s+)?application)?|send\s+(?:my\s+)?application|finish(?:\s+(?:my\s+)?application)?|complete\s+(?:my\s+)?application|confirm\s+(?:my\s+)?application|apply\s+now)\b/i;
+const NON_SUBMIT_BUTTON_TEXT_RE = /\b(?:search|find\s+jobs?|filter|continue|next|back|previous|cancel|close|save\s+draft|skip|reset|clear)\b/i;
+const CONFIRMATION_TEXT_RE = /\b(?:application\s+(?:has\s+been\s+)?submitted|thank\s+you\s+for\s+applying|thanks\s+for\s+applying|we\s+(?:have\s+)?received\s+your\s+application|application\s+received|already\s+applied|successfully\s+applied|your\s+application\s+was\s+sent)\b/i;
 
-function deriveLocationParts(
+function escapeRegExp(value: string): string {
+  return value.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+}
+
+function parseSingleNumber(raw: string): number | null {
+  const m = raw.trim().match(/^-?\d+(?:\.\d+)?(?:\s*(?:years?|yrs?|months?|mos?|days?|lpa|lakhs?|%))?$/i);
+  if (!m) return null;
+  const numMatch = raw.match(/-?\d+(?:\.\d+)?/);
+  if (!numMatch) return null;
+  const n = Number(numMatch[0]);
+  return Number.isFinite(n) ? n : null;
+}
+
+/** Returns true only when visible page text contains explicit proof that an application was submitted. */
+export function hasApplicationConfirmationText(text: string): boolean {
+  return CONFIRMATION_TEXT_RE.test((text || '').replace(/\s+/g, ' '));
+}
+
+/** Shared final-submit detector covering submit wording, finish, send application, apply now, and type=submit. */
+export function isFinalSubmitControl(
+  control: Pick<AgentDomControl, 'tag' | 'type' | 'text' | 'label' | 'role' | 'inSearchOrNavChrome'>,
+): boolean {
+  if (control.inSearchOrNavChrome) return false;
+  const clickable =
+    control.tag === 'button' ||
+    control.tag === 'a' ||
+    control.type === 'submit' ||
+    control.type === 'button' ||
+    control.role === 'button';
+  if (!clickable) return false;
+
+  const combined = `${control.text || ''} ${control.label || ''}`.replace(/\s+/g, ' ').trim();
+  if (FINAL_SUBMIT_TEXT_RE.test(combined)) return true;
+  if (control.type === 'submit' && !NON_SUBMIT_BUTTON_TEXT_RE.test(combined)) return true;
+  return false;
+}
+
+/** Returns true when pressing a key inside an application form could trigger form submission. */
+export function isFinalSubmitKeyPress(key: string, inApplicationForm: boolean): boolean {
+  if (!inApplicationForm) return false;
+  const normalized = (key || '').trim().toLowerCase();
+  return normalized === 'enter' || normalized === 'return';
+}
+
+export function deriveLocationParts(
   rawLocation: string,
-  rawPhone = '',
+  _rawPhone = '',
   profile?: Partial<CandidateProfile>,
 ): {
   city: string;
@@ -434,20 +464,14 @@ function deriveLocationParts(
 } {
   const cleaned = (rawLocation || '').replace(/\s+/g, ' ').trim();
   const segments = cleaned.split(',').map((s) => s.trim()).filter(Boolean);
-  const lower = cleaned.toLowerCase();
-  const cityMatch = CITY_GEO_MAP.find((entry) => entry.keys.some((k) => lower.includes(k)));
 
-  const city = segments[0] || 'Jaipur';
-  const looksUs = /^\+?1\s/.test(rawPhone) || /\b(?:usa|united states|california|new york|texas)\b/i.test(lower);
-  const state =
-    profile?.state?.trim() ||
-    cityMatch?.state ||
-    (segments.length >= 2 ? segments[segments.length - 1] : looksUs ? 'California' : 'Rajasthan');
-  const country = profile?.country?.trim() || cityMatch?.country || (looksUs ? 'United States' : 'India');
-  const postalCode = profile?.postalCode?.trim() || cityMatch?.postalCode || (looksUs ? '10001' : '302017');
+  const city = segments[0] || '';
+  const state = profile?.state?.trim() || (segments.length >= 2 ? segments[segments.length - 1]! : '');
+  const country = profile?.country?.trim() || '';
+  const postalCode = profile?.postalCode?.trim() || '';
   const streetAddress =
     profile?.streetAddress?.trim() ||
-    (segments.length >= 2 ? segments.slice(0, 2).join(', ') : `${city}, Main Road`);
+    (segments.length >= 2 ? segments.slice(0, 2).join(', ') : '');
 
   return { city, state, country, postalCode, streetAddress };
 }
@@ -484,11 +508,6 @@ function formatDobForControl(dobRaw: string, control: AgentDomControl): string {
   return clean;
 }
 
-function formatFutureDateIso(daysAhead: number): string {
-  const d = new Date(Date.now() + daysAhead * 86_400_000);
-  return d.toISOString().slice(0, 10);
-}
-
 function clampNumericToControl(num: number, control: AgentDomControl): string {
   let result = num;
   const minVal = control.min ? Number(control.min) : Number.NaN;
@@ -498,11 +517,14 @@ function clampNumericToControl(num: number, control: AgentDomControl): string {
   return String(Math.round(result));
 }
 
-function matchBestSelectOption(
+export function matchBestSelectOption(
   control: AgentDomControl,
   targetValue?: string,
-  questionKey = '',
+  _questionKey = '',
 ): { value: string; label: string } | null {
+  const cleanTarget = (targetValue ?? '').trim();
+  if (!cleanTarget) return null;
+
   const allOpts = control.options ?? [];
   const validOpts = allOpts.filter(
     (o) =>
@@ -516,79 +538,402 @@ function matchBestSelectOption(
       : allOpts.filter((o) => o.text.trim().length > 0 && !PLACEHOLDER_OPTION_RE.test(o.text.trim()));
   if (pool.length === 0) return null;
 
-  if (targetValue) {
-    const t = targetValue.trim().toLowerCase();
-    const exact = pool.find(
-      (o) => o.text.trim().toLowerCase() === t || o.value.trim().toLowerCase() === t,
-    );
-    if (exact) return { value: exact.value || exact.text, label: exact.text };
+  const t = cleanTarget.toLowerCase();
+  const exact = pool.find(
+    (o) => o.text.trim().toLowerCase() === t || o.value.trim().toLowerCase() === t,
+  );
+  if (exact) return { value: exact.value || exact.text, label: exact.text };
 
-    const partial = pool.find((o) => {
-      const ot = o.text.trim().toLowerCase();
-      return ot.includes(t) || (ot.length >= 2 && t.includes(ot));
+  const wordBoundaryRe = new RegExp(`(^|[^a-z0-9])${escapeRegExp(t)}([^a-z0-9]|$)`, 'i');
+  const wholeWord = pool.find(
+    (o) => wordBoundaryRe.test(o.text.trim()) || wordBoundaryRe.test(o.value.trim()),
+  );
+  if (wholeWord) return { value: wholeWord.value || wholeWord.text, label: wholeWord.text };
+
+  const targetNum = parseSingleNumber(t);
+  if (targetNum !== null) {
+    // 1. Numeric range match (e.g., "1-3 years", "1 to 3", "3–5")
+    const rangeHit = pool.find((o) => {
+      const m = o.text.match(/(\d+(?:\.\d+)?)\s*(?:-|–|—|\bto\b)\s*(\d+(?:\.\d+)?)/i);
+      if (!m) return false;
+      const low = Number(m[1]);
+      const high = Number(m[2]);
+      return Number.isFinite(low) && Number.isFinite(high) && targetNum >= low && targetNum <= high;
     });
-    if (partial) return { value: partial.value || partial.text, label: partial.text };
+    if (rangeHit) return { value: rangeHit.value || rangeHit.text, label: rangeHit.text };
 
-    const targetDigits = t.match(/\d+/)?.[0];
-    if (targetDigits) {
-      const numMatch = pool.find((o) => o.text.includes(targetDigits));
-      if (numMatch) return { value: numMatch.value || numMatch.text, label: numMatch.text };
-    }
+    // 2. Less than / under match (e.g., "Less than 1 year")
+    const underHit = pool.find((o) => {
+      const m = o.text.match(/(?:less\s+than|under|below|<)\s*(\d+(?:\.\d+)?)/i);
+      if (!m) return false;
+      const bound = Number(m[1]);
+      return Number.isFinite(bound) && targetNum < bound;
+    });
+    if (underHit) return { value: underHit.value || underHit.text, label: underHit.text };
+
+    // 3. Open-ended upper match (e.g., "5+ years", ">= 5", "5 or more")
+    const plusHit = pool.find((o) => {
+      const m = o.text.match(/(\d+(?:\.\d+)?)\s*(?:\+|or\s+more)|(?:>=|at\s+least|more\s+than|over)\s*(\d+(?:\.\d+)?)/i);
+      if (!m) return false;
+      const bound = Number(m[1] ?? m[2]);
+      if (!Number.isFinite(bound)) return false;
+      return /more\s+than|over/i.test(m[0]) ? targetNum > bound : targetNum >= bound;
+    });
+    if (plusHit) return { value: plusHit.value || plusHit.text, label: plusHit.text };
+
+    // 4. Exact numeric token match so "1" never matches "10 years"
+    const exactNumRe = new RegExp(`(?<!\\d)${escapeRegExp(String(targetNum))}(?!\\d)`);
+    const numHit = pool.find((o) => exactNumRe.test(o.text));
+    if (numHit) return { value: numHit.value || numHit.text, label: numHit.text };
   }
 
-  const key = questionKey.toLowerCase();
-  const findPreferred = (patterns: RegExp[]) => {
-    for (const pat of patterns) {
-      const hit = pool.find((o) => pat.test(o.text) || pat.test(o.value));
-      if (hit) return { value: hit.value || hit.text, label: hit.text };
-    }
+  return null;
+}
+
+export function resolveLegacyFieldValue(
+  control: AgentDomControl,
+  profile: CandidateProfile,
+  req: AgentRequirements,
+  trainedRules: AgentTrainedAnswer[] = [],
+  platform?: PlatformName,
+): { value: string; fieldLabel: string; ruleId?: string } | null {
+  if (control.inSearchOrNavChrome || isHoneypotControl(control)) return null;
+  const ac = (control.autocomplete || '').toLowerCase().trim();
+  const key = `${control.groupLabel || ''} ${control.label} ${control.placeholder} ${control.name} ${control.id} ${control.dataTestId}`.toLowerCase();
+  if (!key.trim() && !ac) return null;
+
+  if (
+    (/(search|keyword|query|filter)/i.test(key) && !/(job title|role)/i.test(key)) ||
+    /(edit\s+location|text-input-where|text-input-what|city,\s*state,\s*zip|job\s*title,\s*keywords)/i.test(key)
+  ) {
     return null;
+  }
+  if (BLOCKED_SECRET_FIELD_RE.test(key)) {
+    return null;
+  }
+
+  // 1. User-trained portal-scoped / high-confidence Q&A instincts take top priority
+  const matchedRule = findMatchingTrainedRule(key, trainedRules, platform);
+  if (matchedRule) {
+    return {
+      value: matchedRule.answer,
+      fieldLabel: matchedRule.questionPattern,
+      ruleId: matchedRule.id,
+    };
+  }
+
+  const geo = deriveLocationParts(req.location || profile.location, profile.phone, profile);
+
+  const finalizeSelectMatch = (val: string, fieldLabel: string) => {
+    const clean = val.trim();
+    if (!clean) return null;
+    if (control.tag === 'select' && (control.options?.length ?? 0) > 0) {
+      const picked = matchBestSelectOption(control, clean, key);
+      return picked ? { value: picked.label || picked.value, fieldLabel } : null;
+    }
+    return { value: clean, fieldLabel };
   };
 
-  if (/(gender|sex|race|ethnicity|veteran|disability|diverse)/i.test(key)) {
-    return (
-      findPreferred([/prefer\s+not/i, /decline/i, /not\s+wish/i, /\bno\b/i]) ??
-      { value: pool[0]!.value || pool[0]!.text, label: pool[0]!.text }
-    );
+  // Date of Birth / Age
+  if (
+    (ac === 'bday' || /(date\s*of\s*birth|\bdob\b|birth\s*date|birthday)/i.test(key)) &&
+    profile.dateOfBirth
+  ) {
+    return { value: formatDobForControl(profile.dateOfBirth, control), fieldLabel: 'Date of Birth' };
   }
-  if (/(degree|qualification|education)/i.test(key)) {
-    return (
-      findPreferred([/bachelor|b\.?\s*tech|b\.?\s*e\b/i, /graduate/i, /master/i]) ??
-      { value: pool[0]!.value || pool[0]!.text, label: pool[0]!.text }
-    );
-  }
-  if (/(hear\s+about|source|referral|channel|platform)/i.test(key)) {
-    return (
-      findPreferred([/indeed/i, /job\s*board/i, /linkedin/i, /company|website|portal/i]) ??
-      { value: pool[0]!.value || pool[0]!.text, label: pool[0]!.text }
-    );
-  }
-  if (/(currency)/i.test(key)) {
-    return (
-      findPreferred([/\binr\b|rupee|₹/i, /\busd\b|\$/i]) ??
-      { value: pool[0]!.value || pool[0]!.text, label: pool[0]!.text }
-    );
-  }
-  if (/(work\s*type|work\s*mode|arrangement|schedule)/i.test(key)) {
-    return (
-      findPreferred([/full[-\s]*time/i, /hybrid/i, /remote/i, /on[-\s]*site/i]) ??
-      { value: pool[0]!.value || pool[0]!.text, label: pool[0]!.text }
-    );
-  }
-  if (NEGATIVE_ELIGIBILITY_RE.test(key)) {
-    return (
-      findPreferred([/^no$/i, /\bno\b/i]) ??
-      { value: pool[0]!.value || pool[0]!.text, label: pool[0]!.text }
-    );
-  }
-  if (/(authoriz|eligib|relocat|commut|agree|consent|confirm|background|18\s*\+|legal)/i.test(key)) {
-    return (
-      findPreferred([/^yes$/i, /\byes\b/i, /agree/i]) ??
-      { value: pool[0]!.value || pool[0]!.text, label: pool[0]!.text }
-    );
+  if (
+    /(\bage\b|current\s*age|your\s*age)/i.test(key) &&
+    !/(language|package|stage|percentage|average|message|storage|manage|usage|image|page)/i.test(key)
+  ) {
+    const age = calculateAgeFromDob(profile.dateOfBirth);
+    if (age !== null) {
+      return { value: clampNumericToControl(age, control), fieldLabel: 'Age' };
+    }
   }
 
-  return { value: pool[0]!.value || pool[0]!.text, label: pool[0]!.text };
+  // Gender / EEO / Nationality / Languages — strictly from saved profile only
+  if (ac === 'sex' || /(^|\b)(gender|sex)(\b|$)/i.test(key)) {
+    return profile.gender ? finalizeSelectMatch(profile.gender, 'Gender') : null;
+  }
+  if (/(nationalit|citizen)/i.test(key)) {
+    return profile.nationality ? finalizeSelectMatch(profile.nationality, 'Nationality') : null;
+  }
+  if (
+    /(languages?\s*known|spoken\s*languages|\blanguages?\b)/i.test(key) &&
+    !/(programming|coding|tech|script)/i.test(key)
+  ) {
+    return profile.languagesKnown ? { value: profile.languagesKnown, fieldLabel: 'Languages' } : null;
+  }
+  if (/(disability|disabled|handicap)/i.test(key)) {
+    return profile.disabilityStatus ? finalizeSelectMatch(profile.disabilityStatus, 'Disability Status') : null;
+  }
+  if (/(veteran|military)/i.test(key)) {
+    return profile.veteranStatus ? finalizeSelectMatch(profile.veteranStatus, 'Veteran Status') : null;
+  }
+
+  // Postal / ZIP / Pincode — strictly from saved profile only
+  if (
+    ac === 'postal-code' ||
+    /(postal[_\s-]*code|zip[_\s-]*code|pin[_\s-]*code|\bpincode\b|\bzip\b)/i.test(key)
+  ) {
+    return geo.postalCode ? { value: geo.postalCode, fieldLabel: 'Postal Code' } : null;
+  }
+
+  // Street / Full address line
+  if (
+    ac === 'street-address' ||
+    /(street[_\s-]*address|address[_\s-]*line|street\s*name|\bstreet\b)/i.test(key)
+  ) {
+    return geo.streetAddress ? { value: geo.streetAddress, fieldLabel: 'Street Address' } : null;
+  }
+
+  // State / Province / Region
+  if (
+    ac === 'address-level1' ||
+    (/(^|\b)(state|province|region)(\b|$)/i.test(key) && !/city,\s*state|united\s*states/i.test(key))
+  ) {
+    return geo.state ? finalizeSelectMatch(geo.state, 'State') : null;
+  }
+
+  // Country
+  if (ac === 'country' || ac === 'country-name' || /(^|\b)country(\b|$)/i.test(key)) {
+    return geo.country ? finalizeSelectMatch(geo.country, 'Country') : null;
+  }
+
+  if ((ac === 'email' || /(email|e-mail)/i.test(key)) && profile.email) {
+    return { value: profile.email, fieldLabel: 'Email' };
+  }
+  if ((/^tel/.test(ac) || /(phone|mobile|whatsapp|contact\s*no)/i.test(key)) && profile.phone) {
+    return { value: profile.phone, fieldLabel: 'Phone Number' };
+  }
+  if ((ac === 'given-name' || /(first\s*name)/i.test(key)) && profile.fullName) {
+    return { value: profile.fullName.split(/\s+/)[0] || profile.fullName, fieldLabel: 'First Name' };
+  }
+  if ((ac === 'family-name' || /(last\s*name|surname)/i.test(key)) && profile.fullName) {
+    const parts = profile.fullName.trim().split(/\s+/);
+    return parts.length > 1 ? { value: parts.slice(1).join(' '), fieldLabel: 'Last Name' } : null;
+  }
+  if (
+    (ac === 'name' || /(full\s*name|candidate\s*name|^name$|\bname\b)/i.test(key)) &&
+    !/(company|file|user\s*name|university|college|school|employer|street|father|mother)/i.test(key) &&
+    profile.fullName
+  ) {
+    return { value: profile.fullName, fieldLabel: 'Full Name' };
+  }
+  if (/(linkedin)/i.test(key)) {
+    return profile.linkedinUrl ? { value: profile.linkedinUrl, fieldLabel: 'LinkedIn URL' } : null;
+  }
+  if (/(github|gitlab)/i.test(key)) {
+    return profile.githubUrl ? { value: profile.githubUrl, fieldLabel: 'GitHub / Code URL' } : null;
+  }
+  if (/(portfolio|website|\burl\b)/i.test(key) && !/linkedin|twitter|facebook/i.test(key)) {
+    return profile.portfolioUrl ? { value: profile.portfolioUrl, fieldLabel: 'Portfolio URL' } : null;
+  }
+  if (/(current[\s\w]{0,16}(?:ctc|salary|pay|compensation)|present\s*ctc)/i.test(key) && profile.currentCtc) {
+    const ctc = parseCtcNumericVariants(profile.currentCtc);
+    const val =
+      ctc && /month|per\s*month|\/mo/i.test(key)
+        ? String(ctc.monthly)
+        : ctc && (control.type === 'number' || /annual|per\s*annum|yearly|rupee|inr/i.test(key))
+          ? String(/lpa|lac|lakh/i.test(key) ? ctc.lakhs : ctc.annual)
+          : control.type === 'number'
+            ? profile.currentCtc.replace(/[^\d.]/g, '')
+            : profile.currentCtc;
+    return val ? { value: val, fieldLabel: 'Current CTC' } : null;
+  }
+  if (/(expected[\s\w]{0,16}(?:ctc|salary|pay|compensation)|salary\s*expectation|desired[\s\w]{0,16}(?:ctc|salary|pay))/i.test(key)) {
+    const rawSource = (req.minSalary || profile.expectedCtc || '').trim();
+    if (!rawSource) return null;
+    const ctc = parseCtcNumericVariants(rawSource);
+    const val =
+      ctc && /month|per\s*month|\/mo/i.test(key)
+        ? String(ctc.monthly)
+        : ctc && (control.type === 'number' || /annual|per\s*annum|yearly|rupee|inr/i.test(key))
+          ? String(/lpa|lac|lakh/i.test(key) ? ctc.lakhs : ctc.annual)
+          : control.type === 'number'
+            ? rawSource.replace(/[^\d.]/g, '')
+            : rawSource;
+    return val ? { value: val, fieldLabel: 'Expected CTC' } : null;
+  }
+  if (/(notice)/i.test(key)) {
+    const rawSource = (req.noticePeriod || profile.noticePeriod || '').trim();
+    if (!rawSource) return null;
+    const daysMatch = rawSource.match(/(\d+)/);
+    const val =
+      control.type === 'number' || /\bin\s*days\b/i.test(key)
+        ? (daysMatch?.[1] || rawSource.replace(/[^\d]/g, ''))
+        : /\bin\s*months\b/i.test(key) && daysMatch
+          ? String(Math.max(1, Math.round(Number(daysMatch[1]) / 30)))
+          : rawSource;
+    return val ? { value: val, fieldLabel: 'Notice Period' } : null;
+  }
+  if (/(how\s*many\s*years|years\s*(?:of)?\s*exp|experience|years|\bexp\b)/i.test(key)) {
+    if (!(profile.yearsExperience > 0)) return null;
+    return { value: clampNumericToControl(profile.yearsExperience, control), fieldLabel: 'Years of Experience' };
+  }
+  if (
+    ac === 'address-level2' ||
+    /(city|locality|town|district|state\/territory|current\s*location|\blocation\b)/i.test(key)
+  ) {
+    const val = (req.location || profile.location || geo.city || '').trim();
+    return val ? { value: val, fieldLabel: 'Location' } : null;
+  }
+  if (
+    control.tag === 'input' &&
+    /\baddress\b/i.test(key) &&
+    !/(email|linkedin|portfolio)/i.test(key)
+  ) {
+    return geo.streetAddress ? { value: geo.streetAddress, fieldLabel: 'Address' } : null;
+  }
+  if (
+    /(commut|relocat)/i.test(key) &&
+    !/(^|\b)(?:why|reason|explain|describe|details?|sponsor|visa)(\b|$)/i.test(key) &&
+    (control.tag === 'select' ||
+      control.role === 'combobox' ||
+      /\b(?:willing|able|open|comfortable|can\s+you|are\s+you)\b/i.test(key))
+  ) {
+    return finalizeSelectMatch(profile.willingToRelocate ? 'Yes' : 'No', 'Commute / Relocation');
+  }
+  if (/(work\s*auth|authoriz(?:ed|ation)\s*to\s*work|legal\s*(?:right|status)\s*to\s*work|eligible\s*to\s*work)/i.test(key)) {
+    return profile.workAuthorization ? finalizeSelectMatch(profile.workAuthorization, 'Work Authorization') : null;
+  }
+  if (/(sponsor|visa)/i.test(key)) {
+    return null;
+  }
+  if (/(work\s*mode|work\s*arrangement|remote\s*\/\s*hybrid|hybrid\s*\/\s*onsite)/i.test(key)) {
+    const mode = (profile.workModePreference || req.workMode || '').trim();
+    return mode ? finalizeSelectMatch(mode, 'Work Mode') : null;
+  }
+  if (/(current\s*(?:company|employer|organization)|employer\s*name|organization)/i.test(key)) {
+    return profile.currentCompany ? { value: profile.currentCompany, fieldLabel: 'Current Employer' } : null;
+  }
+  if (/(field\s*of\s*study|major|branch|stream|speciali[sz]ation|discipline|course\s*name)/i.test(key)) {
+    return profile.fieldOfStudy ? finalizeSelectMatch(profile.fieldOfStudy, 'Field of Study') : null;
+  }
+  if (/(degree|qualification|education|highest\s*education)/i.test(key)) {
+    return profile.highestDegree ? finalizeSelectMatch(profile.highestDegree, 'Education') : null;
+  }
+  if (/(university|college|institute|school)/i.test(key)) {
+    return profile.university ? { value: profile.university, fieldLabel: 'University / College' } : null;
+  }
+  if (/(graduation|passing\s*year|passout|year\s*of\s*passing)/i.test(key)) {
+    return profile.graduationYear ? { value: profile.graduationYear, fieldLabel: 'Graduation Year' } : null;
+  }
+  if (/(cgpa|\bgpa\b|percentage|aggregate|marks|grade\s*point)/i.test(key)) {
+    if (!profile.cgpaOrPercentage) return null;
+    const val =
+      control.type === 'number'
+        ? profile.cgpaOrPercentage.replace(/[^\d.]/g, '')
+        : profile.cgpaOrPercentage;
+    return val ? { value: val, fieldLabel: 'CGPA / Percentage' } : null;
+  }
+  if (/(current\s*role|current\s*title|job\s*title|designation|position|skills|headline|\brole\b)/i.test(key)) {
+    const val = (
+      profile.headline ||
+      req.targetRole ||
+      profile.preferredRoles[0] ||
+      profile.skills.slice(0, 5).join(', ')
+    ).trim();
+    return val ? { value: val, fieldLabel: 'Role / Skills' } : null;
+  }
+  if (/(start\s*date|available\s*(?:from|date)|joining\s*date|\bdoj\b)/i.test(key) || control.type === 'date') {
+    return null;
+  }
+  if (/(hear\s*about|source|referral|how\s*did\s*you\s*find)/i.test(key)) {
+    return null;
+  }
+  if (
+    /(achiev|award|honor|accomplish|certif|extracurricular|highlights)/i.test(key) &&
+    profile.achievements.length > 0
+  ) {
+    return { value: profile.achievements.join(' • '), fieldLabel: 'Achievements' };
+  }
+  if (/(cover\s*letter|summary|about\s*you|note|why\s+(?:us|this|you|join)|message|bio|describe\s+yourself|additional\s+info)/i.test(key) || control.tag === 'textarea') {
+    const summaryText = (profile.summary || req.customNotes || '').trim();
+    return summaryText ? { value: summaryText, fieldLabel: 'Summary / Cover Note' } : null;
+  }
+
+  // Only exact-contact typed inputs may use explicit profile values; never guess custom/sensitive/numeric fields.
+  const cleanFieldName = (control.groupLabel || control.label || control.placeholder || control.name || 'Field')
+    .replace(/\*/g, '')
+    .replace(/\s+/g, ' ')
+    .trim()
+    .slice(0, 48);
+
+  if (control.type === 'tel') {
+    return profile.phone ? { value: profile.phone, fieldLabel: cleanFieldName } : null;
+  }
+  if (control.type === 'email') {
+    return profile.email ? { value: profile.email, fieldLabel: cleanFieldName } : null;
+  }
+
+  return null;
+}
+
+export function resolveLegacyRadioDefault(
+  opts: AgentDomControl[],
+  questionKey: string,
+  profile: CandidateProfile,
+  _req: AgentRequirements,
+  trainedRules: AgentTrainedAnswer[],
+  platform?: PlatformName,
+): { desiredAnswer: string; displayLabel: string; ruleId?: string } | null {
+  const sample = opts[0];
+  if (!sample) return null;
+  const trained = findMatchingTrainedRule(questionKey, trainedRules, platform);
+  if (trained) {
+    return {
+      desiredAnswer: trained.answer,
+      displayLabel: trained.questionPattern,
+      ruleId: trained.id,
+    };
+  }
+
+  const qLower = questionKey.toLowerCase();
+  const displayLabel = (sample.groupLabel || sample.name || 'Option').replace(/\*/g, '').replace(/\s+/g, ' ').trim();
+
+  if (/(resume|cv)/i.test(qLower) && profile.resumeFilename) {
+    return { desiredAnswer: profile.resumeFilename, displayLabel: 'Resume Selection' };
+  }
+  if (
+    /(commut|relocat)/i.test(qLower) &&
+    !/(^|\b)(?:why|reason|explain|describe|details?|sponsor|visa)(\b|$)/i.test(qLower)
+  ) {
+    return { desiredAnswer: profile.willingToRelocate ? 'Yes' : 'No', displayLabel: 'Commute / Relocation' };
+  }
+  if (/(work\s*mode|work\s*arrangement|remote|hybrid|onsite|on-site)/i.test(qLower) && profile.workModePreference) {
+    return { desiredAnswer: profile.workModePreference, displayLabel: 'Work Mode' };
+  }
+  if (/(^|\b)(gender|sex)(\b|$)/i.test(qLower) && profile.gender) {
+    return { desiredAnswer: profile.gender, displayLabel: 'Gender' };
+  }
+  if (/(disability|disabled)/i.test(qLower) && profile.disabilityStatus) {
+    return { desiredAnswer: profile.disabilityStatus, displayLabel: 'Disability Status' };
+  }
+  if (/(veteran)/i.test(qLower) && profile.veteranStatus) {
+    return { desiredAnswer: profile.veteranStatus, displayLabel: 'Veteran Status' };
+  }
+  return null;
+}
+
+export function resolveLegacyCheckboxAction(
+  control: AgentDomControl,
+  trainedRules: AgentTrainedAnswer[],
+  platform?: PlatformName,
+): { desiredChecked: boolean; fieldLabel: string; ruleId?: string } | null {
+  if (control.inSearchOrNavChrome) return null;
+  const key = `${control.groupLabel || ''} ${control.label} ${control.text} ${control.name} ${control.id}`.toLowerCase();
+  if (!key.trim() || /(subscribe|newsletter|marketing|promotional|job\s*alert|weekly\s*digest)/i.test(key)) {
+    return null;
+  }
+
+  const trained = findMatchingTrainedRule(key, trainedRules, platform);
+  if (trained) {
+    const yes = !/^(no|false|uncheck|0)$/i.test(trained.answer.trim());
+    return { desiredChecked: yes, fieldLabel: trained.questionPattern, ruleId: trained.id };
+  }
+
+  return null;
 }
 
 function nowIso(): string {
@@ -2533,17 +2878,28 @@ export class BrowserAgentService {
         }
       }
       if (previousReason === 'review' && activeId) {
+        const pageBodyText =
+          session.page && !session.page.isClosed()
+            ? await session.page.evaluate(() => document.body?.innerText ?? '').catch(() => '')
+            : '';
+        const confirmedApplied = hasApplicationConfirmationText(pageBodyText);
+        const nextStatus = confirmedApplied ? 'applied' : 'needs_confirmation';
+        const detail = confirmedApplied
+          ? 'Confirmed on page as submitted'
+          : 'Awaiting explicit confirmation of submission';
         const activeRec = session.parallelWorkers?.get(activeId);
         if (activeRec) {
-          activeRec.status = 'applied';
-          activeRec.detail = 'Confirmed and submitted';
-          activeRec.outcome = 'applied';
+          activeRec.status = nextStatus;
+          activeRec.detail = detail;
+          activeRec.outcome = nextStatus;
           activeRec.settled = true;
         }
         await this.store
           .updateJob(session.user, activeId, {
-            status: 'applied',
-            notes: 'Confirmed and submitted via Live Agent Studio.',
+            status: nextStatus,
+            notes: confirmedApplied
+              ? 'Confirmed submitted on page via Live Agent Studio.'
+              : 'Continued from review without on-page confirmation — please confirm whether submitted.',
           })
           .catch(() => undefined);
         void this.saveSession(user, platform).catch(() => undefined);
@@ -2898,7 +3254,7 @@ export class BrowserAgentService {
       }
       const ctrl = targetEl ? controls.find((c) => c.index === targetEl.controlIndex) : undefined;
       if (ctrl && targetEl) {
-        if (/\bsubmit\b/i.test(`${ctrl.text} ${ctrl.label}`) && session.requirements.pauseBeforeSubmit) {
+        if (isFinalSubmitControl(ctrl) && session.requirements.pauseBeforeSubmit) {
           await this.pauseOnSubmitIfReady(session, [ctrl]);
           return this.toSnapshot(session, true);
         }
@@ -3342,13 +3698,13 @@ export class BrowserAgentService {
         role: 'system',
         kind: 'text',
         providerLabel: providerMeta.name,
-        text: `${providerMeta.name} request failed (${msg.slice(0, 140)}). Falling back to Built-in ApplyPilot Agent cleanly.`,
+        text: `${providerMeta.name} request failed: ${msg.slice(0, 220)}. Built-in fallback was skipped — check your API key/model or switch back to Built-in mode.`,
       });
-      session.status = 'ready';
+      session.status = 'error';
       session.cursor = { ...session.cursor, visible: false, mode: 'idle', highlightBox: null };
       this.emitCursor(session);
       this.emitState(session);
-      return false;
+      return true;
     }
   }
 
@@ -3443,6 +3799,24 @@ export class BrowserAgentService {
       }
 
       if (step.type === 'press_key') {
+        if (isFinalSubmitKeyPress(step.key, hasRealApplicationForm(controls)) && session.requirements.pauseBeforeSubmit) {
+          session.status = 'waiting_review';
+          session.pauseReason = 'review';
+          session.pauseMessage = `Paused before pressing "${step.key}" inside an application form. Review and submit when ready.`;
+          this.pushMessage(session, {
+            role: 'agent',
+            kind: 'gate',
+            providerLabel: badge,
+            text: `Blocked "${step.key}" inside the application form until you review and approve submission.`,
+          });
+          this.emitState(session);
+          results.push({
+            action: `press_key(${step.key})`,
+            ok: true,
+            detail: `Paused before pressing ${step.key} inside application form`,
+          });
+          return results;
+        }
         await session.page.keyboard.press(step.key).catch(() => undefined);
         this.scheduleFallbackFrame(session, 100);
         results.push({ action: 'press_key', ok: true, detail: `Pressed ${step.key}` });
@@ -3613,7 +3987,7 @@ export class BrowserAgentService {
         });
         this.scheduleFallbackFrame(session, 100);
       } else if (step.type === 'click') {
-        if (/\bsubmit\b/i.test(`${target.text} ${target.label}`) && session.requirements.pauseBeforeSubmit) {
+        if (isFinalSubmitControl(target) && session.requirements.pauseBeforeSubmit) {
           const resolved = await this.resolveLiveControlBox(session.page, target);
           await this.moveCursorSmoothly(
             session,
@@ -3970,6 +4344,7 @@ export class BrowserAgentService {
       const scanned = await frame
         .evaluate(
           ({ framePrefix, baseIdx, maxCount, ox, oy }) => {
+            document.querySelectorAll('[data-ap-ref]').forEach((el) => el.removeAttribute('data-ap-ref'));
             const results: Array<{
               index: number;
               ref: string;
@@ -4460,320 +4835,7 @@ export class BrowserAgentService {
     trainedRules: AgentTrainedAnswer[] = [],
     platform?: PlatformName,
   ): { value: string; fieldLabel: string; ruleId?: string } | null {
-    if (control.inSearchOrNavChrome || isHoneypotControl(control)) return null;
-    const ac = (control.autocomplete || '').toLowerCase().trim();
-    const key = `${control.groupLabel || ''} ${control.label} ${control.placeholder} ${control.name} ${control.id} ${control.dataTestId}`.toLowerCase();
-    if (!key.trim() && !ac) return null;
-
-    if (
-      (/(search|keyword|query|filter)/i.test(key) && !/(job title|role)/i.test(key)) ||
-      /(edit\s+location|text-input-where|text-input-what|city,\s*state,\s*zip|job\s*title,\s*keywords)/i.test(key)
-    ) {
-      return null;
-    }
-    if (BLOCKED_SECRET_FIELD_RE.test(key)) {
-      return null;
-    }
-
-    // 1. User-trained portal-scoped / high-confidence Q&A instincts take top priority
-    const matchedRule = findMatchingTrainedRule(key, trainedRules, platform);
-    if (matchedRule) {
-      return {
-        value: matchedRule.answer,
-        fieldLabel: matchedRule.questionPattern,
-        ruleId: matchedRule.id,
-      };
-    }
-
-    const geo = deriveLocationParts(req.location || profile.location, profile.phone, profile);
-
-    const finalizeSelectMatch = (val: string, fieldLabel: string) => {
-      if (control.tag === 'select' && (control.options?.length ?? 0) > 0) {
-        const picked = matchBestSelectOption(control, val, key);
-        if (picked) return { value: picked.label || picked.value, fieldLabel };
-      }
-      return { value: val, fieldLabel };
-    };
-
-    // Date of Birth / Age
-    if (
-      (ac === 'bday' || /(date\s*of\s*birth|\bdob\b|birth\s*date|birthday)/i.test(key)) &&
-      profile.dateOfBirth
-    ) {
-      return { value: formatDobForControl(profile.dateOfBirth, control), fieldLabel: 'Date of Birth' };
-    }
-    if (
-      /(\bage\b|current\s*age|your\s*age)/i.test(key) &&
-      !/(language|package|stage|percentage|average|message|storage|manage|usage|image|page)/i.test(key)
-    ) {
-      const age = calculateAgeFromDob(profile.dateOfBirth);
-      if (age !== null) {
-        return { value: clampNumericToControl(age, control), fieldLabel: 'Age' };
-      }
-    }
-
-    // Gender / EEO / Nationality / Languages
-    if (ac === 'sex' || /(^|\b)(gender|sex)(\b|$)/i.test(key)) {
-      return finalizeSelectMatch(profile.gender || 'Prefer not to say', 'Gender');
-    }
-    if (/(nationalit|citizen)/i.test(key)) {
-      const nat = profile.nationality || (geo.country === 'India' ? 'Indian' : geo.country);
-      return finalizeSelectMatch(nat, 'Nationality');
-    }
-    if (
-      /(languages?\s*known|spoken\s*languages|\blanguages?\b)/i.test(key) &&
-      !/(programming|coding|tech|script)/i.test(key)
-    ) {
-      return { value: profile.languagesKnown || 'English, Hindi', fieldLabel: 'Languages' };
-    }
-    if (/(disability|disabled|handicap)/i.test(key)) {
-      return finalizeSelectMatch(profile.disabilityStatus || 'Prefer not to say', 'Disability Status');
-    }
-    if (/(veteran|military)/i.test(key)) {
-      return finalizeSelectMatch(profile.veteranStatus || 'Prefer not to say', 'Veteran Status');
-    }
-
-    // Postal / ZIP / Pincode derived from saved profile or candidate city
-    if (
-      ac === 'postal-code' ||
-      /(postal[_\s-]*code|zip[_\s-]*code|pin[_\s-]*code|\bpincode\b|\bzip\b)/i.test(key)
-    ) {
-      return { value: geo.postalCode, fieldLabel: 'Postal Code' };
-    }
-
-    // Street / Full address line from saved profile or candidate locality
-    if (
-      ac === 'street-address' ||
-      /(street[_\s-]*address|address[_\s-]*line|street\s*name|\bstreet\b)/i.test(key)
-    ) {
-      return { value: geo.streetAddress, fieldLabel: 'Street Address' };
-    }
-
-    // State / Province / Region
-    if (
-      ac === 'address-level1' ||
-      (/(^|\b)(state|province|region)(\b|$)/i.test(key) && !/city,\s*state|united\s*states/i.test(key))
-    ) {
-      return finalizeSelectMatch(geo.state, 'State');
-    }
-
-    // Country
-    if (ac === 'country' || ac === 'country-name' || /(^|\b)country(\b|$)/i.test(key)) {
-      return finalizeSelectMatch(geo.country, 'Country');
-    }
-
-    if ((ac === 'email' || /(email|e-mail)/i.test(key)) && profile.email) {
-      return { value: profile.email, fieldLabel: 'Email' };
-    }
-    if ((/^tel/.test(ac) || /(phone|mobile|whatsapp|contact\s*no)/i.test(key)) && profile.phone) {
-      return { value: profile.phone, fieldLabel: 'Phone Number' };
-    }
-    if ((ac === 'given-name' || /(first\s*name)/i.test(key)) && profile.fullName) {
-      return { value: profile.fullName.split(/\s+/)[0] || profile.fullName, fieldLabel: 'First Name' };
-    }
-    if ((ac === 'family-name' || /(last\s*name|surname)/i.test(key)) && profile.fullName) {
-      const parts = profile.fullName.trim().split(/\s+/);
-      return { value: parts.slice(1).join(' ') || parts[0] || '', fieldLabel: 'Last Name' };
-    }
-    if (
-      (ac === 'name' || /(full\s*name|candidate\s*name|^name$|\bname\b)/i.test(key)) &&
-      !/(company|file|user\s*name|university|college|school|employer|street|father|mother)/i.test(key) &&
-      profile.fullName
-    ) {
-      return { value: profile.fullName, fieldLabel: 'Full Name' };
-    }
-    if (/(linkedin)/i.test(key)) {
-      return {
-        value: profile.linkedinUrl || `https://www.linkedin.com/in/${(profile.fullName || 'candidate').toLowerCase().replace(/[^a-z0-9]+/g, '-')}`,
-        fieldLabel: 'LinkedIn URL',
-      };
-    }
-    if (/(github|gitlab)/i.test(key)) {
-      return {
-        value: profile.githubUrl || profile.portfolioUrl || `https://github.com/${(profile.fullName || 'dev').toLowerCase().replace(/[^a-z0-9]+/g, '')}`,
-        fieldLabel: 'GitHub / Code URL',
-      };
-    }
-    if (/(portfolio|website|\burl\b)/i.test(key) && !/linkedin|twitter|facebook/i.test(key)) {
-      const fallbackUrl = profile.portfolioUrl || profile.githubUrl || profile.linkedinUrl;
-      if (fallbackUrl) return { value: fallbackUrl, fieldLabel: 'Portfolio URL' };
-    }
-    if (/(current[\s\w]{0,16}(?:ctc|salary|pay|compensation)|present\s*ctc)/i.test(key) && profile.currentCtc) {
-      const ctc = parseCtcNumericVariants(profile.currentCtc);
-      const val =
-        ctc && /month|per\s*month|\/mo/i.test(key)
-          ? String(ctc.monthly)
-          : ctc && (control.type === 'number' || /annual|per\s*annum|yearly|rupee|inr/i.test(key))
-            ? String(/lpa|lac|lakh/i.test(key) ? ctc.lakhs : ctc.annual)
-            : control.type === 'number'
-              ? profile.currentCtc.replace(/[^\d.]/g, '')
-              : profile.currentCtc;
-      return val ? { value: val, fieldLabel: 'Current CTC' } : null;
-    }
-    if (/(expected[\s\w]{0,16}(?:ctc|salary|pay|compensation)|salary\s*expectation|desired[\s\w]{0,16}(?:ctc|salary|pay))/i.test(key)) {
-      const rawSource = req.minSalary || profile.expectedCtc || '6 LPA';
-      const ctc = parseCtcNumericVariants(rawSource);
-      const val =
-        ctc && /month|per\s*month|\/mo/i.test(key)
-          ? String(ctc.monthly)
-          : ctc && (control.type === 'number' || /annual|per\s*annum|yearly|rupee|inr/i.test(key))
-            ? String(/lpa|lac|lakh/i.test(key) ? ctc.lakhs : ctc.annual)
-            : control.type === 'number'
-              ? rawSource.replace(/[^\d.]/g, '') || '600000'
-              : rawSource;
-      return val ? { value: val, fieldLabel: 'Expected CTC' } : null;
-    }
-    if (/(notice)/i.test(key)) {
-      const rawSource = req.noticePeriod || profile.noticePeriod || 'Immediate / 30 days';
-      const daysMatch = rawSource.match(/(\d+)/);
-      const val =
-        control.type === 'number' || /\bin\s*days\b/i.test(key)
-          ? (daysMatch?.[1] || rawSource.replace(/[^\d]/g, '') || '30')
-          : /\bin\s*months\b/i.test(key) && daysMatch
-            ? String(Math.max(1, Math.round(Number(daysMatch[1]) / 30)))
-            : rawSource;
-      return val ? { value: val, fieldLabel: 'Notice Period' } : null;
-    }
-    if (/(how\s*many\s*years|years\s*(?:of)?\s*exp|experience|years|\bexp\b)/i.test(key)) {
-      const yrs = Math.max(0, profile.yearsExperience || 2);
-      return { value: clampNumericToControl(yrs, control), fieldLabel: 'Years of Experience' };
-    }
-    if (
-      (ac === 'address-level2' || /(city|locality|town|district|state\/territory|current\s*location|\blocation\b)/i.test(key)) &&
-      (req.location || profile.location || geo.city)
-    ) {
-      return { value: req.location || profile.location || geo.city, fieldLabel: 'Location' };
-    }
-    if (
-      control.tag === 'input' &&
-      /\baddress\b/i.test(key) &&
-      !/(email|linkedin|portfolio)/i.test(key)
-    ) {
-      return { value: geo.streetAddress, fieldLabel: 'Address' };
-    }
-    if (/(commut|relocat)/i.test(key)) {
-      return finalizeSelectMatch(profile.willingToRelocate ? 'Yes' : 'No', 'Commute / Relocation');
-    }
-    if (/(work\s*auth|authoriz(?:ed|ation)\s*to\s*work|legal\s*(?:right|status)\s*to\s*work|eligible\s*to\s*work)/i.test(key)) {
-      return finalizeSelectMatch(profile.workAuthorization || 'Yes', 'Work Authorization');
-    }
-    if (/(sponsor|visa)/i.test(key)) {
-      return finalizeSelectMatch(profile.requiresSponsorship ? 'Yes' : 'No', 'Visa Sponsorship');
-    }
-    if (/(work\s*mode|work\s*arrangement|remote\s*\/\s*hybrid|hybrid\s*\/\s*onsite)/i.test(key)) {
-      return finalizeSelectMatch(profile.workModePreference || req.workMode || 'Hybrid', 'Work Mode');
-    }
-    if (/(current\s*(?:company|employer|organization)|employer\s*name|organization)/i.test(key)) {
-      return { value: profile.currentCompany || 'Freelance / Self-Employed', fieldLabel: 'Current Employer' };
-    }
-    if (/(field\s*of\s*study|major|branch|stream|speciali[sz]ation|discipline|course\s*name)/i.test(key)) {
-      return finalizeSelectMatch(profile.fieldOfStudy || 'Computer Science', 'Field of Study');
-    }
-    if (/(degree|qualification|education|highest\s*education)/i.test(key)) {
-      return finalizeSelectMatch(profile.highestDegree || "Bachelor's Degree in Computer Science", 'Education');
-    }
-    if (/(university|college|institute|school)/i.test(key)) {
-      return { value: profile.university || 'University of Rajasthan', fieldLabel: 'University / College' };
-    }
-    if (/(graduation|passing\s*year|passout|year\s*of\s*passing)/i.test(key)) {
-      return { value: profile.graduationYear || '2023', fieldLabel: 'Graduation Year' };
-    }
-    if (/(cgpa|\bgpa\b|percentage|aggregate|marks|grade\s*point)/i.test(key)) {
-      const val =
-        control.type === 'number'
-          ? (profile.cgpaOrPercentage.replace(/[^\d.]/g, '') || '8.2')
-          : (profile.cgpaOrPercentage || '8.2 CGPA');
-      return { value: val, fieldLabel: 'CGPA / Percentage' };
-    }
-    if (/(current\s*role|current\s*title|job\s*title|designation|position|skills|headline|\brole\b)/i.test(key)) {
-      const val =
-        profile.headline ||
-        req.targetRole ||
-        profile.preferredRoles[0] ||
-        profile.skills.slice(0, 5).join(', ') ||
-        'Software Developer';
-      return { value: val, fieldLabel: 'Role / Skills' };
-    }
-    if (/(start\s*date|available\s*(?:from|date)|joining\s*date|\bdoj\b)/i.test(key) || control.type === 'date') {
-      return { value: formatFutureDateIso(14), fieldLabel: 'Availability Date' };
-    }
-    if (/(hear\s*about|source|referral|how\s*did\s*you\s*find)/i.test(key)) {
-      return { value: 'Job Board', fieldLabel: 'Source' };
-    }
-    if (
-      /(achiev|award|honor|accomplish|certif|extracurricular|highlights)/i.test(key) &&
-      profile.achievements.length > 0
-    ) {
-      return { value: profile.achievements.join(' • '), fieldLabel: 'Achievements' };
-    }
-    if (/(cover\s*letter|summary|about\s*you|note|why\s+(?:us|this|you|join)|message|bio|describe\s+yourself|additional\s+info)/i.test(key) || control.tag === 'textarea') {
-      const skillsText = profile.skills.length > 0 ? profile.skills.slice(0, 6).join(', ') : 'React, TypeScript, Node.js';
-      const summaryText =
-        profile.summary ||
-        req.customNotes ||
-        `I am excited to apply for the ${req.targetRole || 'Software Developer'} position. I bring ${Math.max(1, profile.yearsExperience || 2)}+ years of hands-on experience in ${skillsText} and can contribute immediately.`;
-      return { value: summaryText, fieldLabel: 'Summary / Cover Note' };
-    }
-
-    // Universal fallback for ANY remaining select / combobox / number / custom question field
-    const cleanFieldName = (control.groupLabel || control.label || control.placeholder || control.name || 'Field')
-      .replace(/\*/g, '')
-      .replace(/\s+/g, ' ')
-      .trim()
-      .slice(0, 48);
-
-    if (control.tag === 'select' && (control.options?.length ?? 0) > 0) {
-      const picked = matchBestSelectOption(control, undefined, key);
-      if (picked) {
-        return { value: picked.label || picked.value, fieldLabel: cleanFieldName };
-      }
-    }
-    if (control.role === 'combobox' || control.customCombobox) {
-      if (NEGATIVE_ELIGIBILITY_RE.test(key)) {
-        return { value: 'No', fieldLabel: cleanFieldName };
-      }
-      if (/(yes|no|eligible|authorized|willing|available|hybrid|remote|onsite)/i.test(key)) {
-        return { value: 'Yes', fieldLabel: cleanFieldName };
-      }
-    }
-    if (NEGATIVE_ELIGIBILITY_RE.test(key)) {
-      return { value: 'No', fieldLabel: cleanFieldName };
-    }
-    if (/(authoriz|eligib|willing|comfort|shift|agree|confirm|18\s*\+|valid|legal|background|night\s*shift|rotational|travel)/i.test(key)) {
-      return { value: 'Yes', fieldLabel: cleanFieldName };
-    }
-    if (control.type === 'number') {
-      const fallbackNum = /(rating|scale|score|proficiency)/i.test(key)
-        ? 4
-        : /(days|notice)/i.test(key)
-          ? 30
-          : Math.max(1, profile.yearsExperience || 2);
-      return { value: clampNumericToControl(fallbackNum, control), fieldLabel: cleanFieldName };
-    }
-    if (control.type === 'url') {
-      const fallbackUrl = profile.portfolioUrl || profile.linkedinUrl || 'https://github.com/dev';
-      return { value: fallbackUrl, fieldLabel: cleanFieldName };
-    }
-    if (control.type === 'tel') {
-      return profile.phone ? { value: profile.phone, fieldLabel: cleanFieldName } : null;
-    }
-    if (control.type === 'email') {
-      return profile.email ? { value: profile.email, fieldLabel: cleanFieldName } : null;
-    }
-    if (control.tag === 'input' && ['text', ''].includes(control.type)) {
-      if (/(yes\s*\/\s*no|yes\s+or\s+no|\bconfirm\b)/i.test(key)) {
-        return { value: 'Yes', fieldLabel: cleanFieldName };
-      }
-      const contextReply =
-        profile.skills.slice(0, 4).join(', ') ||
-        profile.headline ||
-        req.targetRole ||
-        profile.location ||
-        'Yes';
-      return { value: contextReply, fieldLabel: cleanFieldName };
-    }
-
-    return null;
+    return resolveLegacyFieldValue(control, profile, req, trainedRules, platform);
   }
 
   private shouldPreservePrefilledValue(currentRaw: string, fieldLabel: string, targetValue: string): boolean {
@@ -5181,62 +5243,7 @@ export class BrowserAgentService {
     trainedRules: AgentTrainedAnswer[],
     platform?: PlatformName,
   ): { desiredAnswer: string; displayLabel: string; ruleId?: string } | null {
-    const sample = opts[0]!;
-    const trained = findMatchingTrainedRule(questionKey, trainedRules, platform);
-    if (trained) {
-      return {
-        desiredAnswer: trained.answer,
-        displayLabel: trained.questionPattern,
-        ruleId: trained.id,
-      };
-    }
-
-    const qLower = questionKey.toLowerCase();
-    const displayLabel = (sample.groupLabel || sample.name || 'Option').replace(/\*/g, '').replace(/\s+/g, ' ').trim();
-
-    if (/(resume|cv)/i.test(qLower) && profile.resumeFilename) {
-      return { desiredAnswer: profile.resumeFilename, displayLabel: 'Resume Selection' };
-    }
-    if (/(commut|relocat)/i.test(qLower)) {
-      return { desiredAnswer: profile.willingToRelocate ? 'Yes' : 'No', displayLabel: 'Commute / Relocation' };
-    }
-    if (/(sponsor|visa)/i.test(qLower) && /(require|need)/i.test(qLower)) {
-      return { desiredAnswer: profile.requiresSponsorship ? 'Yes' : 'No', displayLabel: 'Visa Sponsorship' };
-    }
-    if (NEGATIVE_ELIGIBILITY_RE.test(qLower)) {
-      return { desiredAnswer: 'No', displayLabel };
-    }
-    if (/(work\s*mode|work\s*arrangement|remote|hybrid|onsite|on-site)/i.test(qLower) && profile.workModePreference) {
-      return { desiredAnswer: profile.workModePreference, displayLabel: 'Work Mode' };
-    }
-    if (/(authoriz|eligib|willing|comfort|shift|agree|confirm|background|18\s*\+|valid|legal)/i.test(qLower)) {
-      return { desiredAnswer: 'Yes', displayLabel };
-    }
-    if (/(^|\b)(gender|sex)(\b|$)/i.test(qLower) && profile.gender) {
-      return { desiredAnswer: profile.gender, displayLabel: 'Gender' };
-    }
-    if (/(disability|disabled)/i.test(qLower) && profile.disabilityStatus) {
-      return { desiredAnswer: profile.disabilityStatus, displayLabel: 'Disability Status' };
-    }
-    if (/(veteran)/i.test(qLower) && profile.veteranStatus) {
-      return { desiredAnswer: profile.veteranStatus, displayLabel: 'Veteran Status' };
-    }
-    if (/(gender|sex|race|ethnicity|veteran|disability|diverse)/i.test(qLower)) {
-      const declineOpt = opts.find((o) => /prefer\s+not|decline|not\s+wish/i.test(`${o.text} ${o.label}`));
-      if (declineOpt) {
-        return { desiredAnswer: declineOpt.text || declineOpt.label, displayLabel };
-      }
-    }
-
-    // For required radio/yes-no groups with no explicit match, prefer non-negative affirmative option or first clear option
-    if (sample.required || opts.some((o) => /^(yes|no)$/i.test(o.text.trim()))) {
-      const yesOpt = opts.find((o) => /^yes$/i.test(o.text.trim()));
-      if (yesOpt) return { desiredAnswer: yesOpt.text.trim(), displayLabel };
-      const firstOpt = opts.find((o) => o.text.trim().length > 0);
-      if (firstOpt) return { desiredAnswer: firstOpt.text.trim(), displayLabel };
-    }
-
-    return null;
+    return resolveLegacyRadioDefault(opts, questionKey, profile, req, trainedRules, platform);
   }
 
   private resolveCheckboxAction(
@@ -5244,34 +5251,7 @@ export class BrowserAgentService {
     trainedRules: AgentTrainedAnswer[],
     platform?: PlatformName,
   ): { desiredChecked: boolean; fieldLabel: string; ruleId?: string } | null {
-    if (control.inSearchOrNavChrome) return null;
-    const key = `${control.groupLabel || ''} ${control.label} ${control.text} ${control.name} ${control.id}`.toLowerCase();
-    if (!key.trim() || /(subscribe|newsletter|marketing|promotional|job\s*alert|weekly\s*digest)/i.test(key)) {
-      return null;
-    }
-
-    const trained = findMatchingTrainedRule(key, trainedRules, platform);
-    if (trained) {
-      const yes = !/^(no|false|uncheck|0)$/i.test(trained.answer.trim());
-      return { desiredChecked: yes, fieldLabel: trained.questionPattern, ruleId: trained.id };
-    }
-
-    const fieldLabel = (control.label || control.text || control.groupLabel || 'Confirmation')
-      .replace(/\*/g, '')
-      .replace(/\s+/g, ' ')
-      .trim()
-      .slice(0, 48);
-
-    if (
-      control.required ||
-      /(agree|consent|terms|privacy|policy|acknowledg|certif|confirm|declare|true\s+and\s+accurate|authoriz|18\s*\+|eligib)/i.test(
-        key,
-      )
-    ) {
-      return { desiredChecked: true, fieldLabel };
-    }
-
-    return null;
+    return resolveLegacyCheckboxAction(control, trainedRules, platform);
   }
 
   private async runExternalBatchFieldFiller(
@@ -5320,8 +5300,13 @@ export class BrowserAgentService {
       for (const ans of answers) {
         map.set(ans.ref, { value: ans.value, fieldLabel: ans.fieldLabel });
       }
-    } catch {
-      // Fallback cleanly to deterministic resolver
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : 'External batch field filler failed';
+      this.pushMessage(session, {
+        role: 'system',
+        kind: 'text',
+        text: `AI form filler request failed (${msg.slice(0, 180)}). Only deterministic saved profile values will be used.`,
+      });
     }
     return map;
   }
@@ -5845,14 +5830,7 @@ export class BrowserAgentService {
   }
 
   private findSubmitControl(controls: AgentDomControl[]): AgentDomControl | undefined {
-    return controls.find(
-      (c) =>
-        !c.inSearchOrNavChrome &&
-        (c.tag === 'button' || c.tag === 'a' || c.type === 'submit' || c.type === 'button') &&
-        /\b(submit|send\s+application|finish\s+application|complete\s+application)\b/i.test(
-          `${c.text} ${c.label}`,
-        ),
-    );
+    return controls.find((c) => isFinalSubmitControl(c));
   }
 
   private findApplyActionControl(controls: AgentDomControl[]): AgentDomControl | undefined {
@@ -6111,6 +6089,7 @@ export class BrowserAgentService {
               }
             }
             if (!best) return null;
+            document.querySelectorAll(`[data-ap-ref="${refName}"]`).forEach((el) => el.removeAttribute('data-ap-ref'));
             best.el.setAttribute('data-ap-ref', refName);
             const r = best.el.getBoundingClientRect();
             return {
@@ -6267,6 +6246,7 @@ export class BrowserAgentService {
 
           let matchedCta: { ref: string; label: string; matchedHeading: string; box: { x: number; y: number; width: number; height: number } } | null = null;
           if (bestMatch) {
+            document.querySelectorAll('[data-ap-ref="ap_career_0"]').forEach((el) => el.removeAttribute('data-ap-ref'));
             bestMatch.el.setAttribute('data-ap-ref', 'ap_career_0');
             const r = bestMatch.el.getBoundingClientRect();
             matchedCta = {
@@ -6390,7 +6370,7 @@ export class BrowserAgentService {
   private async applyOpenJobPage(
     session: ManagedSession,
     options: { pauseBeforeSubmit: boolean; jobTitle?: string; company?: string; fromBatchQueue: boolean },
-  ): Promise<'gated' | 'review' | 'applied' | 'skipped' | 'aborted' | 'done'> {
+  ): Promise<'gated' | 'review' | 'needs_confirmation' | 'applied' | 'skipped' | 'aborted' | 'done'> {
     if (!session.page || session.page.isClosed()) return 'aborted';
     this.clearCursor(session, 'Scanning page…');
     if (await this.evaluateGateAfterAction(session)) return 'gated';
@@ -6526,14 +6506,8 @@ export class BrowserAgentService {
         return 'review';
       }
 
-      const bodyConfirmed = await session.page
-        .evaluate(() =>
-          /\b(application\s+submitted|thank\s+you\s+for\s+applying|already\s+applied|successfully\s+applied)\b/i.test(
-            document.body?.innerText || '',
-          ),
-        )
-        .catch(() => false);
-      if (bodyConfirmed) {
+      const bodyText = await session.page.evaluate(() => document.body?.innerText || '').catch(() => '');
+      if (hasApplicationConfirmationText(bodyText)) {
         return 'applied';
       }
 
@@ -6577,8 +6551,10 @@ export class BrowserAgentService {
       await this.captureFallbackFrame(session);
       if (await this.evaluateGateAfterAction(session)) return 'gated';
     }
+    const postSubmitText = await session.page.evaluate(() => document.body?.innerText || '').catch(() => '');
     this.clearCursor(session, 'Complete');
-    return clickedApply || submitBtn || allFilledFields.length > 0 ? 'applied' : 'done';
+    if (hasApplicationConfirmationText(postSubmitText)) return 'applied';
+    return clickedApply || submitBtn ? 'needs_confirmation' : 'done';
   }
 
   private createWorkerSession(
@@ -6817,12 +6793,19 @@ export class BrowserAgentService {
           status: 'failed',
           notes: 'Opened page in Live Agent Studio, but no matching application form or Apply button was found.',
         });
+      } else if (outcome === 'needs_confirmation') {
+        rec.status = 'needs_confirmation';
+        rec.detail = 'Submitted — awaiting page or user confirmation';
+        await this.store.updateJob(rootSession.user, job.id, {
+          status: 'needs_confirmation',
+          notes: 'Clicked Apply/Submit, but no confirmation message was verified on page. Please confirm.',
+        });
       } else {
         rec.status = 'applied';
-        rec.detail = 'Applied cleanly in parallel';
+        rec.detail = 'Applied cleanly in parallel (confirmed)';
         await this.store.updateJob(rootSession.user, job.id, {
           status: 'applied',
-          notes: 'Applied in parallel via Live Browser + Agent Studio.',
+          notes: 'Applied with on-page confirmation via Live Browser + Agent Studio.',
         });
       }
       if (rootSession.batchQueue && rootSession.queueRunEpoch === epoch) {
@@ -7091,12 +7074,19 @@ export class BrowserAgentService {
               status: 'failed',
               notes: 'Opened page in Live Agent Studio, but no matching application form or Apply button was found.',
             });
+          } else if (outcome === 'needs_confirmation') {
+            primaryRec.status = 'needs_confirmation';
+            primaryRec.detail = 'Submitted — awaiting confirmation';
+            await this.store.updateJob(session.user, primaryJob.id, {
+              status: 'needs_confirmation',
+              notes: 'Clicked Apply/Submit, but no confirmation message was verified on page. Please confirm.',
+            });
           } else {
             primaryRec.status = 'applied';
-            primaryRec.detail = 'Applied cleanly';
+            primaryRec.detail = 'Applied cleanly (confirmed)';
             await this.store.updateJob(session.user, primaryJob.id, {
               status: 'applied',
-              notes: 'Applied via Live Browser + Agent Studio.',
+              notes: 'Applied with on-page confirmation via Live Browser + Agent Studio.',
             });
           }
           session.batchQueue.pendingJobIds = session.batchQueue.pendingJobIds.filter((id) => id !== primaryJob.id);
@@ -7111,7 +7101,9 @@ export class BrowserAgentService {
                 ? `Skipped closed posting "${primaryJob.title}" (${session.batchQueue.completed}/${session.batchQueue.total}).`
                 : outcome === 'done'
                   ? `Could not find an application form for "${primaryJob.title}" (${session.batchQueue.completed}/${session.batchQueue.total}).`
-                  : `Completed "${primaryJob.title}" (${session.batchQueue.completed}/${session.batchQueue.total}).`,
+                  : outcome === 'needs_confirmation'
+                    ? `Action sent for "${primaryJob.title}" — marked Needs Confirmation until verified (${session.batchQueue.completed}/${session.batchQueue.total}).`
+                    : `Completed "${primaryJob.title}" (${session.batchQueue.completed}/${session.batchQueue.total}).`,
           });
           this.emitState(session);
         } catch (err) {

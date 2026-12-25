@@ -52,6 +52,10 @@ const STATUS_BADGE: Record<JobStatus, { label: string; cls: string }> = {
     label: 'Waiting Review',
     cls: 'bg-[#eaf1ff] text-[#173566]',
   },
+  needs_confirmation: {
+    label: 'Needs Confirmation',
+    cls: 'bg-amber-50 text-amber-800',
+  },
   applied: {
     label: 'Applied',
     cls: 'bg-emerald-50 text-emerald-700',

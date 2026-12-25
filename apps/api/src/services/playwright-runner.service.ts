@@ -17,6 +17,7 @@ import type {
   PlatformName,
   RunnerStateSnapshot,
 } from '../types.js';
+import { hasApplicationConfirmationText } from './browser-agent.service.js';
 import { checkManualCaptchaCleared, detectPortalGate } from './captcha-detector.js';
 import type { DataStoreService, PortalStorageState } from './data-store.service.js';
 import { getPlatformAdapter } from './platform-registry.js';
@@ -871,14 +872,19 @@ export class PlaywrightRunnerService {
             }
           }
 
+          const pageBodyText = await page.evaluate(() => document.body?.innerText ?? '').catch(() => '');
+          const confirmedApplied = hasApplicationConfirmationText(pageBodyText);
           await this.store.updateJob(active.user, job.id, {
-            status: 'applied',
-            notes:
-              filledFields.length > 0
-                ? `Applied (pre-filled: ${filledFields.join(', ')})`
-                : 'Completed in visible browser session.',
+            status: confirmedApplied ? 'applied' : 'needs_confirmation',
+            notes: confirmedApplied
+              ? filledFields.length > 0
+                ? `Applied with confirmation (pre-filled: ${filledFields.join(', ')})`
+                : 'Applied with on-page confirmation.'
+              : 'Completed step without on-page submission confirmation — please confirm whether applied.',
           });
-          active.run.appliedCount += 1;
+          if (confirmedApplied) {
+            active.run.appliedCount += 1;
+          }
           active.run.completedJobs += 1;
           await this.store.updateRun(active.user, active.run.id, {
             status: 'running',
@@ -887,9 +893,11 @@ export class PlaywrightRunnerService {
           });
           await this.logEvent(active, {
             jobId: job.id,
-            level: 'success',
-            eventType: 'job_applied',
-            message: `Marked "${job.title}" as applied.`,
+            level: confirmedApplied ? 'success' : 'info',
+            eventType: confirmedApplied ? 'job_applied' : 'job_needs_confirmation',
+            message: confirmedApplied
+              ? `Marked "${job.title}" as applied (confirmed on page).`
+              : `Marked "${job.title}" as needs confirmation (no on-page confirmation found).`,
           });
 
           await this.saveContextStorageState(context, active.user, active.run.platform).catch(

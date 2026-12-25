@@ -987,7 +987,9 @@ export function PlatformAgentStudioPage({
                           ? 'bg-emerald-500'
                           : w.status === 'waiting_review'
                             ? 'bg-sky-500'
-                            : w.status === 'waiting_captcha' || w.status === 'waiting_login'
+                            : w.status === 'needs_confirmation'
+                              ? 'bg-amber-400'
+                              : w.status === 'waiting_captcha' || w.status === 'waiting_login'
                               ? 'bg-amber-500'
                               : w.status === 'failed' || w.status === 'skipped'
                                 ? 'bg-rose-400'
@@ -1021,7 +1023,7 @@ export function PlatformAgentStudioPage({
 
                 <span className="pb-2 text-[11px] font-semibold text-[#204887] tabular-nums">
                   {hasParallelTabs
-                    ? `${parallelWorkers.filter((w) => ['waiting_review', 'applied', 'waiting_captcha'].includes(w.status)).length}/${snapshot.batchQueue.total} ready`
+                    ? `${parallelWorkers.filter((w) => ['waiting_review', 'needs_confirmation', 'applied', 'waiting_captcha'].includes(w.status)).length}/${snapshot.batchQueue.total} ready`
                     : 'Parallel Mode'}
                 </span>
               </div>

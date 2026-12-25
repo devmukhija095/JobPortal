@@ -864,8 +864,8 @@ test('Queue apply-jobs clicks Apply button, fills forms on Studio session, and a
       headers: { authorization: `Bearer ${token}` },
     });
     const finalJobs = finalJobsRes.json().jobs as Array<{ id: string; status: string }>;
-    assert.equal(finalJobs.find((j) => j.id === job1Id)?.status, 'applied');
-    assert.equal(finalJobs.find((j) => j.id === job2Id)?.status, 'applied');
+    assert.equal(finalJobs.find((j) => j.id === job1Id)?.status, 'needs_confirmation');
+    assert.equal(finalJobs.find((j) => j.id === job2Id)?.status, 'needs_confirmation');
   } finally {
     await app.close();
     await new Promise<void>((resolve) => server.close(() => resolve()));
@@ -1221,10 +1221,10 @@ test('Agent handles Apply with Indeed popup, preserves prefilled locality, fills
 
     assert.equal(captured.step1ContinueClicked, true, 'Agent should scroll offscreen Continue into view and advance');
     assert.equal(captured.step1Locality, 'Jagatpura, Jaipur, Rajasthan', 'Should preserve richer prefilled locality containing Jaipur');
-    assert.equal(captured.step1Postal, '302017', 'Should derive proper Jaipur postal code instead of city name');
+    assert.equal(captured.step1Postal, '', 'Must not invent a Jaipur postal code when profile postalCode is blank');
     assert.ok(
-      captured.step1Street.length > 0 && captured.step1Street.toLowerCase() !== 'jaipur',
-      `Should fill a valid derived street address, got: ${captured.step1Street}`,
+      !captured.step1Street.toLowerCase().includes('main road'),
+      `Must not invent a "Main Road" street address, got: ${captured.step1Street}`,
     );
     assert.equal(captured.step2Name, 'Dev Mukhija', 'Should fill Full Name on popup step 2');
     assert.equal(captured.step2Phone, '7357872939', 'Should fill Phone Number via autocomplete=tel');
@@ -1249,8 +1249,8 @@ test('Agent handles Apply with Indeed popup, preserves prefilled locality, fills
     });
     assert.equal(reqFill.statusCode, 200);
     assert.equal(captured.customEmail, 'devmukhija999@gmail.com', 'Should fill required email input');
-    assert.ok(captured.customAnswer.length > 0, 'Should auto-fill custom required question cleanly');
-    assert.equal(captured.customContinueClicked, true, 'Agent should advance Continue after filling every field');
+    assert.equal(captured.customAnswer, '', 'Must leave unknown required custom question blank instead of inventing an answer');
+    assert.equal(captured.customContinueClicked, false, 'Must pause instead of advancing past an unanswered required question');
   } finally {
     await app.close();
     await new Promise<void>((resolve) => server.close(() => resolve()));
@@ -1541,7 +1541,7 @@ test('Agent handles radio resume cards -> Next -> iframe Q&A training -> auto-le
       payload: pdfPayload,
     });
 
-    // Train sponsorship rule via REST API
+    // Train sponsorship and shift rules via REST API (never guessed without user answer)
     const trainRes = await app.inject({
       method: 'POST',
       url: '/api/agent/training',
@@ -1549,6 +1549,13 @@ test('Agent handles radio resume cards -> Next -> iframe Q&A training -> auto-le
       payload: { questionPattern: 'visa sponsorship', answer: 'No', category: 'custom' },
     });
     assert.equal(trainRes.statusCode, 200);
+    const shiftTrainRes = await app.inject({
+      method: 'POST',
+      url: '/api/agent/training',
+      headers: { authorization: `Bearer ${token}` },
+      payload: { questionPattern: 'shift', answer: 'Yes', category: 'custom' },
+    });
+    assert.equal(shiftTrainRes.statusCode, 200);
 
     // Start agent on /job-open and trigger chat training rule + apply
     await app.inject({
@@ -1994,18 +2001,18 @@ test('Agent fills every form field type (select, checkbox, radio, date, postal/s
     assert.equal(fillRes.statusCode, 200);
     const snap = fillRes.json().snapshot;
 
-    assert.equal(obs.postal, '302017', 'Should derive Jaipur postal code automatically');
-    assert.ok(obs.street.includes('Jagatpura'), `Should derive street address from locality, got ${obs.street}`);
-    assert.equal(obs.state, 'Rajasthan', 'Should fill State accurately');
-    assert.equal(obs.country, 'India', 'Should fill Country accurately');
-    assert.equal(obs.degree, 'bachelors', 'Should pick Bachelor Degree from <select>');
-    assert.match(obs.startDate, /^\d{4}-\d{2}-\d{2}$/, 'Should fill ISO date input');
-    assert.ok(obs.githubUrl.includes('github.com'), `Should fill GitHub URL fallback, got ${obs.githubUrl}`);
-    assert.ok(obs.customText.length > 0, 'Should fill generic required custom text input');
-    assert.ok(obs.whyJoin.includes('React'), 'Should compose contextual summary/cover textarea');
-    assert.equal(obs.sponsorshipNoSelected, true, 'Should select No on visa sponsorship radio group');
-    assert.equal(obs.workAuthChecked, true, 'Should check consent/confirmation checkbox');
-    assert.equal(snap.status, 'waiting_review', 'Should hover Submit button only after filling every field cleanly');
+    assert.equal(obs.postal, '', 'Must not invent Jaipur postal code when blank in profile');
+    assert.ok(obs.street.includes('Jagatpura'), `Should derive street segment from saved locality, got ${obs.street}`);
+    assert.equal(obs.state, 'Rajasthan', 'Should derive state segment from saved location');
+    assert.equal(obs.country, '', 'Must not invent country when blank in profile');
+    assert.equal(obs.degree, '', 'Must not invent degree when blank in profile');
+    assert.equal(obs.startDate, '', 'Must not invent start date when blank in profile');
+    assert.equal(obs.githubUrl, '', 'Must not invent GitHub URL when blank in profile');
+    assert.equal(obs.customText, '', 'Must not invent answer for unknown required custom text input');
+    assert.equal(obs.whyJoin, '', 'Must not fabricate cover note when summary/notes are blank');
+    assert.equal(obs.sponsorshipNoSelected, false, 'Must not guess visa sponsorship radio without saved answer');
+    assert.equal(obs.workAuthChecked, false, 'Must not auto-check consent/confirmation checkbox without approval');
+    assert.equal(snap.status, 'waiting_review', 'Should pause cleanly to ask for missing required fields');
   } finally {
     await app.close();
     await new Promise<void>((resolve) => server.close(() => resolve()));
@@ -3874,7 +3881,7 @@ test('Bulk apply-jobs handles Access Denied gates, closed-job skips, generic Rea
       payload: { jobIds: [extJobId], pauseBeforeSubmit: false },
     });
     await waitForSnap((s) => !s.batchQueue && s.status === 'ready');
-    assert.equal((await getJob(extJobId)).status, 'applied');
+    assert.equal((await getJob(extJobId)).status, 'needs_confirmation');
     assert.equal(filledExternalName, 'Dev Mukhija');
   } finally {
     await app.close();

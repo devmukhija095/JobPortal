@@ -30,6 +30,17 @@ export const ALLOWED_WEB_ORIGINS = new Set<string>(
 const rawMaxParallel = Number(process.env.MAX_PARALLEL_JOBS ?? '');
 const defaultMaxParallel = hasDesktopDisplay() ? 10 : 3;
 
+export const DEV_LOCAL_AUTH_SECRET = 'jobportal-local-dev-secret-2026';
+
+export function resolveLocalAuthSecret(nodeEnv: string | undefined, rawSecret: string | undefined): string {
+  const trimmed = (rawSecret ?? '').trim();
+  if (trimmed) return trimmed;
+  if (nodeEnv === 'production') {
+    throw new Error('LOCAL_AUTH_SECRET must be set in production');
+  }
+  return DEV_LOCAL_AUTH_SECRET;
+}
+
 export const env = {
   PORT: Number(process.env.PORT ?? 4000),
   WEB_URL: resolvedWebUrl,
@@ -39,7 +50,7 @@ export const env = {
   SUPABASE_SERVICE_ROLE_KEY: (process.env.SUPABASE_SERVICE_ROLE_KEY ?? '').trim(),
   SUPABASE_RESUME_BUCKET: (process.env.SUPABASE_RESUME_BUCKET ?? 'resumes').trim(),
   DATABASE_URL: (process.env.DATABASE_URL ?? '').trim(),
-  LOCAL_AUTH_SECRET: process.env.LOCAL_AUTH_SECRET ?? 'jobportal-local-dev-secret-2026',
+  LOCAL_AUTH_SECRET: resolveLocalAuthSecret(process.env.NODE_ENV, process.env.LOCAL_AUTH_SECRET),
   PLAYWRIGHT_HEADLESS: process.env.PLAYWRIGHT_HEADLESS === 'true',
   BROWSER_CHANNEL: (process.env.BROWSER_CHANNEL ?? 'chrome').trim(),
   HUMAN_WAIT_SECONDS: Number(process.env.HUMAN_WAIT_SECONDS ?? 300),

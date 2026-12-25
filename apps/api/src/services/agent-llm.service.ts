@@ -14,7 +14,7 @@ export const AGENT_PROVIDER_CATALOG: AgentProviderMeta[] = [
   {
     id: 'claude',
     name: 'Anthropic Claude',
-    defaultModel: 'claude-sonnet-4-20250514',
+    defaultModel: 'claude-sonnet-5-6',
     defaultBaseUrl: 'https://api.anthropic.com/v1/messages',
     requiresKey: true,
     keyHint: 'sk-ant-...',
@@ -469,7 +469,7 @@ async function callProviderRawText(params: {
           : params.user;
       const res = await fetch(endpoint, {
         method: 'POST',
-        signal: AbortSignal.timeout(20_000),
+        signal: AbortSignal.timeout(60_000),
         headers: {
           'content-type': 'application/json',
           'x-api-key': params.apiKey,
@@ -477,7 +477,7 @@ async function callProviderRawText(params: {
         },
         body: JSON.stringify({
           model: modelUsed,
-          max_tokens: params.maxTokens ?? 1200,
+          max_tokens: params.maxTokens ?? 4096,
           system: [
             {
               type: 'text',
@@ -681,7 +681,7 @@ export async function planWithExternalAgent(params: {
     system: prompt.system,
     user: prompt.user,
     imageBase64: params.screenshotBase64,
-    maxTokens: 1200,
+    maxTokens: 4096,
     jsonMode: true,
   });
 
@@ -700,7 +700,7 @@ export async function planWithExternalAgent(params: {
         system:
           'Convert the following agent draft into ONE valid strict JSON object matching { "evaluation": string, "thought": string, "nextGoal": string, "reply": string, "done": boolean, "actions": [...] }. Return ONLY the JSON object with no markdown.',
         user: firstRes.text.slice(0, 3500),
-        maxTokens: 1200,
+        maxTokens: 4096,
         jsonMode: true,
       });
       const repaired = extractJsonObject(repairRes.text);
@@ -796,10 +796,10 @@ export async function answerFormFieldsWithExternalAgent(params: {
   const system = [
     'You fill job application form fields accurately on behalf of the candidate.',
     'Reply ONLY with strict JSON: {"answers":[{"ref":string,"value":string,"fieldLabel":string}]}.',
-    'Provide an appropriate answer for EVERY requested field based on candidateProfile, trainedRules, requirements, and job context.',
+    'Only answer a field when the answer is directly supported by candidateProfile or trainedRules. If a value is missing or unknown, omit that field or return "unknown" — NEVER guess or invent.',
     '- For select/radio/combobox with options, pick the exact matching option text from options[].',
-    '- For optional demographic questions (gender, ethnicity, disability, veteran) when missing in profile, pick "Prefer not to say" / "I do not wish to answer".',
-    '- For notice/availability when absent, use 30 days / Immediate / As soon as possible as appropriate.',
+    '- For demographic, legal, criminal-record, sponsorship, work-authorization, or consent questions, return "unknown" unless explicitly present in candidateProfile or trainedRules.',
+    '- For notice period, salary, CGPA, graduation year, links, or availability dates when absent, return "unknown" — NEVER invent defaults.',
     '- NEVER fabricate government IDs, tax/passport numbers, third-party references, or missing licenses.',
     '- For checkbox, return "true" to check or "false" to leave unchecked.',
     '- For date inputs, return ISO YYYY-MM-DD format.',
@@ -825,7 +825,7 @@ export async function answerFormFieldsWithExternalAgent(params: {
       apiKey: params.apiKey,
       system,
       user,
-      maxTokens: 900,
+      maxTokens: 2048,
     });
     const parsed = extractJsonObject(text);
     const rawAnswers = parsed && Array.isArray(parsed.answers) ? parsed.answers : [];
@@ -835,7 +835,7 @@ export async function answerFormFieldsWithExternalAgent(params: {
       const obj = item as Record<string, unknown>;
       const ref = typeof obj.ref === 'string' ? obj.ref.trim() : '';
       const value = typeof obj.value === 'string' ? obj.value.trim() : typeof obj.value === 'number' || typeof obj.value === 'boolean' ? String(obj.value) : '';
-      if (!ref || !value) continue;
+      if (!ref || !value || /^(?:unknown|missing|n\/a|none|unspecified)$/i.test(value)) continue;
       results.push({
         ref,
         value: value.slice(0, 1200),
@@ -932,7 +932,7 @@ export async function testAgentProviderConnection(params: {
       apiKey: params.apiKey,
       system: 'Reply strictly with JSON {"ok":true}.',
       user: 'ping',
-      maxTokens: 24,
+      maxTokens: 256,
     });
     return {
       ok: true,

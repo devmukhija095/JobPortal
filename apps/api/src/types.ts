@@ -27,6 +27,7 @@ export const JobStatusSchema = z.enum([
   'waiting_captcha',
   'waiting_login',
   'waiting_review',
+  'needs_confirmation',
   'applied',
   'skipped',
   'failed',
