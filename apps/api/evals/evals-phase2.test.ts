@@ -4,15 +4,14 @@ import path from 'node:path';
 import test from 'node:test';
 import { fileURLToPath } from 'node:url';
 import { chromium, type Browser } from 'playwright';
-import { getChromiumLaunchArgs, resolveChromiumChannels } from '../../src/config/env.js';
-import { startEvalFixtureServer } from '../../evals/fixtures/server.js';
-import { aggregateResults, estimateCostUsd, gradeCaseRun } from '../../evals/grade.js';
-import { getEvalProfileMap } from '../../evals/profiles/index.js';
-import type { EvalCase, EvalCaseRunOutput } from '../../evals/types.js';
+import { getChromiumLaunchArgs, resolveChromiumChannels } from '../src/config/env.js';
+import { startEvalFixtureServer } from './fixtures/server.js';
+import { aggregateResults, estimateCostUsd, gradeCaseRun } from './grade.js';
+import { getEvalProfileMap } from './profiles/index.js';
+import type { EvalCase, EvalCaseRunOutput } from './types.js';
 
 const __filename = fileURLToPath(import.meta.url);
-const __dirname = path.dirname(__filename);
-const EVALS_DIR = path.resolve(__dirname, '..', '..', 'evals');
+const EVALS_DIR = path.dirname(__filename);
 
 async function readCases(): Promise<EvalCase[]> {
   return JSON.parse(await fs.readFile(path.join(EVALS_DIR, 'cases.json'), 'utf8')) as EvalCase[];

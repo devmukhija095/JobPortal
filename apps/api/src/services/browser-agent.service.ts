@@ -1189,10 +1189,10 @@ function buildDefaultRequirements(profile: CandidateProfile): AgentRequirements 
     'Software Engineer';
   return {
     targetRole: derivedRole,
-    location: profile.preferredLocations[0] || profile.location || 'Bengaluru',
+    location: profile.preferredLocations[0] || profile.location || '',
     minSalary: profile.expectedCtc || '',
-    noticePeriod: profile.noticePeriod || '30 days',
-    workMode: profile.workModePreference || 'Hybrid / Remote',
+    noticePeriod: profile.noticePeriod || '',
+    workMode: profile.workModePreference || '',
     autoFillProfile: true,
     pauseOnCaptcha: true,
     pauseBeforeSubmit: true,
@@ -5722,6 +5722,35 @@ export class BrowserAgentService {
         .join('|')}::${nextBtn.text}`;
       if (seenStepFingerprints.has(fingerprint)) break;
       seenStepFingerprints.add(fingerprint);
+
+      if (nextBtn.type === 'submit' && session.requirements.pauseBeforeSubmit) {
+        const disguisedSubmit = await session.page
+          .evaluate((ref) => {
+            const btn = ref ? document.querySelector(`[data-ap-ref="${ref}"]`) : null;
+            const attrText = btn
+              ? `${btn.getAttribute('data-action') || ''} ${btn.getAttribute('data-testid') || ''} ${btn.getAttribute('name') || ''} ${btn.getAttribute('id') || ''} ${btn.getAttribute('aria-label') || ''}`
+              : '';
+            if (/(final[-_\s]?submit|send[-_\s]?app|complete[-_\s]?app|submit[-_\s]?app)/i.test(attrText)) {
+              return true;
+            }
+            const body = (document.body?.innerText || '').replace(/\s+/g, ' ');
+            return /\b(?:review\s+your\s+(?:answers|application)\s+and\s+submit|permanently\s+submit\s+your\s+application|final\s+review\s+step.*submit)\b/i.test(body);
+          }, nextBtn.ref)
+          .catch(() => false);
+        if (disguisedSubmit) {
+          session.status = 'waiting_review';
+          session.pauseReason = 'review';
+          session.pauseMessage = `Paused before clicking "${nextBtn.text || 'Continue'}" because this step appears to be the final submit.`;
+          this.updatePlanStep(session, 'review', 'paused', 'Awaiting final human review');
+          this.pushMessage(session, {
+            role: 'agent',
+            kind: 'gate',
+            text: `Paused before clicking "${nextBtn.text || 'Continue'}" — this looks like a final submission step. Review on the left and submit when ready.`,
+          });
+          this.emitState(session);
+          return allFilled;
+        }
+      }
 
       await this.cursorClickControl(session, nextBtn, `Clicking "${nextBtn.text || 'Continue'}"`);
       const prevControlCount = latestControls.length;
