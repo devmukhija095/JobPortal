@@ -102,24 +102,14 @@ export function cleanRoleDisplay(raw: string): string {
 }
 
 const MONOGRAM_PALETTE = [
-  'bg-[#00236F] text-white',
-  'bg-[#111827] text-white',
-  'bg-[#95491C] text-white',
-  'bg-[#006C4A] text-white',
-  'bg-[#4338CA] text-white',
-  'bg-[#0F766E] text-white',
-  'bg-[#6D28D9] text-white',
-  'bg-[#0284C7] text-white',
+  'bg-[#EAF1FF] text-[#204887]',
+  'bg-[#DCE8FF] text-[#173566]',
+  'bg-[#204887] text-white',
+  'bg-[#183462] text-white',
 ];
 
 export function getCompanyMonogram(company: string): { text: string; className: string } {
   const cleaned = cleanCompanyDisplay(company);
-  const lower = cleaned.toLowerCase();
-  if (lower.includes('stripe')) return { text: 'S', className: 'bg-[#00236F] text-white' };
-  if (lower.includes('linear')) return { text: 'L', className: 'bg-[#111827] text-white' };
-  if (lower.includes('postman')) return { text: 'P', className: 'bg-[#B45309] text-white' };
-  if (lower.includes('scaleops')) return { text: 'SO', className: 'bg-[#006C4A] text-white' };
-
   const words = cleaned.replace(/[^a-zA-Z0-9\s]/g, ' ').trim().split(/\s+/).filter(Boolean);
   const text =
     words.length >= 2

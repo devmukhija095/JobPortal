@@ -1,4 +1,4 @@
-import { CheckCircle2, FileText, Mail, ShieldCheck, Sparkles } from 'lucide-react';
+import { Check, FileText, Mail, ShieldCheck } from 'lucide-react';
 
 interface SetupChecklistBannerProps {
   hasResume: boolean;
@@ -22,7 +22,7 @@ export function SetupChecklistBanner({
   const steps = [
     {
       id: 'resume',
-      label: 'Upload Resume',
+      label: 'Upload resume',
       detail: hasResume ? resumeFilename || 'Ready to attach' : 'PDF, DOC, DOCX, or TXT',
       done: hasResume,
       cta: hasResume ? 'Update' : 'Upload',
@@ -31,8 +31,8 @@ export function SetupChecklistBanner({
     },
     {
       id: 'email',
-      label: 'Connect Email',
-      detail: smtpConfigured ? 'Connected & encrypted' : 'Pick Gmail + paste App Password',
+      label: 'Connect email',
+      detail: smtpConfigured ? 'Connected & encrypted' : 'Gmail or SMTP app password',
       done: smtpConfigured,
       cta: smtpConfigured ? 'Edit' : 'Connect',
       icon: Mail,
@@ -40,117 +40,88 @@ export function SetupChecklistBanner({
     },
     {
       id: 'linkedin',
-      label: 'Sign In to LinkedIn',
-      detail: linkedInSessionSaved ? 'Session saved for daily scan' : 'Save session once in Studio',
+      label: 'Sign in to LinkedIn',
+      detail: linkedInSessionSaved ? 'Session saved for scanning' : 'Save session once in Agent',
       done: linkedInSessionSaved,
-      cta: linkedInSessionSaved ? 'Open' : 'Sign In',
+      cta: linkedInSessionSaved ? 'Open' : 'Sign in',
       icon: ShieldCheck,
       onClick: onGoLinkedIn,
     },
   ];
 
   const completedCount = steps.filter((s) => s.done).length;
-  const allReady = completedCount === steps.length;
-
-  // Compact ready strip once all 3 steps are connected
-  if (allReady) {
-    return (
-      <section className="ap-card flex flex-wrap items-center justify-between gap-3 px-4 py-2.5">
-        <div className="flex flex-wrap items-center gap-3">
-          <span className="inline-flex items-center gap-1.5 rounded-full bg-[#E6FAF1] px-2.5 py-1 text-[11px] font-bold text-[#006C4A] ring-1 ring-[#006C4A]/15">
-            <CheckCircle2 className="h-3.5 w-3.5" />
-            3/3 Ready
-          </span>
-          <div className="hidden items-center gap-1 sm:flex">
-            {[0, 1, 2].map((i) => (
-              <span key={i} className="h-1.5 w-6 rounded-full bg-[#006C4A]" />
-            ))}
-          </div>
-          <span className="text-xs font-bold text-[#1A1B21]">All connected</span>
-          <span className="text-xs text-[#444651]">
-            Use <span className="font-semibold text-[#1A1B21]">Scan Jobs</span> to collect leads or{' '}
-            <span className="font-semibold text-[#1A1B21]">Run &amp; Apply</span> to scan and send emails.
-          </span>
-        </div>
-      </section>
-    );
+  if (completedCount === steps.length) {
+    return null;
   }
 
   return (
-    <section className="ap-card overflow-hidden p-4 sm:p-5">
-      <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
-        <div className="flex items-center gap-3">
-          <span className="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl bg-[#EFF0FF] text-[#00236F]">
-            <Sparkles className="h-4 w-4" />
-          </span>
-          <div>
-            <div className="flex flex-wrap items-center gap-2">
-              <h2 className="text-sm font-bold text-[#1A1B21]">
-                {`Quick Setup · ${completedCount} of ${steps.length} complete`}
-              </h2>
-              <div className="hidden items-center gap-1 sm:flex">
-                {steps.map((s) => (
-                  <span
-                    key={s.id}
-                    className={`h-1.5 w-5 rounded-full ${s.done ? 'bg-[#006C4A]' : 'bg-[#E1E1EF]'}`}
-                  />
-                ))}
-              </div>
+    <section className="ap-card p-3.5 sm:p-4">
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <div>
+          <div className="flex flex-wrap items-center gap-2">
+            <h2 className="text-[14px] font-semibold text-[#0F1B30]">
+              Finish setup · {completedCount} of {steps.length} done
+            </h2>
+            <div className="hidden items-center gap-1 sm:flex" aria-hidden="true">
+              {steps.map((s) => (
+                <span
+                  key={s.id}
+                  className={`h-1.5 w-6 rounded-full ${s.done ? 'bg-[#204887]' : 'bg-[#DEE5F0]'}`}
+                />
+              ))}
             </div>
-            <p className="text-xs text-[#444651]">
-              Complete these 3 steps once to unlock on-demand job scanning, email outreach, and reply tracking.
-            </p>
           </div>
+          <p className="mt-0.5 text-[12px] text-[#55627A]">
+            Complete these 3 steps once to run job scanning, email outreach, and reply tracking.
+          </p>
         </div>
       </div>
 
-      {!allReady && (
-        <div className="mt-3.5 grid gap-2.5 sm:grid-cols-3">
-          {steps.map((step, idx) => {
-            const Icon = step.icon;
-            return (
-              <button
-                key={step.id}
-                type="button"
-                onClick={step.onClick}
-                className={`group flex items-center justify-between gap-3 rounded-xl p-3 text-left ring-1 transition-all ${
-                  step.done
-                    ? 'bg-[#E6FAF1]/65 ring-[#006C4A]/20 hover:bg-[#E6FAF1]'
-                    : 'bg-[#F4F3FA]/80 ring-[#E1E1EF] hover:bg-[#EFF0FF]/80 hover:ring-[#00236F]/30'
-                }`}
-              >
-                <div className="flex min-w-0 items-center gap-2.5">
-                  <span
-                    className={`flex h-7 w-7 shrink-0 items-center justify-center rounded-lg text-xs font-bold ${
-                      step.done
-                        ? 'bg-[#006C4A] text-white'
-                        : 'bg-white text-[#1A1B21] ring-1 ring-[#E1E1EF]'
-                    }`}
-                  >
-                    {step.done ? <CheckCircle2 className="h-3.5 w-3.5" /> : idx + 1}
-                  </span>
-                  <div className="min-w-0">
-                    <div className="flex items-center gap-1.5 text-xs font-bold text-[#1A1B21]">
-                      <Icon className="h-3 w-3 shrink-0 text-[#757682]" />
-                      <span className="truncate">{step.label}</span>
-                    </div>
-                    <div className="truncate text-[11px] text-[#444651]">{step.detail}</div>
-                  </div>
-                </div>
+      <div className="mt-3 grid gap-2.5 sm:grid-cols-3">
+        {steps.map((step, idx) => {
+          const Icon = step.icon;
+          return (
+            <button
+              key={step.id}
+              type="button"
+              onClick={step.onClick}
+              className={`group flex items-center justify-between gap-2.5 rounded-[10px] border p-2.5 text-left transition-colors ${
+                step.done
+                  ? 'border-[#DCE8FF] bg-[#F1F5FC] hover:bg-[#EAF1FF]'
+                  : 'border-[#DEE5F0] bg-white hover:border-[#C6D0E0] hover:bg-[#F7F9FD]'
+              }`}
+            >
+              <div className="flex min-w-0 items-center gap-2.5">
                 <span
-                  className={`shrink-0 rounded-full px-2.5 py-1 text-[10px] font-bold ${
+                  className={`flex h-6 w-6 shrink-0 items-center justify-center rounded-full text-[11.5px] font-semibold ${
                     step.done
-                      ? 'bg-white text-[#006C4A]'
-                      : 'bg-[#00236F] text-white group-hover:bg-[#1E3A8A]'
+                      ? 'bg-[#DCE8FF] text-[#173566]'
+                      : 'border border-[#C6D0E0] bg-white text-[#0F1B30]'
                   }`}
                 >
-                  {step.cta}
+                  {step.done ? <Check className="h-3.5 w-3.5" /> : idx + 1}
                 </span>
-              </button>
-            );
-          })}
-        </div>
-      )}
+                <div className="min-w-0">
+                  <div className="flex items-center gap-1.5 text-[12.5px] font-semibold text-[#0F1B30]">
+                    <Icon className="h-3.5 w-3.5 shrink-0 text-[#55627A]" />
+                    <span className="truncate">{step.label}</span>
+                  </div>
+                  <div className="truncate text-[11.5px] text-[#55627A]">{step.detail}</div>
+                </div>
+              </div>
+              <span
+                className={`shrink-0 rounded-[7px] px-2 py-1 text-[11.5px] font-semibold ${
+                  step.done
+                    ? 'bg-white text-[#173566] border border-[#DEE5F0]'
+                    : 'bg-[#204887] text-white group-hover:bg-[#173566]'
+                }`}
+              >
+                {step.cta}
+              </span>
+            </button>
+          );
+        })}
+      </div>
     </section>
   );
 }

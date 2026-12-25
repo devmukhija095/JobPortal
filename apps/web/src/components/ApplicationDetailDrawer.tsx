@@ -17,8 +17,9 @@ import {
 } from 'lucide-react';
 import { useEffect, useState } from 'react';
 import { api } from '../api/client';
-import { cleanCompanyDisplay, cleanRoleDisplay, formatWhatsAppHref, getCompanyMonogram } from '../lib/ui-format';
+import { cleanCompanyDisplay, cleanRoleDisplay, formatWhatsAppHref } from '../lib/ui-format';
 import type { DashboardApplicationEntry, InterviewPrepSheet, LinkedInConnection } from '../types';
+import { StatusChip } from '../ui/StatusChip';
 
 interface ApplicationDetailDrawerProps {
   entry: DashboardApplicationEntry | null;
@@ -40,23 +41,6 @@ function formatTimestamp(iso: string, timeZone: string): string {
     });
   } catch {
     return d.toLocaleString();
-  }
-}
-
-function statusClasses(status: string): string {
-  switch (status) {
-    case 'sent':
-    case 'applied':
-      return 'bg-[#E6FAF1] text-[#006C4A] ring-[#006C4A]/20';
-    case 'approved':
-    case 'sending':
-      return 'bg-[#EFF0FF] text-[#00236F] ring-[#00236F]/20';
-    case 'needs_confirmation':
-      return 'bg-[#FFEDE6] text-[#95491C] ring-[#95491C]/20';
-    case 'failed':
-      return 'bg-rose-50 text-rose-700 ring-rose-200';
-    default:
-      return 'bg-[#F4F3FA] text-[#444651] ring-[#E1E1EF]';
   }
 }
 
@@ -156,97 +140,91 @@ export function ApplicationDetailDrawer({
   const waHref = entry.contactPhone ? formatWhatsAppHref(entry.contactPhone) : '';
   const displayCompany = cleanCompanyDisplay(entry.company);
   const displayRole = cleanRoleDisplay(entry.role);
-  const mono = getCompanyMonogram(displayCompany);
+  const monoLetter = (displayCompany.trim()[0] || 'C').toUpperCase();
 
   return (
     <div className="fixed inset-0 z-50 flex justify-end">
       <div
         onClick={onClose}
-        className="absolute inset-0 bg-[#1A1B21]/30 backdrop-blur-[2px] transition-opacity"
+        className="absolute inset-0 bg-[#0F1B30]/35 backdrop-blur-[1px] transition-opacity"
       />
       <aside
         role="dialog"
         aria-modal="true"
         aria-label="Application details"
-        className="relative z-10 flex h-full w-full max-w-lg flex-col border-l border-[#E1E1EF] bg-white shadow-2xl"
+        className="relative z-10 flex h-full w-full max-w-lg flex-col border-l border-[#DEE5F0] bg-white shadow-2xl"
       >
         {/* Header */}
-        <div className="flex items-start justify-between gap-3 border-b border-[#E1E1EF]/80 px-6 py-5">
-          <div className="flex min-w-0 items-start gap-3.5">
-            <div className={`flex h-11 w-11 shrink-0 items-center justify-center rounded-xl text-sm font-bold shadow-2xs ${mono.className}`}>
-              {mono.text}
+        <div className="flex items-start justify-between gap-3 border-b border-[#DEE5F0] px-5 py-4">
+          <div className="flex min-w-0 items-start gap-3">
+            <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-[10px] bg-[#EAF1FF] text-[13px] font-semibold text-[#204887]">
+              {monoLetter}
             </div>
             <div className="min-w-0 space-y-1">
               <div className="flex flex-wrap items-center gap-1.5">
-                <span
-                  className={`rounded-full px-2.5 py-0.5 text-[10px] font-bold uppercase ring-1 ${statusClasses(entry.status)}`}
-                >
-                  {entry.status}
-                </span>
-                <span className="rounded-full bg-[#F4F3FA] px-2.5 py-0.5 text-[10px] font-semibold uppercase text-[#444651]">
+                <StatusChip status={entry.status} />
+                <span className="rounded-[7px] bg-[#EEF2F8] px-2 py-0.5 text-[11.5px] font-medium capitalize text-[#45536B]">
                   {entry.platform}
                 </span>
                 {entry.replyStatus === 'replied' && (
-                  <span className="rounded-full bg-[#006C4A] px-2.5 py-0.5 text-[10px] font-bold capitalize text-white">
-                    {entry.replyCategory && entry.replyCategory !== 'none' && entry.replyCategory !== 'replied'
-                      ? entry.replyCategory.replace(/_/g, ' ')
-                      : 'Replied'}
-                  </span>
+                  <StatusChip
+                    status="replied"
+                    label={
+                      entry.replyCategory && entry.replyCategory !== 'none' && entry.replyCategory !== 'replied'
+                        ? entry.replyCategory.replace(/_/g, ' ')
+                        : 'Replied'
+                    }
+                  />
                 )}
-                {entry.replyStatus === 'bounced' && (
-                  <span className="rounded-full bg-rose-600 px-2.5 py-0.5 text-[10px] font-bold text-white">
-                    Bounced
-                  </span>
-                )}
+                {entry.replyStatus === 'bounced' && <StatusChip status="bounced" label="Bounced" />}
                 {(entry.followUpCount ?? 0) > 0 && (
-                  <span className="rounded-full bg-[#EFF0FF] px-2.5 py-0.5 text-[10px] font-bold text-[#00236F]">
+                  <span className="rounded-[7px] bg-[#EAF1FF] px-2 py-0.5 text-[11.5px] font-semibold text-[#173566]">
                     Re: ×{entry.followUpCount}
                   </span>
                 )}
                 {entry.coverLetterAttached && (
-                  <span className="rounded-full bg-[#F4F3FA] px-2.5 py-0.5 text-[10px] font-semibold text-[#444651]">
+                  <span className="rounded-[7px] bg-[#EEF2F8] px-2 py-0.5 text-[11.5px] font-medium text-[#55627A]">
                     + Cover PDF
                   </span>
                 )}
               </div>
-              <h2 className="flex items-center gap-1.5 text-lg font-bold tracking-tight text-[#1A1B21]">
-                <Building2 className="h-4 w-4 shrink-0 text-[#757682]" />
+              <h2 className="flex items-center gap-1.5 text-[16px] font-semibold tracking-tight text-[#0F1B30]">
+                <Building2 className="h-4 w-4 shrink-0 text-[#55627A]" />
                 <span className="truncate">{displayCompany}</span>
               </h2>
-              <p className="text-xs font-medium text-[#444651]">{displayRole}</p>
+              <p className="text-[12.5px] text-[#45536B]">{displayRole}</p>
             </div>
           </div>
           <button
             type="button"
             onClick={onClose}
             aria-label="Close details"
-            className="flex h-8 w-8 shrink-0 items-center justify-center rounded-full bg-[#F4F3FA] text-[#444651] hover:bg-[#E9E7EF]"
+            className="flex h-8 w-8 shrink-0 items-center justify-center rounded-[8px] border border-[#DEE5F0] bg-white text-[#45536B] hover:bg-[#F1F5FC]"
           >
             <X className="h-4 w-4" />
           </button>
         </div>
 
         {/* Scrollable Content */}
-        <div className="ap-scroll flex-1 space-y-5 overflow-y-auto px-6 py-5">
-          {/* Match Fit Gradient Meter */}
+        <div className="ap-scroll flex-1 space-y-4 overflow-y-auto px-5 py-4">
           {entry.matchScore > 0 && (
-            <div className="rounded-2xl border border-[#E1E1EF] bg-[#FAF8FF] p-4">
-              <div className="flex items-center justify-between text-xs">
-                <span className="font-semibold text-[#444651]">Profile Match</span>
-                <span className="font-bold text-[#00236F] tabular-nums">{entry.matchScore}% Fit</span>
+            <div className="rounded-[12px] border border-[#DEE5F0] bg-[#F7F9FD] p-3.5">
+              <div className="flex items-center justify-between text-[12.5px]">
+                <span className="font-medium text-[#45536B]">Profile match</span>
+                <span className="font-semibold text-[#204887] tabular-nums">{entry.matchScore}% fit</span>
               </div>
-              <div className="mt-2 h-2 w-full overflow-hidden rounded-full bg-[#E1E1EF]">
+              <div className="mt-2 h-1.5 w-full overflow-hidden rounded-full bg-[#DEE5F0]">
                 <div
-                  className="h-full rounded-full bg-gradient-to-r from-[#00236F] to-[#006C4A] transition-all"
+                  className="h-full rounded-full bg-[#204887] transition-all"
                   style={{ width: `${Math.min(100, entry.matchScore)}%` }}
                 />
               </div>
               {entry.matchReasons && entry.matchReasons.length > 0 && (
-                <div className="mt-3 flex flex-wrap gap-1.5">
+                <div className="mt-2.5 flex flex-wrap gap-1.5">
                   {entry.matchReasons.map((r, i) => (
                     <span
                       key={i}
-                      className="rounded-full border border-[#E1E1EF] bg-white px-2.5 py-0.5 text-[11px] font-medium text-[#1A1B21]"
+                      className="rounded-[7px] border border-[#DEE5F0] bg-white px-2 py-0.5 text-[11.5px] font-medium text-[#0F1B30]"
                     >
                       {r}
                     </span>
@@ -257,38 +235,38 @@ export function ApplicationDetailDrawer({
           )}
 
           {/* Quick Metadata */}
-          <div className="space-y-2.5 rounded-2xl border border-[#E1E1EF]/80 bg-[#F4F3FA]/65 p-4 text-xs">
-            <div className="flex items-center justify-between gap-2 text-[#444651]">
-              <span>Date &amp; Time</span>
-              <span className="font-semibold text-[#1A1B21] tabular-nums">
+          <div className="space-y-2 rounded-[12px] border border-[#DEE5F0] bg-[#F7F9FD] p-3.5 text-[12.5px]">
+            <div className="flex items-center justify-between gap-2 text-[#55627A]">
+              <span>Date &amp; time</span>
+              <span className="font-semibold text-[#0F1B30] tabular-nums">
                 {formatTimestamp(entry.timestamp, timeZone)}
               </span>
             </div>
 
             {entry.location && (
-              <div className="flex items-center justify-between gap-2 text-[#444651]">
+              <div className="flex items-center justify-between gap-2 text-[#55627A]">
                 <span className="inline-flex items-center gap-1.5">
-                  <MapPin className="h-3.5 w-3.5 text-[#757682]" /> Location
+                  <MapPin className="h-3.5 w-3.5" /> Location
                 </span>
-                <span className="font-semibold text-[#1A1B21]">{entry.location}</span>
+                <span className="font-semibold text-[#0F1B30]">{entry.location}</span>
               </div>
             )}
 
             {entry.recipientEmail && (
-              <div className="flex items-center justify-between gap-2 text-[#444651]">
+              <div className="flex items-center justify-between gap-2 text-[#55627A]">
                 <span className="inline-flex items-center gap-1.5">
-                  <Mail className="h-3.5 w-3.5 text-[#00236F]" /> Recruiter
+                  <Mail className="h-3.5 w-3.5 text-[#204887]" /> Recruiter
                 </span>
-                <span className="inline-flex min-w-0 items-center gap-1.5 font-semibold text-[#1A1B21]">
+                <span className="inline-flex min-w-0 items-center gap-1.5 font-semibold text-[#0F1B30]">
                   <span className="truncate">{entry.recipientEmail}</span>
                   <button
                     type="button"
                     onClick={() => void copy(entry.recipientEmail, 'email')}
-                    className="rounded-md border border-[#E1E1EF] bg-white p-1 text-[#444651] hover:text-[#00236F]"
-                    title="Copy email"
+                    className="rounded-[6px] border border-[#DEE5F0] bg-white p-1 text-[#45536B] hover:text-[#204887]"
+                    aria-label="Copy recruiter email"
                   >
                     {copied === 'email' ? (
-                      <Check className="h-3 w-3 text-[#006C4A]" />
+                      <Check className="h-3 w-3 text-[#204887]" />
                     ) : (
                       <Copy className="h-3 w-3" />
                     )}
@@ -298,39 +276,39 @@ export function ApplicationDetailDrawer({
             )}
 
             {entry.recipientName && (
-              <div className="flex items-center justify-between gap-2 text-[#444651]">
-                <span>Contact Name</span>
-                <span className="font-semibold text-[#1A1B21]">{entry.recipientName}</span>
+              <div className="flex items-center justify-between gap-2 text-[#55627A]">
+                <span>Contact name</span>
+                <span className="font-semibold text-[#0F1B30]">{entry.recipientName}</span>
               </div>
             )}
 
             {entry.attachedResumeName && (
-              <div className="flex items-center justify-between gap-2 text-[#444651]">
+              <div className="flex items-center justify-between gap-2 text-[#55627A]">
                 <span className="inline-flex items-center gap-1.5">
-                  <FileText className="h-3.5 w-3.5 text-[#757682]" /> Resume
+                  <FileText className="h-3.5 w-3.5" /> Resume
                 </span>
-                <span className="truncate font-semibold text-[#1A1B21]">
+                <span className="truncate font-semibold text-[#0F1B30]">
                   {entry.attachedResumeName}
                 </span>
               </div>
             )}
 
             {entry.contactPhone && (
-              <div className="flex flex-wrap items-center justify-between gap-2 border-t border-[#E1E1EF] pt-2.5 text-[#444651]">
-                <span className="inline-flex items-center gap-1.5 font-semibold text-[#1A1B21] tabular-nums">
-                  <Phone className="h-3.5 w-3.5 text-[#95491C]" /> {entry.contactPhone}
+              <div className="flex flex-wrap items-center justify-between gap-2 border-t border-[#DEE5F0] pt-2.5 text-[#45536B]">
+                <span className="inline-flex items-center gap-1.5 font-semibold text-[#0F1B30] tabular-nums">
+                  <Phone className="h-3.5 w-3.5 text-[#204887]" /> {entry.contactPhone}
                 </span>
                 <div className="flex items-center gap-1.5">
                   <button
                     type="button"
                     onClick={() => void copy(entry.contactPhone, 'phone')}
-                    className="rounded-full border border-[#E1E1EF] bg-white px-2.5 py-1 text-[10px] font-semibold text-[#1A1B21]"
+                    className="ap-btn ap-btn-secondary min-h-[26px] px-2 text-[11.5px]"
                   >
                     {copied === 'phone' ? 'Copied' : 'Copy'}
                   </button>
                   <a
                     href={`tel:${entry.contactPhone}`}
-                    className="rounded-full border border-[#E1E1EF] bg-white px-2.5 py-1 text-[10px] font-semibold text-[#1A1B21]"
+                    className="ap-btn ap-btn-secondary min-h-[26px] px-2 text-[11.5px]"
                   >
                     Call
                   </a>
@@ -339,7 +317,7 @@ export function ApplicationDetailDrawer({
                       href={waHref}
                       target="_blank"
                       rel="noreferrer"
-                      className="inline-flex items-center gap-1 rounded-full bg-[#006C4A] px-2.5 py-1 text-[10px] font-semibold text-white hover:bg-[#00553A]"
+                      className="ap-btn ap-btn-primary min-h-[26px] px-2 text-[11.5px]"
                     >
                       <MessageCircle className="h-3 w-3" /> WhatsApp
                     </a>
@@ -352,18 +330,18 @@ export function ApplicationDetailDrawer({
           {/* Reply / Bounce Banner */}
           {entry.replySnippet && (
             <div
-              className={`rounded-2xl p-4 text-xs ring-1 ${
+              className={`rounded-[12px] border p-3.5 text-[12.5px] ${
                 entry.replyStatus === 'bounced'
-                  ? 'bg-rose-50 text-rose-900 ring-rose-200'
-                  : 'bg-[#E6FAF1]/75 text-[#003825] ring-[#006C4A]/20'
+                  ? 'border-[#B42318]/20 bg-[#FEF3F2] text-[#B42318]'
+                  : 'border-[#DCE8FF] bg-[#EAF1FF] text-[#0F1B30]'
               }`}
             >
-              <div className="font-bold">
+              <div className="font-semibold">
                 {entry.replyStatus === 'bounced'
-                  ? 'Delivery Bounce Notice'
+                  ? 'Delivery bounce notice'
                   : entry.replyCategory && entry.replyCategory !== 'none'
-                    ? `Recruiter Reply · ${entry.replyCategory.replace(/_/g, ' ')}`
-                    : 'Recruiter Reply'}
+                    ? `Recruiter reply · ${entry.replyCategory.replace(/_/g, ' ')}`
+                    : 'Recruiter reply'}
               </div>
               <p className="mt-1 leading-relaxed">{entry.replySnippet}</p>
               {entry.meetingUrl && (
@@ -371,9 +349,9 @@ export function ApplicationDetailDrawer({
                   href={entry.meetingUrl}
                   target="_blank"
                   rel="noreferrer"
-                  className="mt-2 inline-flex items-center gap-1 font-semibold underline"
+                  className="mt-2 inline-flex items-center gap-1 font-semibold text-[#204887] underline"
                 >
-                  <ExternalLink className="h-3 w-3" /> Join Meeting Link
+                  <ExternalLink className="h-3 w-3" /> Join meeting link
                 </a>
               )}
             </div>
@@ -381,21 +359,21 @@ export function ApplicationDetailDrawer({
 
           {/* Suggested Reply Draft */}
           {entry.suggestedReply && (
-            <div className="space-y-1.5 rounded-2xl border border-[#00236F]/15 bg-[#EFF0FF]/60 p-4 text-xs">
+            <div className="space-y-1.5 rounded-[12px] border border-[#DEE5F0] bg-[#F1F5FC] p-3.5 text-[12.5px]">
               <div className="flex items-center justify-between gap-2">
-                <span className="inline-flex items-center gap-1 font-bold text-[#00236F]">
-                  <Sparkles className="h-3.5 w-3.5" /> Suggested Reply Draft
+                <span className="inline-flex items-center gap-1 font-semibold text-[#173566]">
+                  <Sparkles className="h-3.5 w-3.5 text-[#204887]" /> Suggested reply draft
                 </span>
                 <button
                   type="button"
                   onClick={() => void copy(entry.suggestedReply!, 'reply')}
-                  className="inline-flex items-center gap-1 rounded-full border border-[#00236F]/20 bg-white px-2.5 py-1 text-[10px] font-semibold text-[#00236F]"
+                  className="ap-btn ap-btn-secondary min-h-[26px] px-2 text-[11.5px]"
                 >
-                  {copied === 'reply' ? <Check className="h-3 w-3 text-[#006C4A]" /> : <Copy className="h-3 w-3" />}
+                  {copied === 'reply' ? <Check className="h-3 w-3 text-[#204887]" /> : <Copy className="h-3 w-3" />}
                   {copied === 'reply' ? 'Copied' : 'Copy'}
                 </button>
               </div>
-              <pre className="whitespace-pre-wrap font-sans text-xs leading-relaxed text-[#444651]">
+              <pre className="whitespace-pre-wrap font-sans text-[12px] leading-relaxed text-[#45536B]">
                 {entry.suggestedReply}
               </pre>
             </div>
@@ -409,25 +387,25 @@ export function ApplicationDetailDrawer({
                   type="button"
                   disabled={busyAction !== null}
                   onClick={() => void handleCoverLetter()}
-                  className="ap-press inline-flex items-center justify-center gap-1.5 rounded-xl border border-[#E1E1EF] bg-white px-3 py-2 text-xs font-semibold text-[#1A1B21] hover:bg-[#F4F3FA] disabled:opacity-50"
+                  className="ap-btn ap-btn-secondary"
                 >
                   {busyAction === 'cl' ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <Download className="h-3.5 w-3.5" />}
-                  Cover Letter PDF
+                  Cover letter PDF
                 </button>
                 <button
                   type="button"
                   disabled={busyAction !== null}
                   onClick={() => void handleLoadPrep()}
-                  className="ap-press inline-flex items-center justify-center gap-1.5 rounded-xl bg-[#00236F] px-3 py-2 text-xs font-semibold text-white hover:bg-[#1E3A8A] disabled:opacity-50"
+                  className="ap-btn ap-btn-primary"
                 >
                   {busyAction === 'prep' ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <FileText className="h-3.5 w-3.5" />}
-                  {prepSheet ? 'Hide Prep Sheet' : 'Interview Prep Sheet'}
+                  {prepSheet ? 'Hide prep sheet' : 'Interview prep'}
                 </button>
                 <button
                   type="button"
                   disabled={busyAction !== null}
                   onClick={() => void handleIcs()}
-                  className="ap-press inline-flex items-center justify-center gap-1.5 rounded-xl border border-[#E1E1EF] bg-white px-3 py-2 text-xs font-semibold text-[#1A1B21] hover:bg-[#F4F3FA] disabled:opacity-50"
+                  className="ap-btn ap-btn-secondary"
                 >
                   {busyAction === 'ics' ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <Calendar className="h-3.5 w-3.5" />}
                   Calendar .ics
@@ -439,74 +417,85 @@ export function ApplicationDetailDrawer({
                 type="button"
                 disabled={busyAction !== null}
                 onClick={() => void handleCheckReferrals()}
-                className="ap-press inline-flex items-center justify-center gap-1.5 rounded-xl border border-[#E1E1EF] bg-white px-3 py-2 text-xs font-semibold text-[#1A1B21] hover:bg-[#F4F3FA] disabled:opacity-50"
+                className="ap-btn ap-btn-secondary"
               >
                 {busyAction === 'ref' ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <Users className="h-3.5 w-3.5" />}
-                Check Referrals
+                Check referrals
               </button>
             )}
           </div>
 
           {actionMsg && (
-            <div className="rounded-xl bg-[#FFEDE6] px-3 py-2 text-[11px] font-medium text-[#552000] ring-1 ring-[#95491C]/20">
+            <div role="alert" className="rounded-[10px] border border-[#B42318]/20 bg-[#FEF3F2] px-3 py-2 text-[12px] font-medium text-[#B42318]">
               {actionMsg}
             </div>
           )}
 
           {prepSheet && (
-            <div className="space-y-2.5 rounded-2xl border border-[#E1E1EF] bg-[#FAF8FF] p-4 text-xs">
-              <div className="font-bold text-[#1A1B21]">1-Page Interview Prep · {prepSheet.company}</div>
+            <div className="space-y-2.5 rounded-[12px] border border-[#DEE5F0] bg-[#F7F9FD] p-3.5 text-[12.5px]">
+              <div className="font-semibold text-[#0F1B30]">Interview prep · {prepSheet.company}</div>
               {prepSheet.keyTopics.length > 0 && (
                 <div className="flex flex-wrap gap-1">
                   {prepSheet.keyTopics.map((t, i) => (
-                    <span key={i} className="rounded-full bg-[#EFF0FF] px-2 py-0.5 text-[10px] font-semibold text-[#00236F]">
+                    <span
+                      key={i}
+                      className="rounded-[7px] bg-[#DCE8FF] px-2 py-0.5 text-[11.5px] font-semibold text-[#173566]"
+                    >
                       {t}
                     </span>
                   ))}
                 </div>
               )}
               <div>
-                <div className="font-semibold text-[#1A1B21]">Talking Points</div>
-                <ul className="mt-1 list-disc space-y-0.5 pl-4 text-[#444651]">
-                  {prepSheet.talkingPoints.map((p, i) => <li key={i}>{p}</li>)}
+                <div className="font-semibold text-[#0F1B30]">Talking points</div>
+                <ul className="mt-1 list-disc space-y-0.5 pl-4 text-[#45536B]">
+                  {prepSheet.talkingPoints.map((p, i) => (
+                    <li key={i}>{p}</li>
+                  ))}
                 </ul>
               </div>
               <div>
-                <div className="font-semibold text-[#1A1B21]">Likely Questions</div>
-                <ul className="mt-1 list-disc space-y-0.5 pl-4 text-[#444651]">
-                  {prepSheet.likelyQuestions.map((q, i) => <li key={i}>{q}</li>)}
+                <div className="font-semibold text-[#0F1B30]">Likely questions</div>
+                <ul className="mt-1 list-disc space-y-0.5 pl-4 text-[#45536B]">
+                  {prepSheet.likelyQuestions.map((q, i) => (
+                    <li key={i}>{q}</li>
+                  ))}
                 </ul>
               </div>
               <div>
-                <div className="font-semibold text-[#1A1B21]">Questions to Ask</div>
-                <ul className="mt-1 list-disc space-y-0.5 pl-4 text-[#444651]">
-                  {prepSheet.questionsToAsk.map((q, i) => <li key={i}>{q}</li>)}
+                <div className="font-semibold text-[#0F1B30]">Questions to ask</div>
+                <ul className="mt-1 list-disc space-y-0.5 pl-4 text-[#45536B]">
+                  {prepSheet.questionsToAsk.map((q, i) => (
+                    <li key={i}>{q}</li>
+                  ))}
                 </ul>
               </div>
             </div>
           )}
 
           {referralMatches && (
-            <div className="space-y-2 rounded-2xl border border-[#E1E1EF] bg-[#FAF8FF] p-4 text-xs">
-              <div className="font-bold text-[#1A1B21]">
-                LinkedIn Referrals at {displayCompany} ({referralMatches.length})
+            <div className="space-y-2 rounded-[12px] border border-[#DEE5F0] bg-[#F7F9FD] p-3.5 text-[12.5px]">
+              <div className="font-semibold text-[#0F1B30]">
+                LinkedIn referrals at {displayCompany} ({referralMatches.length})
               </div>
               {referralMatches.length === 0 ? (
-                <p className="text-[#444651]">
+                <p className="text-[#55627A]">
                   No matches in your imported Connections.csv. Import connections in Settings → Referrals &amp; Q&amp;A.
                 </p>
               ) : (
                 referralMatches.map((m) => (
-                  <div key={m.connection.id} className="space-y-1.5 rounded-xl border border-[#E1E1EF] bg-white p-3">
+                  <div key={m.connection.id} className="rounded-[10px] border border-[#DEE5F0] bg-white p-2.5">
                     <div className="flex items-center justify-between gap-2">
                       <div>
-                        <div className="font-bold text-[#1A1B21]">{m.connection.fullName}</div>
-                        <div className="text-[11px] text-[#444651]">{m.connection.position || m.connection.company}</div>
+                        <div className="font-semibold text-[#0F1B30]">{m.connection.fullName}</div>
+                        <div className="text-[12px] text-[#55627A]">
+                          {m.connection.position || m.connection.company}
+                        </div>
                       </div>
                       <button
                         type="button"
                         onClick={() => void copy(m.dmDraft, `ref-${m.connection.id}`)}
-                        className="rounded-full bg-[#EFF0FF] px-2.5 py-1 text-[10px] font-semibold text-[#00236F]"
+                        className="rounded-[7px] bg-[#EAF1FF] px-2.5 py-1 text-[11.5px] font-semibold text-[#173566] hover:bg-[#DCE8FF]"
                       >
                         {copied === `ref-${m.connection.id}` ? 'Copied DM' : 'Copy DM'}
                       </button>
@@ -517,25 +506,23 @@ export function ApplicationDetailDrawer({
             </div>
           )}
 
-          {/* Error */}
           {entry.errorMessage && (
-            <div className="rounded-2xl bg-rose-50 p-4 text-xs font-medium text-rose-800 ring-1 ring-rose-200">
+            <div role="alert" className="rounded-[12px] border border-[#B42318]/20 bg-[#FEF3F2] p-3.5 text-[12.5px] font-medium text-[#B42318]">
               {entry.errorMessage}
             </div>
           )}
 
-          {/* Message / Description */}
           <div className="space-y-2">
-            <div className="text-[11px] font-bold uppercase tracking-wider text-[#757682]">
-              {entry.channel === 'email' ? 'Email Sent / Draft' : 'Role Notes'}
+            <div className="text-[11.5px] font-semibold uppercase tracking-wide text-[#55627A]">
+              {entry.channel === 'email' ? 'Email sent / draft' : 'Role notes'}
             </div>
             {entry.subject && (
-              <div className="rounded-xl border border-[#E1E1EF] bg-[#F4F3FA]/70 px-3.5 py-2 text-xs font-semibold text-[#1A1B21]">
+              <div className="rounded-[10px] border border-[#DEE5F0] bg-[#F7F9FD] px-3 py-2 text-[12.5px] font-semibold text-[#0F1B30]">
                 {entry.subject}
               </div>
             )}
             {entry.body && (
-              <pre className="whitespace-pre-wrap rounded-2xl border border-[#E1E1EF] bg-[#F4F3FA]/70 p-4 font-sans text-xs leading-relaxed text-[#444651]">
+              <pre className="whitespace-pre-wrap rounded-[12px] border border-[#DEE5F0] bg-[#F7F9FD] p-3.5 font-sans text-[12.5px] leading-relaxed text-[#45536B]">
                 {entry.body}
               </pre>
             )}
@@ -543,25 +530,21 @@ export function ApplicationDetailDrawer({
         </div>
 
         {/* Bottom action bar inside drawer */}
-        <div className="flex items-center justify-between gap-2 border-t border-[#E1E1EF]/80 px-6 py-4">
+        <div className="flex items-center justify-between gap-2 border-t border-[#DEE5F0] px-5 py-3.5">
           {entry.sourceUrl ? (
             <a
               href={entry.sourceUrl}
               target="_blank"
               rel="noreferrer"
-              className="ap-press inline-flex items-center gap-1.5 rounded-full bg-[#EFF0FF] px-4 py-2 text-xs font-semibold text-[#00236F] hover:bg-[#E0E4FF]"
+              className="ap-btn ap-btn-secondary border-[#204887]/30 bg-[#EAF1FF] text-[#173566]"
             >
               <ExternalLink className="h-3.5 w-3.5" />
-              <span>Open Original Post</span>
+              <span>Open original post</span>
             </a>
           ) : (
             <span />
           )}
-          <button
-            type="button"
-            onClick={onClose}
-            className="ap-press rounded-full bg-[#F4F3FA] px-4 py-2 text-xs font-semibold text-[#1A1B21] hover:bg-[#E9E7EF]"
-          >
+          <button type="button" onClick={onClose} className="ap-btn ap-btn-secondary">
             Close
           </button>
         </div>

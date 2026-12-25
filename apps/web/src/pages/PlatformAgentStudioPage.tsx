@@ -52,26 +52,26 @@ function statusBadgeConfig(status: AgentSessionSnapshot['status']): {
     case 'working':
       return {
         label: 'Running',
-        classes: 'bg-sky-50 text-sky-700',
-        dotClass: 'bg-sky-500 animate-pulse',
+        classes: 'bg-[#EAF1FF] text-[#173566]',
+        dotClass: 'bg-[#204887] animate-pulse',
       };
     case 'waiting_captcha':
       return {
         label: 'Verify on Left',
-        classes: 'bg-amber-100 text-amber-900',
-        dotClass: 'bg-amber-500 animate-pulse',
+        classes: 'bg-[#DCE8FF] text-[#173566]',
+        dotClass: 'bg-[#204887] animate-pulse',
       };
     case 'waiting_login':
       return {
         label: 'Sign in on Left',
-        classes: 'bg-indigo-50 text-indigo-800',
-        dotClass: 'bg-indigo-500 animate-pulse',
+        classes: 'bg-[#204887] text-white',
+        dotClass: 'bg-[#85B2F9] animate-pulse',
       };
     case 'waiting_review':
       return {
         label: 'Ready for Review',
-        classes: 'bg-amber-50 text-amber-800',
-        dotClass: 'bg-amber-500',
+        classes: 'bg-[#EAF1FF] text-[#173566]',
+        dotClass: 'bg-[#204887]',
       };
     case 'connecting':
       return {
@@ -82,14 +82,14 @@ function statusBadgeConfig(status: AgentSessionSnapshot['status']): {
     case 'error':
       return {
         label: 'Attention',
-        classes: 'bg-rose-50 text-rose-700',
+        classes: 'bg-[#FEF3F2] text-[#B42318]',
         dotClass: 'bg-rose-500',
       };
     default:
       return {
         label: 'Ready',
-        classes: 'bg-emerald-50 text-emerald-700',
-        dotClass: 'bg-emerald-500',
+        classes: 'bg-[#DCE8FF] text-[#173566]',
+        dotClass: 'bg-[#204887]',
       };
   }
 }
@@ -97,7 +97,7 @@ function statusBadgeConfig(status: AgentSessionSnapshot['status']): {
 function planStepDot(status: AgentPlanStep['status']) {
   if (status === 'done') {
     return (
-      <span className="flex h-4 w-4 shrink-0 items-center justify-center rounded-full bg-emerald-500 text-white">
+      <span className="flex h-4 w-4 shrink-0 items-center justify-center rounded-full bg-[#204887] text-white">
         <svg viewBox="0 0 16 16" className="h-2.5 w-2.5 fill-none stroke-current stroke-[2.4]">
           <path d="M3.5 8.5l3 3 6-6" strokeLinecap="round" strokeLinejoin="round" />
         </svg>
@@ -113,8 +113,8 @@ function planStepDot(status: AgentPlanStep['status']) {
   }
   if (status === 'paused') {
     return (
-      <span className="flex h-4 w-4 shrink-0 items-center justify-center rounded-full bg-amber-100">
-        <span className="h-2 w-2 rounded-full bg-amber-500" />
+      <span className="flex h-4 w-4 shrink-0 items-center justify-center rounded-full bg-[#DCE8FF]">
+        <span className="h-2 w-2 rounded-full bg-[#204887]" />
       </span>
     );
   }
@@ -903,12 +903,12 @@ export function PlatformAgentStudioPage({
             <span
               title={wsConnected ? 'Live Stream Active' : 'Reconnecting Stream'}
               className={`hidden items-center gap-1.5 rounded-full px-2.5 py-1 text-[11px] font-medium sm:inline-flex ${
-                wsConnected ? 'bg-emerald-50 text-emerald-700' : 'bg-amber-50 text-amber-700'
+                wsConnected ? 'bg-[#DCE8FF] text-[#173566]' : 'bg-[#EAF1FF] text-[#173566]'
               }`}
             >
               <span
                 className={`h-1.5 w-1.5 rounded-full ${
-                  wsConnected ? 'bg-emerald-500' : 'bg-amber-500 animate-pulse'
+                  wsConnected ? 'bg-[#204887]' : 'bg-[#204887] animate-pulse'
                 }`}
               />
               {wsConnected ? 'Live' : 'Syncing'}
@@ -928,7 +928,7 @@ export function PlatformAgentStudioPage({
             <button
               type="button"
               onClick={() => setTrainingModalOpen(true)}
-              className="inline-flex items-center gap-1.5 rounded-full bg-white px-3.5 py-1.5 text-xs font-semibold text-emerald-700 shadow-[0_2px_10px_-4px_rgba(15,23,42,0.08)] transition hover:-translate-y-0.5"
+              className="inline-flex items-center gap-1.5 rounded-full bg-white px-3.5 py-1.5 text-xs font-semibold text-[#173566] shadow-[0_2px_10px_-4px_rgba(15,23,42,0.08)] transition hover:-translate-y-0.5"
             >
               <Sparkles className="h-3.5 w-3.5" />
               <span>Train ({trainedCount})</span>
@@ -936,7 +936,7 @@ export function PlatformAgentStudioPage({
 
             <NavLink
               to={`/outreach?platform=${platform}`}
-              className="inline-flex items-center gap-1.5 rounded-full bg-white px-3.5 py-1.5 text-xs font-semibold text-[#204887] shadow-[0_2px_10px_-4px_rgba(15,23,42,0.08)] transition hover:-translate-y-0.5 hover:bg-[#f0f5ff]"
+              className="inline-flex items-center gap-1.5 rounded-full bg-white px-3.5 py-1.5 text-xs font-semibold text-[#204887] shadow-[0_2px_10px_-4px_rgba(15,23,42,0.08)] transition hover:-translate-y-0.5 hover:bg-[#EAF1FF]"
             >
               <Mail className="h-3.5 w-3.5" />
               <span>Email Outreach</span>
@@ -954,7 +954,7 @@ export function PlatformAgentStudioPage({
         </div>
 
         {toastError && (
-          <div className="flex items-center justify-between rounded-2xl bg-rose-50 px-4 py-2.5 text-xs text-rose-700">
+          <div className="flex items-center justify-between rounded-[14px] bg-[#FEF3F2] px-4 py-2.5 text-xs text-[#B42318]">
             <span>{toastError}</span>
             <button type="button" onClick={() => setToastError('')} className="font-semibold underline">
               Dismiss
@@ -963,7 +963,7 @@ export function PlatformAgentStudioPage({
         )}
 
         {toastInfo && (
-          <div className="flex items-center justify-between rounded-2xl bg-[#eef4ff] px-4 py-2.5 text-xs text-[#204887]">
+          <div className="flex items-center justify-between rounded-[14px] bg-[#EAF1FF] px-4 py-2.5 text-xs text-[#204887]">
             <span>{toastInfo}</span>
             <button type="button" onClick={() => setToastInfo('')} className="font-semibold underline">
               Dismiss
@@ -977,20 +977,20 @@ export function PlatformAgentStudioPage({
           <section className="ap-card flex flex-col overflow-hidden lg:col-span-7">
             {/* Attached Parallel Worker Tabs when 2–10 concurrent tabs run */}
             {snapshot?.batchQueue && (hasParallelTabs || !snapshot.pauseReason) && (
-              <div className="flex flex-wrap items-center justify-between gap-2 bg-[#edf2fa] px-3 pt-2.5 text-xs">
+              <div className="flex flex-wrap items-center justify-between gap-2 bg-[#F1F5FC] px-3 pt-2.5 text-xs">
                 <div className="ap-scroll flex min-w-0 flex-1 items-center gap-1 overflow-x-auto">
                   {hasParallelTabs ? (
                     parallelWorkers.map((w, idx) => {
                       const isActive = snapshot.batchQueue?.activeJobId === w.jobId;
                       const dotTone =
                         w.status === 'applied'
-                          ? 'bg-emerald-500'
+                          ? 'bg-[#204887]'
                           : w.status === 'waiting_review'
-                            ? 'bg-sky-500'
+                            ? 'bg-[#204887]'
                             : w.status === 'needs_confirmation'
-                              ? 'bg-amber-400'
+                              ? 'bg-[#85B2F9]'
                               : w.status === 'waiting_captcha' || w.status === 'waiting_login'
-                              ? 'bg-amber-500'
+                              ? 'bg-[#204887]'
                               : w.status === 'failed' || w.status === 'skipped'
                                 ? 'bg-rose-400'
                                 : 'bg-[#204887] animate-pulse';
@@ -1072,7 +1072,7 @@ export function PlatformAgentStudioPage({
                 }}
                 className="flex min-w-[180px] flex-1 items-center rounded-full bg-slate-100/85 px-3 py-1.5 transition focus-within:bg-white focus-within:ring-2 focus-within:ring-[#204887]/15"
               >
-                <span className="mr-2 h-2 w-2 shrink-0 rounded-full bg-emerald-500" />
+                <span className="mr-2 h-2 w-2 shrink-0 rounded-full bg-[#204887]" />
                 <input
                   type="text"
                   value={urlInput}
@@ -1100,7 +1100,7 @@ export function PlatformAgentStudioPage({
                 onClick={handleSaveSession}
                 className={`rounded-full px-3 py-1.5 text-xs font-semibold transition ${
                   snapshot?.sessionSaved
-                    ? 'bg-emerald-50 text-emerald-700 hover:bg-emerald-100'
+                    ? 'bg-[#DCE8FF] text-[#173566] hover:bg-[#DCE8FF]'
                     : 'bg-[#204887] text-white hover:bg-[#173566]'
                 }`}
               >
@@ -1114,7 +1114,7 @@ export function PlatformAgentStudioPage({
                 className={`inline-flex items-center gap-1.5 rounded-full px-3 py-1.5 text-xs font-semibold transition ${
                   showDomMarks
                     ? 'bg-[#204887] text-white shadow-2xs'
-                    : 'bg-slate-100 text-slate-700 hover:bg-[#e8effc] hover:text-[#204887]'
+                    : 'bg-slate-100 text-slate-700 hover:bg-[#DCE8FF] hover:text-[#204887]'
                 }`}
               >
                 <ScanSearch className={`h-3.5 w-3.5 ${domMarksLoading ? 'animate-pulse' : ''}`} />
@@ -1125,7 +1125,7 @@ export function PlatformAgentStudioPage({
                 type="button"
                 onClick={() => setCookieModalOpen(true)}
                 title="Already logged in inside your own Chrome? Paste cookies JSON or Cookie header to bypass cloud login checks."
-                className="inline-flex items-center gap-1.5 rounded-full bg-slate-100 px-3 py-1.5 text-xs font-semibold text-slate-700 transition hover:bg-[#e8effc] hover:text-[#204887]"
+                className="inline-flex items-center gap-1.5 rounded-full bg-slate-100 px-3 py-1.5 text-xs font-semibold text-slate-700 transition hover:bg-[#DCE8FF] hover:text-[#204887]"
               >
                 <Cookie className="h-3.5 w-3.5" />
                 <span>Sync Chrome</span>
@@ -1155,9 +1155,9 @@ export function PlatformAgentStudioPage({
             {(snapshot?.status === 'waiting_captcha' ||
               snapshot?.status === 'waiting_login' ||
               snapshot?.status === 'waiting_review') && (
-              <div className="flex flex-wrap items-center justify-between gap-2 bg-amber-50 px-4 py-2.5 text-xs text-amber-950">
+              <div className="flex flex-wrap items-center justify-between gap-2 bg-[#EAF1FF] px-4 py-2.5 text-xs text-[#0F1B30]">
                 <div className="flex items-center gap-2">
-                  <span className="h-2 w-2 shrink-0 animate-pulse rounded-full bg-amber-500" />
+                  <span className="h-2 w-2 shrink-0 animate-pulse rounded-full bg-[#204887]" />
                   <span className="font-medium">
                     {snapshot.pauseMessage ||
                       'Human verification needed. Interact inside the live browser viewport below.'}
@@ -1168,7 +1168,7 @@ export function PlatformAgentStudioPage({
                     <button
                       type="button"
                       onClick={() => setCookieModalOpen(true)}
-                      className="rounded-full bg-white px-3 py-1 font-semibold text-[#204887] shadow-2xs hover:bg-[#eef4ff]"
+                      className="rounded-full bg-white px-3 py-1 font-semibold text-[#204887] shadow-2xs hover:bg-[#EAF1FF]"
                     >
                       Sync Chrome Session
                     </button>
@@ -1186,7 +1186,7 @@ export function PlatformAgentStudioPage({
                     <button
                       type="button"
                       onClick={handleSkipQueuedJob}
-                      className="rounded-full bg-white px-3 py-1 font-semibold text-amber-900 shadow-2xs hover:bg-amber-100"
+                      className="rounded-full bg-white px-3 py-1 font-semibold text-[#173566] shadow-2xs hover:bg-[#DCE8FF]"
                     >
                       Skip Job
                     </button>
@@ -1194,10 +1194,10 @@ export function PlatformAgentStudioPage({
                   <button
                     type="button"
                     onClick={handleContinue}
-                    className="rounded-full bg-amber-600 px-3.5 py-1 font-semibold text-white hover:bg-amber-700"
+                    className="rounded-full bg-[#204887] px-3.5 py-1 font-semibold text-white hover:bg-[#173566]"
                   >
                     {snapshot.batchQueue && snapshot.status === 'waiting_review'
-                      ? 'Confirm Applied & Next'
+                      ? 'I submitted it'
                       : 'Continue Agent'}
                   </button>
                 </div>
@@ -1222,7 +1222,7 @@ export function PlatformAgentStudioPage({
                   isMouseDownRef.current = false;
                   setViewportFocused(false);
                 }}
-                className={`relative aspect-[16/10] w-full max-w-[1280px] cursor-crosshair select-none overflow-hidden rounded-2xl bg-white shadow-[0_8px_28px_-8px_rgba(15,23,42,0.16)] outline-none transition ${
+                className={`relative aspect-[16/10] w-full max-w-[1280px] cursor-crosshair select-none overflow-hidden rounded-[14px] bg-white shadow-[0_8px_28px_-8px_rgba(15,23,42,0.16)] outline-none transition ${
                   viewportFocused ? 'ring-2 ring-[#204887]' : 'ring-1 ring-slate-900/[0.06]'
                 }`}
               >
@@ -1234,7 +1234,7 @@ export function PlatformAgentStudioPage({
                   className="block h-full w-full object-fill"
                 />
                 {!hasFirstFrame && (
-                  <div className="absolute inset-0 flex h-full w-full flex-col items-center justify-center gap-3 bg-gradient-to-br from-white to-[#f2f6fd] p-6 text-center">
+                  <div className="absolute inset-0 flex h-full w-full flex-col items-center justify-center gap-3 bg-gradient-to-br from-white to-[#F1F5FC] p-6 text-center">
                     <div className="h-9 w-9 animate-spin rounded-full border-3 border-[#204887]/15 border-t-[#204887]" />
                     <div>
                       <div className="text-sm font-bold text-slate-900">
@@ -1256,7 +1256,7 @@ export function PlatformAgentStudioPage({
                         <button
                           type="button"
                           onClick={() => setCookieModalOpen(true)}
-                          className="rounded-full bg-white px-3.5 py-1.5 text-xs font-semibold text-[#204887] shadow-2xs hover:bg-[#eef4ff]"
+                          className="rounded-full bg-white px-3.5 py-1.5 text-xs font-semibold text-[#204887] shadow-2xs hover:bg-[#EAF1FF]"
                         >
                           Sync Chrome Session
                         </button>
@@ -1274,14 +1274,14 @@ export function PlatformAgentStudioPage({
                     )}
                     {domElements.slice(0, 40).map((el) => {
                       const toneBorder = el.isApplyAction
-                        ? 'border-emerald-500 bg-emerald-500/10'
+                        ? 'border-[#204887] bg-[#204887]'
                         : el.required && !el.value
-                          ? 'border-amber-500 bg-amber-500/10'
+                          ? 'border-[#204887] bg-[#204887]'
                           : 'border-[#204887]/80 bg-[#204887]/5';
                       const toneBg = el.isApplyAction
-                        ? 'bg-emerald-600'
+                        ? 'bg-[#204887]'
                         : el.required && !el.value
-                          ? 'bg-amber-600'
+                          ? 'bg-[#204887]'
                           : 'bg-[#204887]';
                       return (
                         <div
@@ -1344,7 +1344,7 @@ export function PlatformAgentStudioPage({
                     >
                       <path
                         d="M4 2.5L19.5 11.2L12.2 13.1L15.4 20.4L12.7 21.6L9.5 14.3L4.2 18.6V2.5Z"
-                        fill={cursor.mode === 'paused' ? '#d97706' : '#204887'}
+                        fill={cursor.mode === 'paused' ? '#204887' : '#204887'}
                         stroke="#ffffff"
                         strokeWidth="1.8"
                         strokeLinejoin="round"
@@ -1355,9 +1355,9 @@ export function PlatformAgentStudioPage({
                         cursor.x > VIEWPORT_W * 0.72 ? '-translate-x-full -ml-1' : 'ml-3'
                       } ${cursor.y > VIEWPORT_H * 0.85 ? '-translate-y-9' : ''} ${
                         cursor.mode === 'paused'
-                          ? 'bg-amber-600'
+                          ? 'bg-[#204887]'
                           : cursor.mode === 'typing'
-                            ? 'bg-emerald-600'
+                            ? 'bg-[#204887]'
                             : 'bg-[#204887]'
                       }`}
                     >
@@ -1415,7 +1415,7 @@ export function PlatformAgentStudioPage({
             <div className="px-5 pb-3 pt-4">
               <div className="flex items-center justify-between gap-2">
                 <div className="flex min-w-0 items-center gap-2.5">
-                  <span className="flex h-8 w-8 shrink-0 items-center justify-center rounded-2xl bg-gradient-to-br from-[#204887] to-[#152d56] text-[11px] font-bold text-white shadow-xs">
+                  <span className="flex h-8 w-8 shrink-0 items-center justify-center rounded-[14px] bg-gradient-to-br from-[#204887] to-[#173566] text-[11px] font-bold text-white shadow-xs">
                     AI
                   </span>
                   <div className="min-w-0">
@@ -1443,7 +1443,7 @@ export function PlatformAgentStudioPage({
                     <button
                       type="button"
                       onClick={handleStop}
-                      className="rounded-full bg-rose-600 px-3 py-1 text-[11px] font-semibold text-white hover:bg-rose-700"
+                      className="rounded-full bg-[#B42318] px-3 py-1 text-[11px] font-semibold text-white hover:bg-rose-700"
                     >
                       Stop
                     </button>
@@ -1460,16 +1460,16 @@ export function PlatformAgentStudioPage({
                     {reqs.location || 'Any Location'}
                   </span>
                   {reqs.minSalary && (
-                    <span className="rounded-full bg-emerald-50 px-2.5 py-0.5 font-medium text-emerald-700">
+                    <span className="rounded-full bg-[#DCE8FF] px-2.5 py-0.5 font-medium text-[#173566]">
                       {reqs.minSalary}
                     </span>
                   )}
-                  <span className="rounded-full bg-amber-50 px-2.5 py-0.5 font-medium text-amber-800">
+                  <span className="rounded-full bg-[#EAF1FF] px-2.5 py-0.5 font-medium text-[#173566]">
                     {reqs.pauseBeforeSubmit ? 'Review before Submit' : 'Auto Submit'}
                   </span>
                 </div>
               ) : (
-                <div className="mt-3 grid gap-2 rounded-2xl bg-slate-50 p-3 text-xs sm:grid-cols-2">
+                <div className="mt-3 grid gap-2 rounded-[14px] bg-slate-50 p-3 text-xs sm:grid-cols-2">
                   <input
                     type="text"
                     value={reqDraft.targetRole ?? ''}
@@ -1546,7 +1546,7 @@ export function PlatformAgentStudioPage({
                 if (msg.role === 'user') {
                   return (
                     <div key={msg.id} className="flex justify-end">
-                      <div className="max-w-[85%] rounded-2xl rounded-br-sm bg-gradient-to-br from-[#204887] to-[#163262] px-4 py-2.5 text-xs leading-relaxed text-white shadow-sm">
+                      <div className="max-w-[85%] rounded-[14px] rounded-br-sm bg-[#204887] px-4 py-2.5 text-xs leading-relaxed text-white shadow-sm">
                         {msg.text}
                       </div>
                     </div>
@@ -1557,26 +1557,26 @@ export function PlatformAgentStudioPage({
                   return (
                     <div
                       key={msg.id}
-                      className="rounded-2xl bg-amber-50 p-3.5 text-xs text-amber-950 shadow-2xs"
+                      className="rounded-[14px] bg-[#EAF1FF] p-3.5 text-xs text-[#0F1B30] shadow-2xs"
                     >
-                      <div className="font-bold text-amber-900">Action Required in Browser</div>
+                      <div className="font-bold text-[#173566]">Action Required in Browser</div>
                       <p className="mt-1 leading-relaxed">{msg.text}</p>
-                      {msg.detail && <p className="mt-1 text-[11px] text-amber-700">{msg.detail}</p>}
+                      {msg.detail && <p className="mt-1 text-[11px] text-[#173566]">{msg.detail}</p>}
                       <div className="mt-2.5 flex flex-wrap gap-2">
                         <button
                           type="button"
                           onClick={handleContinue}
-                          className="rounded-full bg-amber-600 px-3.5 py-1.5 text-[11px] font-semibold text-white hover:bg-amber-700"
+                          className="rounded-full bg-[#204887] px-3.5 py-1.5 text-[11px] font-semibold text-white hover:bg-[#173566]"
                         >
                           {snapshot?.batchQueue && snapshot.status === 'waiting_review'
-                            ? 'Confirm Applied & Next'
+                            ? 'I submitted it'
                             : 'Continue After Verification'}
                         </button>
                         {snapshot?.batchQueue && (
                           <button
                             type="button"
                             onClick={handleSkipQueuedJob}
-                            className="rounded-full bg-white px-3.5 py-1.5 text-[11px] font-semibold text-amber-900 shadow-2xs hover:bg-amber-100"
+                            className="rounded-full bg-white px-3.5 py-1.5 text-[11px] font-semibold text-[#173566] shadow-2xs hover:bg-[#DCE8FF]"
                           >
                             Skip Job
                           </button>
@@ -1589,9 +1589,9 @@ export function PlatformAgentStudioPage({
                 return (
                   <div
                     key={msg.id}
-                    className={`rounded-2xl p-3.5 text-xs leading-relaxed ${
+                    className={`rounded-[14px] p-3.5 text-xs leading-relaxed ${
                       msg.kind === 'action'
-                        ? 'bg-[#f4f7fd] text-slate-800'
+                        ? 'bg-[#F7F9FD] text-slate-800'
                         : 'bg-slate-50/90 text-slate-800'
                     }`}
                   >
@@ -1783,7 +1783,7 @@ export function PlatformAgentStudioPage({
 
           <div className="ap-scroll flex-1 space-y-2 overflow-y-auto px-6 pb-6">
             {jobs.length === 0 ? (
-              <div className="rounded-2xl bg-slate-50 p-6 text-center text-xs text-slate-500">
+              <div className="rounded-[14px] bg-slate-50 p-6 text-center text-xs text-slate-500">
                 No saved openings yet. Ask the Copilot to find matching jobs or add one above.
               </div>
             ) : (
@@ -1792,7 +1792,7 @@ export function PlatformAgentStudioPage({
                 return (
                   <div
                     key={job.id}
-                    className="flex items-center justify-between gap-2.5 rounded-2xl bg-slate-50/90 p-3 transition hover:bg-[#f4f7fd]"
+                    className="flex items-center justify-between gap-2.5 rounded-[14px] bg-slate-50/90 p-3 transition hover:bg-[#F7F9FD]"
                   >
                     <div className="flex min-w-0 items-center gap-2.5">
                       <input
@@ -1877,7 +1877,7 @@ export function PlatformAgentStudioPage({
             >
               <div className="flex items-start justify-between gap-3">
                 <div>
-                  <span className="inline-flex items-center gap-1.5 rounded-full bg-[#eef4ff] px-2.5 py-0.5 text-[11px] font-semibold text-[#204887]">
+                  <span className="inline-flex items-center gap-1.5 rounded-full bg-[#EAF1FF] px-2.5 py-0.5 text-[11px] font-semibold text-[#204887]">
                     <Cookie className="h-3 w-3" />
                     Cloud Login Bypass · Direct Session Sync
                   </span>
@@ -1902,7 +1902,7 @@ export function PlatformAgentStudioPage({
                 </button>
               </div>
 
-              <div className="mt-4 rounded-2xl bg-slate-50 p-3.5 text-[11px] leading-relaxed text-slate-600">
+              <div className="mt-4 rounded-[14px] bg-slate-50 p-3.5 text-[11px] leading-relaxed text-slate-600">
                 <div className="font-semibold text-slate-800">How to grab cookies in 10 seconds:</div>
                 <ol className="mt-1 list-inside list-decimal space-y-1">
                   <li>
@@ -1931,7 +1931,7 @@ export function PlatformAgentStudioPage({
                   value={cookieInput}
                   onChange={(e) => setCookieInput(e.target.value)}
                   placeholder='[{"name":"...","value":"...","domain":"..."}]  or  session_id=...; auth_token=...'
-                  className="ap-field ap-scroll w-full rounded-2xl px-3.5 py-2.5 font-mono text-xs text-slate-800"
+                  className="ap-field ap-scroll w-full rounded-[14px] px-3.5 py-2.5 font-mono text-xs text-slate-800"
                   required
                 />
                 <div className="flex items-center justify-end gap-2">

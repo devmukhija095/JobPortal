@@ -7,21 +7,23 @@ import {
   useLocation,
   useNavigate,
   useParams,
+  useSearchParams,
 } from 'react-router-dom';
 import { api, ApiError, getStoredSession, setStoredSession } from './api/client';
 import { SplashScreen } from './components/SplashScreen';
 import { StepHeader, type AppStep } from './components/StepHeader';
-import { LoginPage } from './pages/LoginPage';
 import { DashboardPage } from './pages/DashboardPage';
 import { EmailOutreachPage } from './pages/EmailOutreachPage';
-import { SettingsPage } from './pages/SettingsPage';
+import { LoginPage } from './pages/LoginPage';
 import { PlatformAgentStudioPage } from './pages/PlatformAgentStudioPage';
 import { PlatformSelectPage } from './pages/PlatformSelectPage';
 import { ProfilePage } from './pages/ProfilePage';
+import { SettingsPage } from './pages/SettingsPage';
 import { WorkspacePage } from './pages/WorkspacePage';
 import type {
   AuthSession,
   CandidateProfile,
+  JobOpening,
   PlatformName,
   PlatformSummary,
   RunnerStateSnapshot,
@@ -52,6 +54,17 @@ const EMPTY_RUNNER: RunnerStateSnapshot = {
   events: [],
 };
 
+const PAGE_TITLES: Record<AppStep, string> = {
+  dashboard: 'Dashboard — ApplyPilot',
+  agent: 'Agent — ApplyPilot',
+  workspace: 'Agent — ApplyPilot',
+  queue: 'Job queue — ApplyPilot',
+  outreach: 'Outreach — ApplyPilot',
+  platforms: 'Job sites — ApplyPilot',
+  profile: 'Profile — ApplyPilot',
+  settings: 'Settings — ApplyPilot',
+};
+
 function isKnownPlatform(val: string | undefined): val is PlatformName {
   return Boolean(val && KNOWN_PLATFORMS.includes(val.toLowerCase() as PlatformName));
 }
@@ -61,32 +74,86 @@ function getActiveStepFromPath(pathname: string): AppStep {
   if (pathname.startsWith('/settings')) return 'settings';
   if (pathname.startsWith('/profile')) return 'profile';
   if (pathname.startsWith('/outreach')) return 'outreach';
+  if (pathname.startsWith('/queue')) return 'queue';
+  if (pathname.startsWith('/agent')) return 'agent';
   if (pathname.startsWith('/platform/')) return 'workspace';
   return 'platforms';
 }
 
+function pickAgentPlatform(
+  jobs: JobOpening[],
+  platforms: PlatformSummary[],
+  selectedPlatform: PlatformName | null,
+): PlatformName | null {
+  const waitingJob = jobs.find((j) =>
+    ['waiting_captcha', 'waiting_login', 'waiting_review', 'needs_confirmation'].includes(j.status),
+  );
+  if (waitingJob) return waitingJob.platform;
+  const applyingJob = jobs.find((j) => j.status === 'applying');
+  if (applyingJob) return applyingJob.platform;
+  if (selectedPlatform) return selectedPlatform;
+  return platforms.find((p) => p.isSelected)?.platform ?? null;
+}
+
+function PlatformRedirectToQueue() {
+  const { platform: rawParam } = useParams<{ platform: string }>();
+  const normalized = rawParam?.toLowerCase();
+  if (isKnownPlatform(normalized)) {
+    return <Navigate to={`/queue?site=${normalized}`} replace />;
+  }
+  return <Navigate to="/queue" replace />;
+}
+
+interface AgentRedirectProps {
+  platforms: PlatformSummary[];
+  selectedPlatform: PlatformName | null;
+}
+
+function AgentSmartRedirect({ platforms, selectedPlatform }: AgentRedirectProps) {
+  const navigate = useNavigate();
+  useEffect(() => {
+    let cancelled = false;
+    api
+      .listJobs()
+      .then((res) => {
+        if (cancelled) return;
+        const target = pickAgentPlatform(res.jobs, platforms, selectedPlatform);
+        navigate(target ? `/platform/${target}` : '/platforms', { replace: true });
+      })
+      .catch(() => {
+        if (cancelled) return;
+        const fallback = selectedPlatform ?? platforms.find((p) => p.isSelected)?.platform ?? null;
+        navigate(fallback ? `/platform/${fallback}` : '/platforms', { replace: true });
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [navigate, platforms, selectedPlatform]);
+
+  return (
+    <div className="space-y-3 py-6" aria-label="Opening Agent">
+      <div className="gp-skeleton h-7 w-48" />
+      <div className="gp-skeleton h-64 w-full" />
+    </div>
+  );
+}
+
 interface PlatformRouteProps {
-  mode: 'studio' | 'queue';
   platforms: PlatformSummary[];
   profile: CandidateProfile;
-  runnerState: RunnerStateSnapshot;
   selectedPlatform: PlatformName | null;
   onSyncSelectedPlatform: (platform: PlatformName) => void;
   onSwitchPlatform: (platform: PlatformName) => Promise<void>;
   onRefreshPlatforms: () => Promise<void>;
-  onRunnerSnapshot: (snapshot: RunnerStateSnapshot) => void;
 }
 
-function PlatformWorkspaceRoute({
-  mode,
+function PlatformStudioRoute({
   platforms,
   profile,
-  runnerState,
   selectedPlatform,
   onSyncSelectedPlatform,
   onSwitchPlatform,
   onRefreshPlatforms,
-  onRunnerSnapshot,
 }: PlatformRouteProps) {
   const { platform: rawParam } = useParams<{ platform: string }>();
   const navigate = useNavigate();
@@ -106,32 +173,64 @@ function PlatformWorkspaceRoute({
   }
 
   return (
-    <div className="mx-auto w-full max-w-[1520px] px-4 pb-6 pt-1 sm:px-6">
-      {mode === 'studio' ? (
-        <PlatformAgentStudioPage
-          platform={normalized}
-          platforms={platforms}
-          platformSummary={platforms.find((p) => p.platform === normalized) ?? null}
-          profile={profile}
-          onBackToPlatforms={() => navigate('/platforms')}
-          onSwitchPlatform={(p) => {
-            void onSwitchPlatform(p);
-          }}
-          onPlatformsRefresh={onRefreshPlatforms}
-        />
-      ) : (
-        <WorkspacePage
-          platform={normalized}
-          platforms={platforms}
-          profile={profile}
-          runnerState={runnerState}
-          onChangePlatform={(p) => {
-            void onSwitchPlatform(p);
-          }}
-          onRunnerSnapshot={onRunnerSnapshot}
-        />
-      )}
-    </div>
+    <PlatformAgentStudioPage
+      platform={normalized}
+      platforms={platforms}
+      platformSummary={platforms.find((p) => p.platform === normalized) ?? null}
+      profile={profile}
+      onBackToPlatforms={() => navigate('/platforms')}
+      onSwitchPlatform={(p) => {
+        void onSwitchPlatform(p);
+      }}
+      onPlatformsRefresh={onRefreshPlatforms}
+    />
+  );
+}
+
+interface UnifiedQueueRouteProps {
+  platforms: PlatformSummary[];
+  profile: CandidateProfile;
+  runnerState: RunnerStateSnapshot;
+  selectedPlatform: PlatformName | null;
+  onSwitchPlatform: (platform: PlatformName) => Promise<void>;
+  onRunnerSnapshot: (snapshot: RunnerStateSnapshot) => void;
+}
+
+function UnifiedQueueRoute({
+  platforms,
+  profile,
+  runnerState,
+  selectedPlatform,
+  onSwitchPlatform,
+  onRunnerSnapshot,
+}: UnifiedQueueRouteProps) {
+  const [searchParams, setSearchParams] = useSearchParams();
+  const siteParam = searchParams.get('site')?.toLowerCase();
+  const activeSite: PlatformName | 'all' = isKnownPlatform(siteParam) ? siteParam : 'all';
+  const defaultAddPlatform: PlatformName = isKnownPlatform(siteParam)
+    ? siteParam
+    : selectedPlatform ?? platforms.find((p) => p.isSelected)?.platform ?? 'naukri';
+
+  return (
+    <WorkspacePage
+      platform={defaultAddPlatform}
+      filterSite={activeSite}
+      platforms={platforms}
+      profile={profile}
+      runnerState={runnerState}
+      onChangePlatform={(p) => {
+        setSearchParams({ site: p }, { replace: true });
+        void onSwitchPlatform(p);
+      }}
+      onChangeFilterSite={(site) => {
+        if (site === 'all') {
+          setSearchParams({}, { replace: true });
+        } else {
+          setSearchParams({ site }, { replace: true });
+        }
+      }}
+      onRunnerSnapshot={onRunnerSnapshot}
+    />
   );
 }
 
@@ -146,6 +245,8 @@ export function App() {
   const [platforms, setPlatforms] = useState<PlatformSummary[]>([]);
   const [selectedPlatform, setSelectedPlatform] = useState<PlatformName | null>(null);
   const [runnerState, setRunnerState] = useState<RunnerStateSnapshot>(EMPTY_RUNNER);
+  const [waitingCount, setWaitingCount] = useState(0);
+  const [draftsCount, setDraftsCount] = useState(0);
   const [bootstrapping, setBootstrapping] = useState(true);
 
   const [showSplash, setShowSplash] = useState(() => !getStoredSession());
@@ -158,6 +259,30 @@ export function App() {
     const refreshed = await api.getPlatforms();
     setPlatforms(refreshed.platforms);
   }, []);
+
+  const refreshBadges = useCallback(async () => {
+    if (!session?.accessToken) return;
+    try {
+      const [jobsRes, dashRes] = await Promise.all([
+        api.listJobs().catch(() => null),
+        api.dashboardGetSummary().catch(() => null),
+      ]);
+      if (jobsRes) {
+        setWaitingCount(
+          jobsRes.jobs.filter((j) =>
+            ['waiting_captcha', 'waiting_login', 'waiting_review', 'needs_confirmation'].includes(
+              j.status,
+            ),
+          ).length,
+        );
+      }
+      if (dashRes?.kpis) {
+        setDraftsCount(dashRes.kpis.emailQueued ?? 0);
+      }
+    } catch {
+      // keep previous badge numbers quietly
+    }
+  }, [session?.accessToken]);
 
   useEffect(() => {
     if (!session) {
@@ -202,13 +327,24 @@ export function App() {
     }
 
     void loadUserWorkspace();
-
     return () => {
       cancelled = true;
     };
   }, [session?.accessToken]);
 
-  const isQueueRoute = location.pathname.endsWith('/queue');
+  // Refresh sidebar badges on navigation and every 60s while tab is visible (never opens agent WebSocket)
+  useEffect(() => {
+    if (!session?.accessToken) return;
+    void refreshBadges();
+    const id = window.setInterval(() => {
+      if (document.visibilityState === 'visible') {
+        void refreshBadges();
+      }
+    }, 60_000);
+    return () => window.clearInterval(id);
+  }, [session?.accessToken, location.pathname, refreshBadges]);
+
+  const isQueueRoute = location.pathname.startsWith('/queue') || location.pathname.endsWith('/queue');
   const hasActiveBatchRun =
     runnerState.run?.status === 'running' ||
     runnerState.run?.status === 'waiting_captcha' ||
@@ -229,10 +365,21 @@ export function App() {
   }, [session?.accessToken, isQueueRoute, hasActiveBatchRun]);
 
   const handleAuthenticated = useCallback(
-    (nextSession: AuthSession) => {
+    async (nextSession: AuthSession) => {
       setShowSplash(false);
       setSession(nextSession);
-      navigate('/profile', { replace: true });
+      try {
+        const res = await api.getProfile();
+        const ready = Boolean(
+          res.profile.fullName.trim() &&
+            res.profile.email.trim() &&
+            res.profile.phone.trim() &&
+            res.profile.resumeFilename,
+        );
+        navigate(ready ? '/dashboard' : '/profile', { replace: true });
+      } catch {
+        navigate('/profile', { replace: true });
+      }
     },
     [navigate],
   );
@@ -245,6 +392,8 @@ export function App() {
     setPlatforms([]);
     setSelectedPlatform(null);
     setRunnerState(EMPTY_RUNNER);
+    setWaitingCount(0);
+    setDraftsCount(0);
     navigate('/login', { replace: true });
   }, [navigate]);
 
@@ -253,9 +402,11 @@ export function App() {
       const res = await api.selectPlatform(platform);
       setPlatforms(res.platforms);
       setSelectedPlatform(platform);
-      navigate(`/platform/${platform}`);
+      if (!location.pathname.startsWith('/queue')) {
+        navigate(`/platform/${platform}`);
+      }
     },
-    [navigate],
+    [location.pathname, navigate],
   );
 
   const profileReady = Boolean(
@@ -267,6 +418,10 @@ export function App() {
   const defaultSignedInRoute = profileReady ? '/dashboard' : '/profile';
 
   const activeStep = getActiveStepFromPath(location.pathname);
+  useEffect(() => {
+    document.title = session ? PAGE_TITLES[activeStep] : 'Sign in — ApplyPilot';
+  }, [session, activeStep]);
+
   const selectedPlatformName =
     platforms.find((p) => p.platform === selectedPlatform)?.meta.name ?? selectedPlatform;
   const totalAppliedCount = platforms.reduce((acc, p) => acc + p.counts.applied, 0);
@@ -287,7 +442,14 @@ export function App() {
         <Routes>
           <Route
             path="/login"
-            element={<LoginPage onAuthenticated={handleAuthenticated} />}
+            element={
+              <LoginPage
+                introPlaying={showSplash}
+                onAuthenticated={(next) => {
+                  void handleAuthenticated(next);
+                }}
+              />
+            }
           />
           <Route path="*" element={<Navigate to="/login" replace />} />
         </Routes>
@@ -299,25 +461,21 @@ export function App() {
           selectedPlatform={selectedPlatform}
           selectedPlatformName={selectedPlatformName}
           profileReady={profileReady}
+          waitingCount={waitingCount}
+          draftsCount={draftsCount}
           totalAppliedCount={totalAppliedCount}
           onLogout={handleLogout}
         >
           {!profile ? (
-            <div className="mx-auto max-w-5xl space-y-5 px-4 py-8 sm:px-6">
-              <div className="ap-card space-y-3 p-8">
-                <div className="gp-skeleton h-4 w-44" />
-                <div className="gp-skeleton h-8 w-72" />
-                <div className="gp-skeleton h-3 w-96 max-w-full" />
-              </div>
-              <div className="grid gap-4 sm:grid-cols-3">
-                {[1, 2, 3].map((n) => (
-                  <div key={n} className="ap-card space-y-2.5 p-6">
-                    <div className="gp-skeleton h-4 w-28" />
-                    <div className="gp-skeleton h-8 w-20" />
-                    <div className="gp-skeleton h-3 w-full" />
-                  </div>
+            <div className="space-y-4 py-4" aria-label="Loading">
+              <div className="gp-skeleton h-8 w-56" />
+              <div className="gp-skeleton h-4 w-80 max-w-full" />
+              <div className="grid gap-3 sm:grid-cols-4">
+                {[1, 2, 3, 4].map((n) => (
+                  <div key={n} className="gp-skeleton h-24" />
                 ))}
               </div>
+              <div className="gp-skeleton h-52 w-full" />
             </div>
           ) : (
             <Routes>
@@ -348,37 +506,41 @@ export function App() {
                 }
               />
               <Route
-                path="/platform/:platform"
+                path="/agent"
                 element={
-                  <PlatformWorkspaceRoute
-                    mode="studio"
+                  <AgentSmartRedirect
+                    platforms={platforms}
+                    selectedPlatform={selectedPlatform}
+                  />
+                }
+              />
+              <Route
+                path="/queue"
+                element={
+                  <UnifiedQueueRoute
                     platforms={platforms}
                     profile={profile}
                     runnerState={runnerState}
                     selectedPlatform={selectedPlatform}
-                    onSyncSelectedPlatform={setSelectedPlatform}
                     onSwitchPlatform={handleQuickSwitchPlatform}
-                    onRefreshPlatforms={refreshPlatforms}
                     onRunnerSnapshot={setRunnerState}
                   />
                 }
               />
               <Route
-                path="/platform/:platform/queue"
+                path="/platform/:platform"
                 element={
-                  <PlatformWorkspaceRoute
-                    mode="queue"
+                  <PlatformStudioRoute
                     platforms={platforms}
                     profile={profile}
-                    runnerState={runnerState}
                     selectedPlatform={selectedPlatform}
                     onSyncSelectedPlatform={setSelectedPlatform}
                     onSwitchPlatform={handleQuickSwitchPlatform}
                     onRefreshPlatforms={refreshPlatforms}
-                    onRunnerSnapshot={setRunnerState}
                   />
                 }
               />
+              <Route path="/platform/:platform/queue" element={<PlatformRedirectToQueue />} />
               <Route
                 path="/dashboard"
                 element={

@@ -91,36 +91,37 @@ export function AtsFeedsCard({
   };
 
   return (
-    <div className="ap-card space-y-5 p-6">
+    <div className="ap-card space-y-4 p-4">
       <div className="flex items-center gap-2">
         <Radar className="h-4 w-4 text-[#204887]" />
-        <h2 className="text-sm font-bold text-slate-900">CAPTCHA-Free Public ATS, Feeds &amp; Job Alerts</h2>
+        <h2 className="text-[14px] font-semibold text-[#0F1B30]">Company boards, public feeds &amp; job alerts</h2>
       </div>
 
-      <form onSubmit={handleCrawlAts} className="space-y-2.5">
-        <label className="block text-[11px] font-semibold text-slate-700">
-          Public ATS Board Targets (<code>greenhouse:slug</code>, <code>lever:slug</code>, <code>ashby:slug</code>, or board URL)
+      <form onSubmit={handleCrawlAts} className="space-y-2">
+        <label htmlFor="ats-targets" className="block text-[12px] font-semibold text-[#45536B]">
+          Public ATS board targets (<code>greenhouse:slug</code>, <code>lever:slug</code>, <code>ashby:slug</code>, or URL)
         </label>
         <div className="flex flex-col gap-2 sm:flex-row">
           <input
+            id="ats-targets"
             type="text"
             value={targetsText}
             onChange={(e) => setTargetsText(e.target.value)}
-            className="flex-1 rounded-xl border border-slate-200 px-3 py-2 text-xs outline-none focus:border-[#204887]"
+            className="ap-field flex-1"
           />
           <button
             type="submit"
             disabled={busy !== null}
-            className="ap-press inline-flex shrink-0 items-center justify-center gap-1.5 rounded-full bg-[#204887] px-4 py-2 text-xs font-bold text-white disabled:opacity-50"
+            className="ap-btn ap-btn-primary shrink-0"
           >
             {busy === 'ats' && <Loader2 className="h-3.5 w-3.5 animate-spin" />}
-            Crawl Boards
+            Crawl boards
           </button>
         </div>
       </form>
 
-      <div className="space-y-2.5 border-t border-slate-100 pt-4">
-        <div className="text-[11px] font-semibold text-slate-700">Free Public Job Feeds</div>
+      <div className="space-y-2.5 border-t border-[#DEE5F0] pt-3.5">
+        <div className="text-[12px] font-semibold text-[#45536B]">Public job feeds</div>
         <div className="flex flex-wrap gap-1.5">
           {PUBLIC_FEEDS.map((f) => {
             const on = selectedFeeds.includes(f.id);
@@ -129,10 +130,10 @@ export function AtsFeedsCard({
                 key={f.id}
                 type="button"
                 onClick={() => toggleFeed(f.id)}
-                className={`rounded-full px-3 py-1 text-[11px] font-semibold ring-1 ${
+                className={`rounded-[8px] px-2.5 py-1 text-[12px] font-semibold transition-colors ${
                   on
-                    ? 'bg-[#eef4ff] text-[#204887] ring-[#204887]/40'
-                    : 'bg-white text-slate-600 ring-slate-200 hover:bg-slate-50'
+                    ? 'border border-[#204887] bg-[#EAF1FF] text-[#173566]'
+                    : 'border border-[#DEE5F0] bg-white text-[#45536B] hover:bg-[#F1F5FC]'
                 }`}
               >
                 {f.label}
@@ -145,19 +146,19 @@ export function AtsFeedsCard({
             type="button"
             disabled={busy !== null || selectedFeeds.length === 0}
             onClick={() => void handleFetchFeeds()}
-            className="ap-press inline-flex items-center gap-1.5 rounded-full bg-slate-900 px-4 py-2 text-xs font-semibold text-white disabled:opacity-50"
+            className="ap-btn ap-btn-primary"
           >
             {busy === 'feeds' && <Loader2 className="h-3.5 w-3.5 animate-spin" />}
-            Fetch Public Feeds
+            Fetch feeds
           </button>
           <button
             type="button"
             disabled={busy !== null}
             onClick={() => void handleJobAlerts()}
-            className="ap-press inline-flex items-center gap-1.5 rounded-full bg-white px-4 py-2 text-xs font-semibold text-slate-700 ring-1 ring-slate-200 hover:bg-slate-50 disabled:opacity-50"
+            className="ap-btn ap-btn-secondary"
           >
-            {busy === 'alerts' ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <Mail className="h-3.5 w-3.5" />}
-            Parse IMAP Job Alerts
+            {busy === 'alerts' ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <Mail className="h-3.5 w-3.5 text-[#204887]" />}
+            Parse IMAP job alerts
           </button>
         </div>
       </div>
@@ -237,10 +238,10 @@ export function DomainAndSafetyToolsCard({
   };
 
   return (
-    <div className="ap-card space-y-5 p-6">
+    <div className="ap-card space-y-4 p-4">
       <form onSubmit={handleFindEmails} className="space-y-2.5">
-        <div className="flex items-center gap-2 text-sm font-bold text-slate-900">
-          <Globe className="h-4 w-4 text-[#204887]" /> Company Domain → Public Hiring Email Finder
+        <div className="flex items-center gap-2 text-[13.5px] font-semibold text-[#0F1B30]">
+          <Globe className="h-4 w-4 text-[#204887]" /> Company domain email finder
         </div>
         <div className="grid gap-2 sm:grid-cols-2">
           <input
@@ -248,39 +249,41 @@ export function DomainAndSafetyToolsCard({
             value={domain}
             onChange={(e) => setDomain(e.target.value)}
             placeholder="stripe.com or careers URL"
-            className="rounded-xl border border-slate-200 px-3 py-2 text-xs outline-none focus:border-[#204887]"
+            aria-label="Company domain or URL"
+            className="ap-field"
           />
           <input
             type="text"
             value={role}
             onChange={(e) => setRole(e.target.value)}
             placeholder="Target role (optional)"
-            className="rounded-xl border border-slate-200 px-3 py-2 text-xs outline-none focus:border-[#204887]"
+            aria-label="Target role"
+            className="ap-field"
           />
         </div>
         <div className="flex flex-wrap items-center justify-between gap-2">
-          <label className="inline-flex items-center gap-1.5 text-xs text-slate-600">
+          <label className="inline-flex items-center gap-1.5 text-[12px] text-[#45536B]">
             <input
               type="checkbox"
               checked={draftLeads}
               onChange={(e) => setDraftLeads(e.target.checked)}
-              className="rounded border-slate-300 text-[#204887]"
+              className="h-3.5 w-3.5 rounded accent-[#204887]"
             />
             Auto-draft outreach emails
           </label>
           <button
             type="submit"
             disabled={busy !== null || !domain.trim()}
-            className="ap-press inline-flex items-center gap-1.5 rounded-full bg-[#204887] px-4 py-1.5 text-xs font-bold text-white disabled:opacity-50"
+            className="ap-btn ap-btn-primary"
           >
             {busy === 'domain' && <Loader2 className="h-3.5 w-3.5 animate-spin" />}
-            Find Emails
+            Find emails
           </button>
         </div>
         {foundEmails && foundEmails.length > 0 && (
           <div className="flex flex-wrap gap-1.5 pt-1">
             {foundEmails.map((em) => (
-              <span key={em} className="rounded-full bg-emerald-50 px-2.5 py-0.5 text-[11px] font-semibold text-emerald-700 ring-1 ring-emerald-200">
+              <span key={em} className="rounded-[7px] bg-[#DCE8FF] px-2.5 py-0.5 text-[11.5px] font-semibold text-[#173566]">
                 {em}
               </span>
             ))}
@@ -288,9 +291,9 @@ export function DomainAndSafetyToolsCard({
         )}
       </form>
 
-      <form onSubmit={handleCheckLink} className="space-y-2 border-t border-slate-100 pt-4">
-        <div className="flex items-center gap-2 text-xs font-bold text-slate-900">
-          <Link2 className="h-3.5 w-3.5 text-[#204887]" /> Ghost-Job / Dead-Link Checker
+      <form onSubmit={handleCheckLink} className="space-y-2 border-t border-[#DEE5F0] pt-3.5">
+        <div className="flex items-center gap-2 text-[13px] font-semibold text-[#0F1B30]">
+          <Link2 className="h-3.5 w-3.5 text-[#204887]" /> Dead-link checker
         </div>
         <div className="flex gap-2">
           <input
@@ -298,27 +301,35 @@ export function DomainAndSafetyToolsCard({
             value={checkUrl}
             onChange={(e) => setCheckUrl(e.target.value)}
             placeholder="https://boards.greenhouse.io/..."
-            className="flex-1 rounded-xl border border-slate-200 px-3 py-2 text-xs outline-none focus:border-[#204887]"
+            aria-label="Job URL to check"
+            className="ap-field flex-1"
           />
           <button
             type="submit"
             disabled={busy !== null || !checkUrl.trim()}
-            className="rounded-full bg-slate-900 px-4 py-1.5 text-xs font-semibold text-white disabled:opacity-50"
+            className="ap-btn ap-btn-secondary shrink-0"
           >
-            {busy === 'link' ? 'Checking...' : 'Check Link'}
+            {busy === 'link' ? 'Checking...' : 'Check link'}
           </button>
         </div>
         {linkResult && (
-          <div className={`inline-flex items-center gap-1.5 rounded-xl px-3 py-1.5 text-[11px] font-medium ${linkResult.alive ? 'bg-emerald-50 text-emerald-800' : 'bg-rose-50 text-rose-700'}`}>
-            {linkResult.alive ? <CheckCircle2 className="h-3.5 w-3.5" /> : <XCircle className="h-3.5 w-3.5" />}
-            {linkResult.reason}{linkResult.status ? ` (HTTP ${linkResult.status})` : ''}
+          <div
+            className={`inline-flex items-center gap-1.5 rounded-[8px] border px-2.5 py-1.5 text-[12px] font-medium ${
+              linkResult.alive
+                ? 'border-[#DCE8FF] bg-[#EAF1FF] text-[#173566]'
+                : 'border-[#B42318]/20 bg-[#FEF3F2] text-[#B42318]'
+            }`}
+          >
+            {linkResult.alive ? <CheckCircle2 className="h-3.5 w-3.5 text-[#204887]" /> : <XCircle className="h-3.5 w-3.5" />}
+            {linkResult.reason}
+            {linkResult.status ? ` (HTTP ${linkResult.status})` : ''}
           </div>
         )}
       </form>
 
-      <form onSubmit={handleVerifyMx} className="space-y-2 border-t border-slate-100 pt-4">
-        <div className="flex items-center gap-2 text-xs font-bold text-slate-900">
-          <ShieldCheck className="h-3.5 w-3.5 text-[#204887]" /> Pre-Flight Email Typo &amp; MX Verifier
+      <form onSubmit={handleVerifyMx} className="space-y-2 border-t border-[#DEE5F0] pt-3.5">
+        <div className="flex items-center gap-2 text-[13px] font-semibold text-[#0F1B30]">
+          <ShieldCheck className="h-3.5 w-3.5 text-[#204887]" /> Email typo &amp; MX verifier
         </div>
         <div className="flex gap-2">
           <input
@@ -326,19 +337,26 @@ export function DomainAndSafetyToolsCard({
             value={verifyEmail}
             onChange={(e) => setVerifyEmail(e.target.value)}
             placeholder="hr@gmial.com"
-            className="flex-1 rounded-xl border border-slate-200 px-3 py-2 text-xs outline-none focus:border-[#204887]"
+            aria-label="Email address to verify"
+            className="ap-field flex-1"
           />
           <button
             type="submit"
             disabled={busy !== null || !verifyEmail.trim()}
-            className="rounded-full bg-slate-900 px-4 py-1.5 text-xs font-semibold text-white disabled:opacity-50"
+            className="ap-btn ap-btn-secondary shrink-0"
           >
             {busy === 'mx' ? 'Checking...' : 'Verify MX'}
           </button>
         </div>
         {verifyResult && (
-          <div className={`inline-flex items-center gap-1.5 rounded-xl px-3 py-1.5 text-[11px] font-medium ${verifyResult.ok ? 'bg-emerald-50 text-emerald-800' : 'bg-rose-50 text-rose-700'}`}>
-            {verifyResult.ok ? <CheckCircle2 className="h-3.5 w-3.5" /> : <XCircle className="h-3.5 w-3.5" />}
+          <div
+            className={`inline-flex items-center gap-1.5 rounded-[8px] border px-2.5 py-1.5 text-[12px] font-medium ${
+              verifyResult.ok
+                ? 'border-[#DCE8FF] bg-[#EAF1FF] text-[#173566]'
+                : 'border-[#B42318]/20 bg-[#FEF3F2] text-[#B42318]'
+            }`}
+          >
+            {verifyResult.ok ? <CheckCircle2 className="h-3.5 w-3.5 text-[#204887]" /> : <XCircle className="h-3.5 w-3.5" />}
             {verifyResult.reason}
           </div>
         )}

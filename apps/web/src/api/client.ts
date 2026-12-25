@@ -117,7 +117,7 @@ export const api = {
     request<{
       status: string;
       storageMode: 'postgres' | 'supabase' | 'local';
-      capabilities?: { externalPopout: boolean };
+      capabilities?: { externalPopout: boolean; maxParallelJobs?: number };
       timestamp: string;
     }>('/api/health'),
 
@@ -207,8 +207,8 @@ export const api = {
       body: JSON.stringify(payload),
     }),
 
-  listJobs: (platform: PlatformName) =>
-    request<{ jobs: JobOpening[] }>(`/api/jobs?platform=${platform}`),
+  listJobs: (platform?: PlatformName) =>
+    request<{ jobs: JobOpening[] }>(platform ? `/api/jobs?platform=${platform}` : '/api/jobs'),
 
   addJob: (payload: {
     platform: PlatformName;

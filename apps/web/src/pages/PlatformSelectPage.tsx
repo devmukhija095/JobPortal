@@ -7,14 +7,13 @@ import {
   Search,
   ShieldCheck,
 } from 'lucide-react';
-import { motion } from 'motion/react';
 import { useEffect, useMemo, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { api } from '../api/client';
 import { AgentConfigModal } from '../components/AgentConfigModal';
 import { PlatformBadge } from '../components/PlatformBadge';
-import { springs } from '../lib/motion-tokens';
 import type { AgentConfigView, PlatformCategory, PlatformName, PlatformSummary } from '../types';
+import { StatusChip } from '../ui/StatusChip';
 
 interface PlatformSelectPageProps {
   platforms: PlatformSummary[];
@@ -116,58 +115,50 @@ export function PlatformSelectPage({
   const showCustomAtsCard = categoryFilter === 'all' && !onlyConnected && !searchQuery.trim();
 
   return (
-    <div className="gp-animate-fade-up mx-auto max-w-[1380px] space-y-4 px-4 py-5 sm:px-6">
-      {/* Compact Editorial Header */}
-      <div className="flex flex-col justify-between gap-3 sm:flex-row sm:items-end">
-        <div className="flex flex-wrap items-baseline gap-x-3 gap-y-1">
-          <h1 className="text-2xl font-bold tracking-tight text-[#1A1B21]">
-            Verified Channels
+    <div className="gp-animate-fade-up space-y-3.5">
+      {/* Page header */}
+      <header className="flex flex-col justify-between gap-2.5 sm:flex-row sm:items-end">
+        <div>
+          <h1 className="text-[21px] font-semibold tracking-tight text-[#0F1B30] sm:text-[22px]">
+            Job sites
           </h1>
-          <span className="text-sm text-[#444651]">Where are we applying today?</span>
+          <p className="mt-0.5 text-[12.5px] text-[#55627A]">
+            Sign in once on each site, then open Agent to search or fill applications.
+          </p>
         </div>
 
         <div className="flex flex-wrap items-center gap-2">
           {emailConnected !== null && (
-            <span
-              className={`inline-flex items-center gap-1.5 rounded-full px-3 py-1.5 text-[11px] font-bold ring-1 ${
-                emailConnected
-                  ? 'bg-[#E6FAF1] text-[#006C4A] ring-[#006C4A]/20'
-                  : 'bg-[#FFEDE6] text-[#95491C] ring-[#95491C]/20'
-              }`}
-            >
-              <span className={`h-1.5 w-1.5 rounded-full ${emailConnected ? 'bg-[#006C4A]' : 'bg-[#95491C]'}`} />
-              {emailConnected ? 'Email: Connected' : 'Email: Setup needed'}
-            </span>
+            <StatusChip
+              status={emailConnected ? 'completed' : 'paused'}
+              tone={emailConnected ? 'done' : 'neutral'}
+              label={emailConnected ? 'Email connected' : 'Email setup needed'}
+            />
           )}
           <button
             type="button"
             onClick={() => setAgentModalOpen(true)}
-            className="ap-press inline-flex items-center gap-1.5 rounded-full border border-[#E1E1EF] bg-white px-3.5 py-1.5 text-[11px] font-bold text-[#00236F] shadow-2xs hover:bg-[#EFF0FF]"
+            className="ap-btn ap-btn-secondary min-h-[32px] text-[12px]"
           >
-            <span
-              className={`h-1.5 w-1.5 rounded-full ${
-                agentConfig?.hasApiKey ? 'bg-[#006C4A]' : 'bg-[#00236F]'
-              }`}
-            />
-            <KeyRound className="h-3 w-3" />
+            <KeyRound className="h-3.5 w-3.5 text-[#204887]" />
             <span>
-              AI Assistant:{' '}
+              AI engine:{' '}
               {agentConfig?.provider && agentConfig.provider !== 'builtin'
                 ? agentConfig.provider.toUpperCase()
                 : 'Built-in'}
             </span>
           </button>
         </div>
-      </div>
+      </header>
 
-      {/* Unified Filter & Telemetry Bar */}
-      <div className="ap-card flex flex-wrap items-center justify-between gap-3 px-4 py-2.5">
-        <div className="flex flex-wrap items-center gap-1 rounded-full bg-[#F4F3FA] p-1 text-xs font-semibold">
+      {/* Filter bar */}
+      <div className="ap-card flex flex-wrap items-center justify-between gap-2.5 p-2.5 sm:px-3">
+        <div className="flex flex-wrap items-center gap-1" role="tablist" aria-label="Job site categories">
           {(
             [
               { id: 'all', label: `All ${platforms.length}` },
-              { id: 'recruiter_outreach', label: `Direct Outreach ${outreachCount}` },
-              { id: 'job_board', label: `Job Portals ${boardCount}` },
+              { id: 'recruiter_outreach', label: `Direct outreach ${outreachCount}` },
+              { id: 'job_board', label: `Job portals ${boardCount}` },
               ...(atsCount > 0 ? [{ id: 'company_ats' as const, label: `Company ATS ${atsCount}` }] : []),
             ] as const
           ).map((tab) => {
@@ -176,89 +167,84 @@ export function PlatformSelectPage({
               <button
                 key={tab.id}
                 type="button"
+                role="tab"
+                aria-selected={active}
                 onClick={() => setCategoryFilter(tab.id)}
-                className={`ap-press relative rounded-full px-3 py-1.5 text-[11px] ${
-                  active ? 'text-white' : 'text-[#444651] hover:text-[#1A1B21]'
+                className={`rounded-[8px] px-2.5 py-1.5 text-[12px] font-semibold transition-colors ${
+                  active
+                    ? 'bg-[#204887] text-white'
+                    : 'text-[#45536B] hover:bg-[#F1F5FC] hover:text-[#0F1B30]'
                 }`}
               >
-                {active && (
-                  <motion.span
-                    layoutId="ap-platform-cat-pill"
-                    transition={springs.snappy}
-                    className="absolute inset-0 rounded-full bg-[#00236F] shadow-2xs"
-                  />
-                )}
-                <span className="relative z-10">{tab.label}</span>
+                {tab.label}
               </button>
             );
           })}
         </div>
 
-        <div className="flex flex-wrap items-center gap-3">
-          <div className="hidden items-center gap-2 text-xs text-[#444651] tabular-nums xl:flex">
+        <div className="flex flex-wrap items-center gap-2.5">
+          <div className="hidden items-center gap-2 text-[12px] text-[#55627A] tabular-nums xl:flex">
             <span>
-              <strong className="font-bold text-[#1A1B21]">{stats.connected}</strong> signed in
+              <strong className="font-semibold text-[#0F1B30]">{stats.connected}</strong> signed in
             </span>
-            <span className="text-[#C5C5D3]">·</span>
+            <span>·</span>
             <span>
-              <strong className="font-bold text-[#00236F]">{stats.queued}</strong> queued
+              <strong className="font-semibold text-[#204887]">{stats.queued}</strong> queued
             </span>
-            <span className="text-[#C5C5D3]">·</span>
+            <span>·</span>
             <span>
-              <strong className="font-bold text-[#006C4A]">{stats.applied}</strong> applied
+              <strong className="font-semibold text-[#0F1B30]">{stats.applied}</strong> applied
             </span>
           </div>
 
-          <label className="inline-flex cursor-pointer items-center gap-2 rounded-full bg-[#F4F3FA] px-3 py-1.5 text-[11px] font-semibold text-[#444651] hover:bg-[#E9E7EF]">
+          <label className="inline-flex cursor-pointer items-center gap-1.5 rounded-[8px] border border-[#DEE5F0] bg-[#F7F9FD] px-2.5 py-1 text-[12px] font-medium text-[#45536B] hover:bg-[#F1F5FC]">
             <input
               type="checkbox"
               checked={onlyConnected}
               onChange={(e) => setOnlyConnected(e.target.checked)}
-              className="h-3.5 w-3.5 rounded accent-[#00236F]"
+              className="h-3.5 w-3.5 rounded accent-[#204887]"
             />
             <span>Signed in only</span>
           </label>
 
           <div className="relative">
-            <Search className="pointer-events-none absolute left-3 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-[#757682]" />
+            <Search className="pointer-events-none absolute left-2.5 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-[#55627A]" />
             <input
               type="text"
               value={searchQuery}
               onChange={(e) => setSearchQuery(e.target.value)}
-              placeholder="Search portals..."
-              className="ap-field w-44 rounded-full py-1.5 pl-8 pr-3 text-xs focus:w-52"
+              placeholder="Search sites..."
+              aria-label="Search job sites"
+              className="ap-field w-44 pl-8 text-[12.5px] sm:w-52"
             />
           </div>
         </div>
       </div>
 
-      {/* Subtle Glass Human-in-the-Loop Callout */}
-      <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-[#00236F]/15 bg-[#EFF0FF]/70 px-4 py-2 text-xs">
-        <div className="flex items-center gap-2 text-[#1A1B21]">
-          <ShieldCheck className="h-4 w-4 shrink-0 text-[#00236F]" />
+      {/* Human-in-the-loop note */}
+      <div className="flex flex-wrap items-center justify-between gap-2 rounded-[10px] border border-[#DCE8FF] bg-[#EAF1FF] px-3.5 py-2 text-[12px] text-[#0F1B30]">
+        <div className="flex items-center gap-2">
+          <ShieldCheck className="h-4 w-4 shrink-0 text-[#204887]" />
           <span>
-            <strong>Parallel Tabs · Chrome Sync · Human Pause on CAPTCHAs</strong> — sessions stay synced and pause for your review on any verification prompt.
+            Sessions stay saved and the agent always stops for CAPTCHAs, sign-ins, and final review.
           </span>
         </div>
-        <span className="shrink-0 text-[11px] font-bold text-[#00236F]">
-          Human-in-the-loop active
-        </span>
       </div>
 
       {error && (
-        <div className="rounded-2xl bg-rose-50 px-4 py-3 text-xs font-medium text-rose-700 ring-1 ring-rose-200">
+        <div role="alert" className="rounded-[10px] border border-[#B42318]/20 bg-[#FEF3F2] px-3.5 py-2.5 text-[12.5px] font-medium text-[#B42318]">
           {error}
         </div>
       )}
       {message && (
-        <div className="rounded-2xl bg-[#EFF0FF] px-4 py-3 text-xs font-medium text-[#00236F] ring-1 ring-[#00236F]/15">
+        <div className="rounded-[10px] border border-[#DCE8FF] bg-[#EAF1FF] px-3.5 py-2.5 text-[12.5px] font-medium text-[#173566]">
           {message}
         </div>
       )}
 
       {visiblePlatforms.length === 0 ? (
-        <div className="ap-card py-16 text-center">
-          <p className="text-sm font-semibold text-[#1A1B21]">No portals match your search.</p>
+        <div className="ap-card py-14 text-center">
+          <p className="text-[13.5px] font-semibold text-[#0F1B30]">No job sites match your filter.</p>
           <button
             type="button"
             onClick={() => {
@@ -266,13 +252,13 @@ export function PlatformSelectPage({
               setSearchQuery('');
               setOnlyConnected(false);
             }}
-            className="mt-2 text-xs font-semibold text-[#00236F] hover:underline"
+            className="mt-2 text-[12.5px] font-semibold text-[#204887] hover:underline"
           >
             Reset filters
           </button>
         </div>
       ) : (
-        <div className="grid gap-3.5 md:grid-cols-2 lg:grid-cols-3">
+        <div className="grid gap-3 md:grid-cols-2 lg:grid-cols-3">
           {visiblePlatforms.map((item) => {
             const isSelected = selectedPlatform === item.platform || item.isSelected;
             const isBusy = busyPlatform === item.platform;
@@ -282,24 +268,24 @@ export function PlatformSelectPage({
 
             const microLine =
               item.counts.applied > 0
-                ? `${item.counts.applied} applied · ${item.sessionSaved ? 'Session synced' : 'Active history'}`
+                ? `${item.counts.applied} applied · ${item.sessionSaved ? 'Session saved' : 'History'}`
                 : item.counts.queued > 0
-                  ? `${item.counts.queued} queued · Ready`
+                  ? `${item.counts.queued} queued`
                   : item.meta.tagline;
 
             return (
               <div
                 key={item.platform}
-                className={`ap-card-interactive group flex flex-col justify-between gap-3.5 p-4 ${
-                  isSelected ? 'ring-2 ring-[#00236F]/25' : ''
+                className={`ap-card flex flex-col justify-between gap-3 p-3.5 transition-colors ${
+                  isSelected ? 'border-[#204887] bg-[#F7F9FD]' : 'hover:border-[#C6D0E0]'
                 }`}
               >
-                <div className="flex items-start justify-between gap-2.5">
-                  <div className="flex min-w-0 items-center gap-3">
+                <div className="flex items-start justify-between gap-2">
+                  <div className="flex min-w-0 items-center gap-2.5">
                     <PlatformBadge platform={item.platform} size="md" />
                     <div className="min-w-0">
                       <div className="flex items-center gap-1.5">
-                        <h2 className="truncate text-sm font-bold text-[#1A1B21]">
+                        <h2 className="truncate text-[13.5px] font-semibold text-[#0F1B30]">
                           {item.meta.name}
                         </h2>
                         <a
@@ -307,32 +293,24 @@ export function PlatformSelectPage({
                           target="_blank"
                           rel="noreferrer"
                           title={item.meta.domain}
-                          className="text-[#757682] hover:text-[#00236F]"
+                          aria-label={`Open ${item.meta.name}`}
+                          className="text-[#55627A] hover:text-[#204887]"
                         >
                           <ExternalLink className="h-3 w-3 shrink-0" />
                         </a>
                       </div>
-                      <p className="truncate text-xs text-[#444651] tabular-nums" title={item.meta.tagline}>
+                      <p className="truncate text-[12px] text-[#55627A] tabular-nums" title={item.meta.tagline}>
                         {microLine}
                       </p>
                     </div>
                   </div>
 
                   {isActive ? (
-                    <span className="inline-flex shrink-0 items-center gap-1 rounded-full bg-[#E6FAF1] px-2 py-0.5 text-[10px] font-bold text-[#006C4A]">
-                      <span className="h-1.5 w-1.5 rounded-full bg-[#006C4A]" />
-                      Active
-                    </span>
+                    <StatusChip status="applied" tone="done" label={item.sessionSaved ? 'Signed in' : 'Ready'} />
                   ) : isQueuedOnly ? (
-                    <span className="inline-flex shrink-0 items-center gap-1 rounded-full bg-[#EFF0FF] px-2 py-0.5 text-[10px] font-bold text-[#00236F]">
-                      <span className="h-1.5 w-1.5 rounded-full bg-[#00236F]" />
-                      Queued
-                    </span>
+                    <StatusChip status="queued" tone="needs" label="Queued" />
                   ) : (
-                    <span className="inline-flex shrink-0 items-center gap-1 rounded-full bg-[#F4F3FA] px-2 py-0.5 text-[10px] font-semibold text-[#757682]">
-                      <span className="h-1.5 w-1.5 rounded-full bg-[#C5C5D3]" />
-                      Idle
-                    </span>
+                    <StatusChip status="saved" tone="neutral" label="Not signed in" />
                   )}
                 </div>
 
@@ -343,9 +321,9 @@ export function PlatformSelectPage({
                         type="button"
                         disabled={isBusy}
                         onClick={() => handleOpenLogin(item.platform)}
-                        className="ap-press inline-flex items-center gap-1 rounded-lg border border-[#E1E1EF] bg-white px-2.5 py-1.5 text-[11px] font-semibold text-[#1A1B21] hover:border-[#00236F]/30 hover:bg-[#F4F3FA] disabled:opacity-60"
+                        className="ap-btn ap-btn-secondary min-h-[30px] px-2.5 text-[12px]"
                       >
-                        {item.sessionSaved ? 'Re-verify' : 'Sign In'}
+                        {item.sessionSaved ? 'Open login' : 'Sign in'}
                       </button>
                     )}
 
@@ -354,7 +332,7 @@ export function PlatformSelectPage({
                         type="button"
                         disabled={isBusy}
                         onClick={() => handleSaveSession(item.platform, item.meta.name)}
-                        className="inline-flex items-center gap-1 rounded-lg bg-[#006C4A] px-2.5 py-1.5 text-[11px] font-semibold text-white hover:bg-[#00553A] disabled:opacity-60"
+                        className="ap-btn ap-btn-secondary min-h-[30px] border-[#204887] bg-[#EAF1FF] px-2.5 text-[12px] text-[#173566]"
                       >
                         <Save className="h-3 w-3" />
                         Save
@@ -366,28 +344,27 @@ export function PlatformSelectPage({
                     type="button"
                     disabled={isBusy}
                     onClick={() => handleSelect(item.platform)}
-                    className="ap-press inline-flex items-center gap-1.5 rounded-lg bg-[#00236F] px-3 py-1.5 text-[11px] font-bold text-white shadow-2xs hover:bg-[#1E3A8A] disabled:opacity-60"
+                    className="ap-btn ap-btn-primary min-h-[30px] px-3 text-[12px]"
                   >
-                    <span>Open Studio</span>
-                    <ArrowRight className="h-3 w-3 transition-transform duration-200 group-hover:translate-x-0.5" />
+                    <span>Open Agent</span>
+                    <ArrowRight className="h-3 w-3" />
                   </button>
                 </div>
               </div>
             );
           })}
 
-          {/* Symmetrical 15th Slot: Custom ATS Board */}
           {showCustomAtsCard && (
             <button
               type="button"
               onClick={() => navigate('/outreach?mode=import&source=ats')}
-              className="group flex min-h-[108px] flex-col items-center justify-center gap-1.5 rounded-[1.125rem] border border-dashed border-[#C5C5D3] bg-[#F4F3FA]/55 p-4 text-center transition hover:border-[#00236F]/45 hover:bg-[#EFF0FF]/55"
+              className="group flex min-h-[100px] flex-col items-center justify-center gap-1 rounded-[14px] border border-dashed border-[#C6D0E0] bg-[#F7F9FD] p-4 text-center transition-colors hover:border-[#204887] hover:bg-[#EAF1FF]"
             >
-              <span className="flex h-7 w-7 items-center justify-center rounded-full bg-[#EFF0FF] text-[#00236F] transition group-hover:scale-105">
+              <span className="flex h-7 w-7 items-center justify-center rounded-full bg-[#EAF1FF] text-[#204887]">
                 <Plus className="h-4 w-4" />
               </span>
-              <span className="text-xs font-bold text-[#00236F]">Add Custom ATS Board</span>
-              <span className="text-[11px] text-[#757682]">
+              <span className="text-[13px] font-semibold text-[#204887]">Add company careers page</span>
+              <span className="text-[11.5px] text-[#55627A]">
                 Greenhouse, Lever, Ashby, Workday
               </span>
             </button>

@@ -1,12 +1,27 @@
-import { Compass, LayoutDashboard, LogOut, Mail, Menu, Settings2, UserCircle2, X } from 'lucide-react';
-import { motion } from 'motion/react';
-import { useState, type ReactNode } from 'react';
+import {
+  Bot,
+  Compass,
+  LayoutDashboard,
+  ListChecks,
+  LogOut,
+  Mail,
+  Settings2,
+  UserCircle2,
+} from 'lucide-react';
+import type { ReactNode } from 'react';
 import { NavLink } from 'react-router-dom';
-import { springs } from '../lib/motion-tokens';
 import type { PlatformName } from '../types';
 import { BrandLockup } from './BrandMark';
 
-export type AppStep = 'dashboard' | 'profile' | 'platforms' | 'workspace' | 'outreach' | 'settings';
+export type AppStep =
+  | 'dashboard'
+  | 'agent'
+  | 'queue'
+  | 'outreach'
+  | 'platforms'
+  | 'profile'
+  | 'settings'
+  | 'workspace';
 
 interface AppShellProps {
   email: string;
@@ -15,6 +30,8 @@ interface AppShellProps {
   selectedPlatform: PlatformName | null;
   selectedPlatformName: string | null;
   profileReady: boolean;
+  waitingCount?: number;
+  draftsCount?: number;
   totalAppliedCount: number;
   onLogout: () => void;
   children: ReactNode;
@@ -25,55 +42,42 @@ export function StepHeader({
   fullName,
   activeStep,
   profileReady,
-  totalAppliedCount,
+  waitingCount = 0,
+  draftsCount = 0,
   onLogout,
   children,
 }: AppShellProps) {
-  const [mobileNavOpen, setMobileNavOpen] = useState(false);
-
   const navItems: Array<{
     id: AppStep;
     to: string;
     label: string;
-    badge?: string;
+    badge?: number;
     icon: typeof UserCircle2;
     readyDot?: boolean;
   }> = [
+    { id: 'dashboard', to: '/dashboard', label: 'Dashboard', icon: LayoutDashboard },
     {
-      id: 'dashboard',
-      to: '/dashboard',
-      label: 'Dashboard',
-      icon: LayoutDashboard,
+      id: 'agent',
+      to: '/agent',
+      label: 'Agent',
+      badge: waitingCount > 0 ? waitingCount : undefined,
+      icon: Bot,
     },
+    { id: 'queue', to: '/queue', label: 'Job queue', icon: ListChecks },
     {
       id: 'outreach',
       to: '/outreach',
       label: 'Outreach',
+      badge: draftsCount > 0 ? draftsCount : undefined,
       icon: Mail,
     },
-    {
-      id: 'platforms',
-      to: '/platforms',
-      label: 'Platforms',
-      badge: totalAppliedCount > 0 ? `${totalAppliedCount}` : undefined,
-      icon: Compass,
-    },
-    {
-      id: 'profile',
-      to: '/profile',
-      label: 'Profile',
-      icon: UserCircle2,
-      readyDot: profileReady,
-    },
-    {
-      id: 'settings',
-      to: '/settings',
-      label: 'Settings',
-      icon: Settings2,
-    },
+    { id: 'platforms', to: '/platforms', label: 'Job sites', icon: Compass },
+    { id: 'profile', to: '/profile', label: 'Profile', icon: UserCircle2, readyDot: profileReady },
+    { id: 'settings', to: '/settings', label: 'Settings', icon: Settings2 },
   ];
 
-  const initials = (fullName?.trim() || email)
+  const displayName = fullName?.trim() || email.split('@')[0] || 'Account';
+  const initials = displayName
     .split(/[\s@._-]+/)
     .filter(Boolean)
     .slice(0, 2)
@@ -81,154 +85,97 @@ export function StepHeader({
     .join('');
 
   return (
-    <div className="relative flex min-h-screen flex-col overflow-x-clip text-[#1A1B21]">
-      {/* Subtle fixed ambient architectural watermark across all signed-in screens */}
-      <img
-        src="/app-bg-watermark.jpg"
-        alt=""
-        aria-hidden="true"
-        className="pointer-events-none fixed inset-0 -z-10 h-full w-full select-none object-cover object-center opacity-80"
-      />
+    <div className="flex min-h-screen flex-col bg-[#F7F9FD] text-[#0F1B30] min-[861px]:flex-row">
+      <a
+        href="#main-content"
+        className="sr-only focus:not-sr-only focus:fixed focus:left-3 focus:top-3 focus:z-50 focus:rounded-[9px] focus:bg-[#204887] focus:px-3 focus:py-2 focus:text-[13px] focus:font-semibold focus:text-white"
+      >
+        Skip to content
+      </a>
 
-      {/* Frosted Floating Top Shell */}
-      <header className="sticky top-0 z-40 border-b border-[#E1E1EF]/65 bg-[#FAF8FF]/82 backdrop-blur-xl">
-        <div className="mx-auto flex h-16 max-w-[1380px] items-center justify-between gap-3 px-4 sm:px-6">
-          <div className="flex min-w-0 items-center gap-2.5">
-            <button
-              type="button"
-              onClick={() => setMobileNavOpen((v) => !v)}
-              aria-label="Toggle navigation"
-              className="ap-press flex h-9 w-9 shrink-0 items-center justify-center rounded-full border border-[#E1E1EF] bg-white text-[#00236F] shadow-2xs hover:bg-[#F4F3FA] lg:hidden"
-            >
-              {mobileNavOpen ? <X className="h-4 w-4" /> : <Menu className="h-4 w-4" />}
-            </button>
-
-            <NavLink
-              to="/dashboard"
-              data-app-header-logo
-              className="inline-flex shrink-0 items-center gap-2 text-left transition-opacity duration-150 hover:opacity-85"
-            >
-              <BrandLockup tone="light" size="sm" />
-            </NavLink>
-          </div>
-
-          {/* Stable Floating Pill Dock (fixed labels prevent hydration pill collisions) */}
-          <nav
-            aria-label="Primary navigation"
-            className="hidden items-center gap-0.5 rounded-full border border-[#E1E1EF]/90 bg-white/95 p-1 shadow-[0_6px_22px_-10px_rgba(0,35,111,0.14),0_1px_2px_rgba(0,35,111,0.03)] lg:flex"
+      {/* Persistent Left Sidebar (desktop >= 861px) / Scrollable Top Bar (mobile < 861px) */}
+      <aside className="flex shrink-0 flex-col gap-3 border-b border-[#DEE5F0] bg-white px-3.5 py-3 min-[861px]:sticky min-[861px]:top-0 min-[861px]:h-screen min-[861px]:w-[196px] min-[861px]:gap-5 min-[861px]:overflow-y-auto min-[861px]:border-b-0 min-[861px]:border-r min-[861px]:px-3 min-[861px]:py-4 min-[1181px]:w-[212px]">
+        <div className="flex items-center justify-between gap-2 px-1 min-[861px]:px-2">
+          <NavLink
+            to="/dashboard"
+            data-app-header-logo
+            className="inline-flex shrink-0 items-center transition-opacity hover:opacity-85"
           >
-            {navItems.map((item) => {
-              const Icon = item.icon;
-              const isActive =
-                activeStep === item.id ||
-                (item.id === 'platforms' && activeStep === 'workspace');
+            <BrandLockup tone="light" size="sm" />
+          </NavLink>
+          <button
+            type="button"
+            onClick={onLogout}
+            className="inline-flex items-center gap-1 rounded-[8px] px-2 py-1 text-[12px] font-medium text-[#204887] hover:bg-[#F1F5FC] min-[861px]:hidden"
+          >
+            <LogOut className="h-3.5 w-3.5" />
+            Sign out
+          </button>
+        </div>
 
-              return (
-                <NavLink
-                  key={item.id}
-                  to={item.to}
-                  className={`ap-press relative inline-flex shrink-0 items-center gap-1.5 whitespace-nowrap rounded-full px-3.5 py-1.5 text-xs ${
-                    isActive
-                      ? 'font-semibold text-white'
-                      : 'font-medium text-[#444651] hover:text-[#1A1B21]'
-                  }`}
-                >
-                  {isActive && (
-                    <motion.span
-                      layoutId="ap-primary-nav-pill"
-                      transition={springs.snappy}
-                      className="absolute inset-0 rounded-full bg-[#00236F] shadow-[0_4px_12px_-3px_rgba(0,35,111,0.42)]"
-                    />
-                  )}
-                  <Icon className="relative z-10 h-3.5 w-3.5 shrink-0" />
-                  <span className="relative z-10">{item.label}</span>
-                  {item.readyDot !== undefined && (
-                    <span
-                      className={`relative z-10 h-1.5 w-1.5 rounded-full ${
-                        item.readyDot
-                          ? isActive
-                            ? 'bg-emerald-300'
-                            : 'bg-[#006C4A]'
-                          : 'bg-amber-500'
-                      }`}
-                    />
-                  )}
-                  {item.badge && (
-                    <span
-                      className={`relative z-10 rounded-full px-1.5 py-0.5 text-[10px] font-bold leading-none tabular-nums ${
-                        isActive ? 'bg-white/20 text-white' : 'bg-[#EFF0FF] text-[#00236F]'
-                      }`}
-                    >
-                      {item.badge}
-                    </span>
-                  )}
-                </NavLink>
-              );
-            })}
-          </nav>
+        <nav
+          aria-label="Main"
+          className="flex gap-1 overflow-x-auto [scrollbar-width:none] min-[861px]:flex-col min-[861px]:gap-0.5"
+        >
+          {navItems.map((item) => {
+            const Icon = item.icon;
+            const isActive =
+              activeStep === item.id ||
+              (item.id === 'agent' && activeStep === 'workspace');
+            return (
+              <NavLink
+                key={item.id}
+                to={item.to}
+                className={`flex min-h-[36px] shrink-0 items-center gap-2.5 whitespace-nowrap rounded-[9px] px-2.5 text-[13px] transition-colors ${
+                  isActive
+                    ? 'bg-[#EAF1FF] font-semibold text-[#204887]'
+                    : 'font-medium text-[#45536B] hover:bg-[#F1F5FC] hover:text-[#0F1B30]'
+                }`}
+              >
+                <Icon className="h-[17px] w-[17px] shrink-0" strokeWidth={1.8} />
+                <span>{item.label}</span>
+                {item.badge !== undefined && (
+                  <span className="ml-auto min-w-[20px] rounded-full bg-[#204887] px-1.5 py-0.5 text-center text-[11px] font-semibold leading-none text-white tabular-nums">
+                    {item.badge}
+                  </span>
+                )}
+                {item.readyDot !== undefined && item.badge === undefined && (
+                  <span
+                    title={item.readyDot ? 'Profile ready' : 'Finish profile setup'}
+                    className={`ml-auto h-2 w-2 shrink-0 rounded-full ${
+                      item.readyDot ? 'bg-[#204887]' : 'bg-[#7D8AA1]'
+                    }`}
+                  />
+                )}
+              </NavLink>
+            );
+          })}
+        </nav>
 
-          {/* Right Account Pill & Quiet Logout */}
-          <div className="flex shrink-0 items-center gap-2">
-            <div className="hidden items-center gap-2 rounded-full border border-[#E1E1EF]/90 bg-white/95 py-1 pl-1 pr-3 shadow-[0_2px_10px_-4px_rgba(0,35,111,0.08)] sm:flex">
-              <span className="flex h-6 w-6 items-center justify-center rounded-full bg-gradient-to-br from-[#00236F] to-[#1E3A8A] text-[10px] font-bold text-white">
-                {initials || 'AP'}
-              </span>
-              <span className="max-w-[145px] truncate text-xs font-medium text-[#1A1B21]">
-                {fullName?.trim() || email}
-              </span>
-            </div>
-
+        <div className="mt-auto hidden items-center gap-2.5 border-t border-[#DEE5F0] px-2 pt-3 min-[861px]:flex">
+          <span
+            aria-hidden="true"
+            className="grid h-8 w-8 shrink-0 place-items-center rounded-full bg-[#DCE8FF] text-[11.5px] font-semibold text-[#173566]"
+          >
+            {initials || 'AP'}
+          </span>
+          <div className="min-w-0 flex-1 leading-tight">
+            <div className="truncate text-[12.5px] font-semibold text-[#0F1B30]">{displayName}</div>
             <button
               type="button"
               onClick={onLogout}
-              className="ap-press inline-flex shrink-0 items-center gap-1.5 rounded-full border border-[#E1E1EF]/90 bg-white/95 px-3 py-1.5 text-xs font-semibold text-[#444651] shadow-[0_2px_10px_-4px_rgba(0,35,111,0.06)] hover:border-[#00236F]/25 hover:bg-white hover:text-[#00236F]"
+              className="mt-0.5 text-[11.5px] font-semibold text-[#204887] underline underline-offset-2 hover:text-[#173566]"
             >
-              <LogOut className="h-3.5 w-3.5" />
-              <span className="hidden sm:inline">Logout</span>
+              Sign out
             </button>
           </div>
         </div>
+      </aside>
 
-        {/* Responsive Mobile / Tablet Nav Sheet (<1024px) */}
-        {mobileNavOpen && (
-          <div className="mx-4 mb-3 rounded-2xl border border-[#E1E1EF] bg-white p-2 shadow-xl lg:hidden">
-            <nav className="flex flex-col gap-1">
-              {navItems.map((item) => {
-                const Icon = item.icon;
-                const isActive =
-                  activeStep === item.id ||
-                  (item.id === 'platforms' && activeStep === 'workspace');
-                return (
-                  <NavLink
-                    key={item.id}
-                    to={item.to}
-                    onClick={() => setMobileNavOpen(false)}
-                    className={`flex items-center justify-between rounded-xl px-3 py-2 text-xs font-semibold transition-colors duration-150 ${
-                      isActive ? 'bg-[#00236F] text-white' : 'text-[#444651] hover:bg-[#F4F3FA]'
-                    }`}
-                  >
-                    <span className="flex items-center gap-2">
-                      <Icon className="h-4 w-4" />
-                      <span>{item.label}</span>
-                    </span>
-                    {item.badge && (
-                      <span
-                        className={`rounded-full px-2 py-0.5 text-[10px] tabular-nums ${
-                          isActive ? 'bg-white/20 text-white' : 'bg-[#EFF0FF] text-[#00236F]'
-                        }`}
-                      >
-                        {item.badge}
-                      </span>
-                    )}
-                  </NavLink>
-                );
-              })}
-            </nav>
-          </div>
-        )}
-      </header>
-
-      <main className="min-w-0 flex-1">{children}</main>
+      {/* Main Content */}
+      <main id="main-content" className="min-w-0 flex-1 px-4 py-4 min-[861px]:px-6 min-[861px]:py-5">
+        <div className="mx-auto w-full max-w-[1200px]">{children}</div>
+      </main>
     </div>
   );
 }

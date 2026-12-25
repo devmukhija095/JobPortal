@@ -39,9 +39,9 @@ export function BrandMark({
 
   return (
     <div
-      className={`relative flex shrink-0 items-center justify-center overflow-hidden shadow-sm ${boxCls} ${
+      className={`relative flex shrink-0 items-center justify-center overflow-hidden ${boxCls} ${
         isCobalt
-          ? 'bg-gradient-to-br from-[#2b5aa6] via-[#204887] to-[#132c58] ring-1 ring-white/15'
+          ? 'bg-[#204887]'
           : 'bg-white ring-1 ring-[#204887]/15'
       } ${className}`}
     >

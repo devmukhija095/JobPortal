@@ -159,7 +159,7 @@ export function AgentConfigModal({ open, onClose, onSaved }: AgentConfigModalPro
         setProvider('builtin');
         setModel('applypilot-dom-v1');
         setBaseUrl('');
-        setTestResult({ ok: true, message: 'API key cleared. Switched to ApplyPilot Built-in Agent.' });
+        setTestResult({ ok: true, message: 'API key cleared. Switched to ApplyPilot Built-in.' });
       }
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Unable to save configuration');
@@ -169,43 +169,44 @@ export function AgentConfigModal({ open, onClose, onSaved }: AgentConfigModalPro
   };
 
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/50 p-4">
-      <div className="w-full max-w-2xl overflow-hidden rounded-2xl border border-slate-200 bg-white shadow-2xl">
-        {/* Header */}
-        <div className="flex items-center justify-between border-b border-slate-200 bg-[#183462] px-5 py-4 text-white">
+    <div className="fixed inset-0 z-50 flex items-center justify-center bg-[#0F1B30]/45 p-4">
+      <div
+        role="dialog"
+        aria-modal="true"
+        aria-label="AI engine settings"
+        className="w-full max-w-2xl overflow-hidden rounded-[14px] border border-[#DEE5F0] bg-white shadow-2xl"
+      >
+        <div className="flex items-center justify-between bg-[#183462] px-5 py-3.5 text-white">
           <div className="flex items-center gap-2.5">
-            <span className="flex h-8 w-8 items-center justify-center rounded-lg bg-white/15">
-              <KeyRound className="h-4 w-4 text-[#85b2f9]" />
+            <span className="flex h-8 w-8 items-center justify-center rounded-[8px] bg-white/15">
+              <KeyRound className="h-4 w-4 text-[#85B2F9]" />
             </span>
             <div>
-              <h2 className="text-sm font-bold">Bring Your Own Agent API Key (BYOK)</h2>
-              <p className="text-[11px] text-blue-100/85">
-                Connect Claude, Antigravity / Gemini, Cursor, OpenAI, or any OpenAI-compatible agent endpoint.
+              <h2 className="text-[14.5px] font-semibold">AI engine &amp; API key</h2>
+              <p className="text-[11.5px] text-[#D3E1FA]">
+                Connect Claude, Gemini, Cursor, OpenAI, or use the built-in engine.
               </p>
             </div>
           </div>
           <button
             type="button"
             onClick={onClose}
-            aria-label="Close agent settings"
-            className="rounded-lg p-1 text-blue-100 hover:bg-white/15 hover:text-white"
+            aria-label="Close AI engine settings"
+            className="rounded-[8px] p-1 text-[#D3E1FA] hover:bg-white/15 hover:text-white"
           >
             <X className="h-4 w-4" />
           </button>
         </div>
 
-        <div className="max-h-[75vh] space-y-4 overflow-y-auto p-5">
+        <div className="ap-scroll max-h-[75vh] space-y-4 overflow-y-auto p-5">
           {error && (
-            <div className="rounded-xl border border-rose-200 bg-rose-50 px-3.5 py-2 text-xs text-rose-700">
+            <div role="alert" className="rounded-[10px] border border-[#B42318]/20 bg-[#FEF3F2] px-3 py-2 text-[12px] text-[#B42318]">
               {error}
             </div>
           )}
 
-          {/* Provider Grid */}
           <div>
-            <div className="mb-2 text-xs font-bold uppercase tracking-wider text-slate-500">
-              1. Select AI Agent Engine
-            </div>
+            <div className="mb-2 text-[12px] font-semibold text-[#45536B]">1. Select engine</div>
             <div className="grid gap-2 sm:grid-cols-2 lg:grid-cols-3">
               {providers.map((item) => {
                 const active = item.id === provider;
@@ -214,17 +215,17 @@ export function AgentConfigModal({ open, onClose, onSaved }: AgentConfigModalPro
                     key={item.id}
                     type="button"
                     onClick={() => handleSelectProvider(item.id)}
-                    className={`rounded-xl border p-3 text-left transition ${
+                    className={`rounded-[10px] border p-2.5 text-left transition-colors ${
                       active
-                        ? 'border-2 border-[#204887] bg-[#f5f9ff] shadow-xs'
-                        : 'border-slate-200 bg-white hover:border-[#204887]/40'
+                        ? 'border-[#204887] bg-[#EAF1FF]'
+                        : 'border-[#DEE5F0] bg-white hover:bg-[#F7F9FD]'
                     }`}
                   >
                     <div className="flex items-center justify-between gap-1">
-                      <span className="text-xs font-bold text-slate-900">{item.name}</span>
+                      <span className="text-[12.5px] font-semibold text-[#0F1B30]">{item.name}</span>
                       {active && <CheckCircle2 className="h-3.5 w-3.5 shrink-0 text-[#204887]" />}
                     </div>
-                    <p className="mt-1 line-clamp-2 text-[11px] leading-snug text-slate-500">
+                    <p className="mt-1 line-clamp-2 text-[11.5px] leading-snug text-[#55627A]">
                       {item.description}
                     </p>
                   </button>
@@ -233,13 +234,12 @@ export function AgentConfigModal({ open, onClose, onSaved }: AgentConfigModalPro
             </div>
           </div>
 
-          {/* Credentials & Model Fields */}
           {selectedMeta && (
-            <div className="space-y-3 rounded-xl border border-slate-200 bg-slate-50/70 p-4">
+            <div className="space-y-3 rounded-[12px] border border-[#DEE5F0] bg-[#F7F9FD] p-3.5">
               <div className="flex flex-wrap items-center justify-between gap-2">
-                <span className="text-xs font-bold text-slate-800">{selectedMeta.name} Settings</span>
+                <span className="text-[12.5px] font-semibold text-[#0F1B30]">{selectedMeta.name} settings</span>
                 {config?.hasApiKey && (
-                  <span className="inline-flex items-center gap-1 rounded-full border border-emerald-200 bg-emerald-50 px-2.5 py-0.5 text-[11px] font-semibold text-emerald-700">
+                  <span className="inline-flex items-center gap-1 rounded-[7px] bg-[#DCE8FF] px-2 py-0.5 text-[11.5px] font-semibold text-[#173566]">
                     <Sparkles className="h-3 w-3" />
                     Key saved ({config.apiKeyPreview})
                   </span>
@@ -248,40 +248,43 @@ export function AgentConfigModal({ open, onClose, onSaved }: AgentConfigModalPro
 
               <div className="grid gap-3 sm:grid-cols-2">
                 <div>
-                  <label className="mb-1 block text-[11px] font-semibold text-slate-600">
+                  <label htmlFor="agent-cfg-model" className="mb-1 block text-[12px] font-semibold text-[#45536B]">
                     Model ID
                   </label>
                   <input
+                    id="agent-cfg-model"
                     type="text"
                     value={model}
                     onChange={(e) => setModel(e.target.value)}
                     placeholder={selectedMeta.defaultModel}
-                    className="w-full rounded-lg border border-slate-200 bg-white px-3 py-2 text-xs text-slate-900 focus:border-[#204887] focus:outline-none"
+                    className="ap-field"
                   />
                 </div>
 
                 <div>
-                  <label className="mb-1 block text-[11px] font-semibold text-slate-600">
-                    API Base URL {selectedMeta.id === 'builtin' ? '(N/A)' : ''}
+                  <label htmlFor="agent-cfg-url" className="mb-1 block text-[12px] font-semibold text-[#45536B]">
+                    API base URL {selectedMeta.id === 'builtin' ? '(N/A)' : ''}
                   </label>
                   <input
+                    id="agent-cfg-url"
                     type="text"
                     disabled={provider === 'builtin'}
                     value={baseUrl}
                     onChange={(e) => setBaseUrl(e.target.value)}
                     placeholder={selectedMeta.defaultBaseUrl || 'Built-in'}
-                    className="w-full rounded-lg border border-slate-200 bg-white px-3 py-2 text-xs text-slate-900 focus:border-[#204887] focus:outline-none disabled:bg-slate-100 disabled:text-slate-400"
+                    className="ap-field disabled:bg-[#EEF2F8] disabled:text-[#55627A]"
                   />
                 </div>
               </div>
 
               {selectedMeta.requiresKey && (
                 <div>
-                  <label className="mb-1 block text-[11px] font-semibold text-slate-600">
-                    API Key ({selectedMeta.keyHint})
+                  <label htmlFor="agent-cfg-key" className="mb-1 block text-[12px] font-semibold text-[#45536B]">
+                    API key ({selectedMeta.keyHint})
                   </label>
                   <div className="relative">
                     <input
+                      id="agent-cfg-key"
                       type={showKey ? 'text' : 'password'}
                       value={apiKey}
                       onChange={(e) => setApiKey(e.target.value)}
@@ -290,13 +293,13 @@ export function AgentConfigModal({ open, onClose, onSaved }: AgentConfigModalPro
                           ? `Leave blank to keep existing key (${config.apiKeyPreview})`
                           : `Paste your ${selectedMeta.name} API key…`
                       }
-                      className="w-full rounded-lg border border-slate-200 bg-white py-2 pl-3 pr-10 text-xs text-slate-900 focus:border-[#204887] focus:outline-none"
+                      className="ap-field pr-10"
                     />
                     <button
                       type="button"
                       onClick={() => setShowKey((v) => !v)}
                       aria-label={showKey ? 'Hide API key' : 'Show API key'}
-                      className="absolute right-2.5 top-2 text-slate-400 hover:text-[#204887]"
+                      className="absolute right-2.5 top-1/2 -translate-y-1/2 text-[#55627A] hover:text-[#204887]"
                     >
                       {showKey ? <EyeOff className="h-4 w-4" /> : <Eye className="h-4 w-4" />}
                     </button>
@@ -304,10 +307,10 @@ export function AgentConfigModal({ open, onClose, onSaved }: AgentConfigModalPro
                 </div>
               )}
 
-              <div className="flex items-center gap-2 text-[11px] text-slate-500">
-                <ShieldCheck className="h-3.5 w-3.5 shrink-0 text-emerald-600" />
+              <div className="flex items-center gap-2 text-[11.5px] text-[#55627A]">
+                <ShieldCheck className="h-3.5 w-3.5 shrink-0 text-[#204887]" />
                 <span>
-                  Keys are AES-256-GCM encrypted at rest on your server and never returned in plaintext. Human CAPTCHA pause always stays enforced.
+                  Keys are AES-256-GCM encrypted at rest and never returned in full. CAPTCHA and review pauses always stay active.
                 </span>
               </div>
             </div>
@@ -315,10 +318,10 @@ export function AgentConfigModal({ open, onClose, onSaved }: AgentConfigModalPro
 
           {testResult && (
             <div
-              className={`rounded-xl border px-3.5 py-2.5 text-xs font-medium ${
+              className={`rounded-[10px] border px-3 py-2 text-[12px] font-medium ${
                 testResult.ok
-                  ? 'border-emerald-200 bg-emerald-50 text-emerald-800'
-                  : 'border-rose-200 bg-rose-50 text-rose-800'
+                  ? 'border-[#DCE8FF] bg-[#EAF1FF] text-[#173566]'
+                  : 'border-[#B42318]/20 bg-[#FEF3F2] text-[#B42318]'
               }`}
             >
               {testResult.message}
@@ -326,45 +329,35 @@ export function AgentConfigModal({ open, onClose, onSaved }: AgentConfigModalPro
           )}
         </div>
 
-        {/* Footer */}
-        <div className="flex flex-wrap items-center justify-between gap-2 border-t border-slate-200 bg-slate-50 px-5 py-3">
+        <div className="flex flex-wrap items-center justify-between gap-2 border-t border-[#DEE5F0] bg-[#F7F9FD] px-5 py-3">
           <div className="flex items-center gap-2">
             {config?.hasApiKey && (
               <button
                 type="button"
                 disabled={loading}
                 onClick={() => void handleSave(true)}
-                className="inline-flex items-center gap-1 rounded-lg border border-rose-200 bg-white px-3 py-1.5 text-xs font-semibold text-rose-600 hover:bg-rose-50 disabled:opacity-50"
+                className="ap-btn ap-btn-secondary border-[#B42318]/25 text-[#B42318]"
               >
                 <Trash2 className="h-3.5 w-3.5" />
-                Clear Key
+                Clear key
               </button>
             )}
             <button
               type="button"
               disabled={testing || loading}
               onClick={() => void handleTest()}
-              className="rounded-lg border border-slate-200 bg-white px-3 py-1.5 text-xs font-semibold text-slate-700 hover:border-[#204887]/40 hover:text-[#204887] disabled:opacity-50"
+              className="ap-btn ap-btn-secondary"
             >
-              {testing ? 'Testing…' : 'Test Connection'}
+              {testing ? 'Testing…' : 'Test connection'}
             </button>
           </div>
 
           <div className="flex items-center gap-2">
-            <button
-              type="button"
-              onClick={onClose}
-              className="rounded-lg px-3 py-1.5 text-xs font-semibold text-slate-600 hover:bg-slate-200/60"
-            >
+            <button type="button" onClick={onClose} className="ap-btn ap-btn-secondary">
               Cancel
             </button>
-            <button
-              type="button"
-              disabled={loading}
-              onClick={() => void handleSave(false)}
-              className="rounded-lg bg-[#204887] px-4 py-1.5 text-xs font-semibold text-white hover:bg-[#183462] disabled:opacity-50"
-            >
-              {loading ? 'Saving…' : 'Save & Activate'}
+            <button type="button" disabled={loading} onClick={() => void handleSave(false)} className="ap-btn ap-btn-primary">
+              {loading ? 'Saving…' : 'Save & activate'}
             </button>
           </div>
         </div>

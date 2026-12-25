@@ -3,56 +3,80 @@
   <head>
     <meta charset="utf-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1" />
-    <title>ApplyPilot Companion</title>
+    <title>ApplyPilot for Chrome</title>
     <style>
       body {
         width: 320px;
         margin: 0;
-        padding: 14px;
-        font-family: system-ui, -apple-system, Segoe UI, Roboto, sans-serif;
+        padding: 16px;
+        font-family: system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
         font-size: 13px;
-        color: #18181b;
-        background: #ffffff;
+        color: #0F1B30;
+        background: #FFFFFF;
       }
-      h1 {
-        margin: 0 0 10px;
-        font-size: 15px;
-        font-weight: 700;
+      .head {
+        display: flex;
+        align-items: center;
+        gap: 9px;
+        margin-bottom: 12px;
+      }
+      .head b {
+        font-size: 14px;
+        font-weight: 600;
+        color: #0F1B30;
       }
       label {
         display: block;
-        margin: 8px 0 3px;
-        font-size: 11px;
-        font-weight: 600;
-        color: #52525b;
+        margin: 10px 0 4px;
+        font-size: 12px;
+        font-weight: 500;
+        color: #45536B;
       }
       input, select, button {
         width: 100%;
         box-sizing: border-box;
-        border-radius: 6px;
-        font-size: 12px;
+        border-radius: 9px;
+        font-size: 13px;
+        font-family: inherit;
       }
       input, select {
-        padding: 7px 8px;
-        border: 1px solid #d4d4d8;
+        min-height: 36px;
+        padding: 7px 10px;
+        border: 1px solid #C6D0E0;
+        background: #FFFFFF;
+        color: #0F1B30;
+      }
+      input:focus, select:focus {
+        outline: 2.5px solid #5E93E8;
+        outline-offset: 1px;
+        border-color: #204887;
       }
       .actions {
         display: grid;
         gap: 8px;
-        margin-top: 12px;
+        margin-top: 14px;
       }
       button {
-        padding: 9px 10px;
-        border: 0;
+        min-height: 36px;
+        padding: 0 12px;
+        border: 1px solid #204887;
         font-weight: 600;
         cursor: pointer;
-        background: #18181b;
-        color: #ffffff;
+        background: #204887;
+        color: #FFFFFF;
+      }
+      button:hover:not(:disabled) {
+        background: #173566;
+        border-color: #173566;
       }
       button.secondary {
-        background: #f4f4f5;
-        color: #18181b;
-        border: 1px solid #d4d4d8;
+        background: #FFFFFF;
+        color: #0F1B30;
+        border: 1px solid #C6D0E0;
+        font-weight: 500;
+      }
+      button.secondary:hover:not(:disabled) {
+        background: #F1F5FC;
       }
       button:disabled {
         opacity: 0.6;
@@ -60,38 +84,41 @@
       }
       #status {
         margin-top: 10px;
-        padding: 8px;
-        border-radius: 6px;
+        padding: 8px 10px;
+        border-radius: 9px;
         font-size: 12px;
-        line-height: 1.35;
+        line-height: 1.4;
         display: none;
-        background: #f4f4f5;
-        color: #27272a;
+        background: #EAF1FF;
+        color: #173566;
       }
       #status.ok {
         display: block;
-        background: #ecfdf5;
-        color: #065f46;
-        border: 1px solid #a7f3d0;
+        background: #DCE8FF;
+        color: #173566;
+        border: 1px solid #85B2F9;
       }
       #status.err {
         display: block;
-        background: #fef2f2;
-        color: #991b1b;
-        border: 1px solid #fecaca;
+        background: #FEF3F2;
+        color: #B42318;
+        border: 1px solid #B42318;
       }
     </style>
   </head>
   <body>
-    <h1>ApplyPilot Companion</h1>
+    <div class="head">
+      <svg width="28" height="28" viewBox="0 0 64 64" fill="none" aria-hidden="true">
+        <rect width="64" height="64" rx="16" fill="#204887"></rect>
+        <g transform="translate(3.5 3.5) scale(.89)">
+          <path d="M17.5 49.5 L32 14.5 L46.5 49.5" stroke="#fff" stroke-width="4.4" stroke-linecap="round" stroke-linejoin="round"></path>
+          <path d="M23 37.8 Q32 32.8 41 37.8" stroke="#85B2F9" stroke-width="4" stroke-linecap="round"></path>
+        </g>
+      </svg>
+      <b>ApplyPilot for Chrome</b>
+    </div>
 
-    <label for="apiUrl">ApplyPilot API URL</label>
-    <input id="apiUrl" type="url" placeholder="http://localhost:4000" />
-
-    <label for="token">Bearer Token</label>
-    <input id="token" type="password" placeholder="Paste your ApplyPilot access token" />
-
-    <label for="platform">Portal Platform</label>
+    <label for="platform">Site</label>
     <select id="platform">
       <option value="linkedin">LinkedIn</option>
       <option value="naukri">Naukri</option>
@@ -102,13 +129,19 @@
       <option value="foundit">Foundit</option>
       <option value="internshala">Internshala</option>
       <option value="glassdoor">Glassdoor</option>
-      <option value="company_ats">Company ATS / Web</option>
+      <option value="company_ats">Company sites</option>
     </select>
 
     <div class="actions">
-      <button id="syncCookiesBtn" type="button">1-Click Sync Active Tab Cookies</button>
-      <button id="sendPostBtn" class="secondary" type="button">Send Post / Selection to ApplyPilot</button>
+      <button id="syncCookiesBtn" type="button">Sync this site</button>
+      <button id="sendPostBtn" class="secondary" type="button">Send this post to ApplyPilot</button>
     </div>
+
+    <label for="apiUrl">Server</label>
+    <input id="apiUrl" type="url" placeholder="http://localhost:4000" />
+
+    <label for="token">Access token</label>
+    <input id="token" type="password" placeholder="Paste your ApplyPilot access token" />
 
     <div id="status" role="status" aria-live="polite"></div>
 

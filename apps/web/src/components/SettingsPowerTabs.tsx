@@ -157,7 +157,7 @@ export function ResumesAndProjectsTab({
           </p>
         </div>
 
-        <form onSubmit={handleUploadResume} className="grid gap-3 rounded-2xl bg-slate-50/80 p-4 ring-1 ring-slate-200/70 sm:grid-cols-2">
+        <form onSubmit={handleUploadResume} className="grid gap-3 rounded-[14px] bg-slate-50/80 p-4 ring-1 ring-slate-200/70 sm:grid-cols-2">
           <input
             type="text"
             value={label}
@@ -184,7 +184,7 @@ export function ResumesAndProjectsTab({
               type="file"
               accept=".pdf,.doc,.docx,.txt"
               onChange={(e) => setFile(e.target.files?.[0] ?? null)}
-              className="text-xs text-slate-600 file:mr-3 file:rounded-full file:border-0 file:bg-[#eef4ff] file:px-3 file:py-1.5 file:text-xs file:font-semibold file:text-[#204887]"
+              className="text-xs text-slate-600 file:mr-3 file:rounded-full file:border-0 file:bg-[#EAF1FF] file:px-3 file:py-1.5 file:text-xs file:font-semibold file:text-[#204887]"
             />
             <label className="inline-flex items-center gap-1.5 text-xs text-slate-700">
               <input
@@ -209,14 +209,14 @@ export function ResumesAndProjectsTab({
         {resumes.length === 0 ? (
           <p className="text-xs text-slate-500">No extra resume variants uploaded yet (falls back to your Profile resume).</p>
         ) : (
-          <div className="divide-y divide-slate-100 rounded-2xl ring-1 ring-slate-200/70">
+          <div className="divide-y divide-slate-100 rounded-[14px] ring-1 ring-slate-200/70">
             {resumes.map((r) => (
               <div key={r.id} className="flex flex-wrap items-center justify-between gap-2 px-4 py-3 text-xs">
                 <div className="min-w-0">
                   <div className="flex flex-wrap items-center gap-2">
                     <span className="font-bold text-slate-900">{r.label}</span>
                     {r.isDefault && (
-                      <span className="rounded-full bg-emerald-50 px-2 py-0.5 text-[10px] font-bold text-emerald-700 ring-1 ring-emerald-200">
+                      <span className="rounded-full bg-[#DCE8FF] px-2 py-0.5 text-[10px] font-bold text-[#173566] ring-1 ring-[#C6D0E0]">
                         Default
                       </span>
                     )}
@@ -238,7 +238,7 @@ export function ResumesAndProjectsTab({
                   <button
                     type="button"
                     onClick={() => void handleDeleteResume(r.id)}
-                    className="rounded-full bg-rose-50 p-1.5 text-rose-600 hover:bg-rose-100"
+                    className="rounded-full bg-[#FEF3F2] p-1.5 text-[#B42318] hover:bg-[#FEF3F2]"
                     title="Delete resume variant"
                   >
                     <Trash2 className="h-3.5 w-3.5" />
@@ -261,7 +261,7 @@ export function ResumesAndProjectsTab({
           </p>
         </div>
 
-        <form onSubmit={handleAddProject} className="grid gap-3 rounded-2xl bg-slate-50/80 p-4 ring-1 ring-slate-200/70 sm:grid-cols-2">
+        <form onSubmit={handleAddProject} className="grid gap-3 rounded-[14px] bg-slate-50/80 p-4 ring-1 ring-slate-200/70 sm:grid-cols-2">
           <input
             type="text"
             required
@@ -307,7 +307,7 @@ export function ResumesAndProjectsTab({
         {projects.length === 0 ? (
           <p className="text-xs text-slate-500">No projects saved yet.</p>
         ) : (
-          <div className="divide-y divide-slate-100 rounded-2xl ring-1 ring-slate-200/70">
+          <div className="divide-y divide-slate-100 rounded-[14px] ring-1 ring-slate-200/70">
             {projects.map((p) => (
               <div key={p.id} className="flex flex-wrap items-start justify-between gap-2 px-4 py-3 text-xs">
                 <div className="min-w-0 space-y-0.5">
@@ -326,7 +326,7 @@ export function ResumesAndProjectsTab({
                   {p.tags.length > 0 && (
                     <div className="flex flex-wrap gap-1 pt-0.5">
                       {p.tags.map((t, i) => (
-                        <span key={i} className="rounded-full bg-[#eef4ff] px-2 py-0.5 text-[10px] font-semibold text-[#204887]">
+                        <span key={i} className="rounded-full bg-[#EAF1FF] px-2 py-0.5 text-[10px] font-semibold text-[#204887]">
                           {t}
                         </span>
                       ))}
@@ -336,7 +336,7 @@ export function ResumesAndProjectsTab({
                 <button
                   type="button"
                   onClick={() => void handleDeleteProject(p.id)}
-                  className="rounded-full bg-rose-50 p-1.5 text-rose-600 hover:bg-rose-100"
+                  className="rounded-full bg-[#FEF3F2] p-1.5 text-[#B42318] hover:bg-[#FEF3F2]"
                   title="Delete project"
                 >
                   <Trash2 className="h-3.5 w-3.5" />
@@ -454,7 +454,7 @@ export function ReferralsAndQaTab({
               Paste your exported <code>Connections.csv</code> from LinkedIn to match warm referral contacts at target companies.
             </p>
           </div>
-          <span className="rounded-full bg-[#eef4ff] px-3 py-1 text-[11px] font-bold text-[#204887] tabular-nums">
+          <span className="rounded-full bg-[#EAF1FF] px-3 py-1 text-[11px] font-bold text-[#204887] tabular-nums">
             {connCount} connections saved
           </span>
         </div>
@@ -514,7 +514,7 @@ export function ReferralsAndQaTab({
                     onClick={() => void copy(m.dmDraft, `rf-${m.connection.id}`)}
                     className="inline-flex items-center gap-1 rounded-full bg-white px-2.5 py-1 text-[10px] font-semibold text-[#204887] ring-1 ring-slate-200"
                   >
-                    {copiedKey === `rf-${m.connection.id}` ? <Check className="h-3 w-3 text-emerald-600" /> : <Copy className="h-3 w-3" />}
+                    {copiedKey === `rf-${m.connection.id}` ? <Check className="h-3 w-3 text-[#204887]" /> : <Copy className="h-3 w-3" />}
                     {copiedKey === `rf-${m.connection.id}` ? 'Copied DM' : 'Copy DM Draft'}
                   </button>
                 </div>
@@ -592,7 +592,7 @@ export function ReferralsAndQaTab({
                     onClick={() => void copy(item.answer, `qa-${i}`)}
                     className="inline-flex items-center gap-1 rounded-full bg-white px-2.5 py-0.5 text-[10px] font-semibold text-[#204887] ring-1 ring-slate-200"
                   >
-                    {copiedKey === `qa-${i}` ? <Check className="h-3 w-3 text-emerald-600" /> : <Copy className="h-3 w-3" />}
+                    {copiedKey === `qa-${i}` ? <Check className="h-3 w-3 text-[#204887]" /> : <Copy className="h-3 w-3" />}
                     {copiedKey === `qa-${i}` ? 'Copied' : 'Copy'}
                   </button>
                 </div>
