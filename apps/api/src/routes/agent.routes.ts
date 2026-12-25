@@ -264,6 +264,24 @@ export function registerAgentRoutes(
     return domMap;
   });
 
+  app.get('/api/agent/:platform/trace', { preHandler: [requireAuth] }, async (req, reply) => {
+    const parsedPlatform = PlatformSchema.safeParse((req.params as { platform: string }).platform);
+    if (!parsedPlatform.success) {
+      return reply.code(400).send({ error: 'Unknown platform' });
+    }
+    const trace = agent.getTrace(req.authUser!.id, parsedPlatform.data);
+    return { trace };
+  });
+
+  app.delete('/api/agent/:platform/trace', { preHandler: [requireAuth] }, async (req, reply) => {
+    const parsedPlatform = PlatformSchema.safeParse((req.params as { platform: string }).platform);
+    if (!parsedPlatform.success) {
+      return reply.code(400).send({ error: 'Unknown platform' });
+    }
+    agent.clearTrace(req.authUser!.id, parsedPlatform.data);
+    return { cleared: true };
+  });
+
   app.post('/api/agent/:platform/chat', { preHandler: [requireAuth] }, async (req, reply) => {
     const parsedPlatform = PlatformSchema.safeParse((req.params as { platform: string }).platform);
     if (!parsedPlatform.success) {

@@ -20,7 +20,9 @@ import {
   answerFormFieldsWithExternalAgent,
   getProviderMeta,
   planWithExternalAgent,
+  type AgentActionExecutionResult,
   type AgentActionHistoryEntry,
+  type AgentTokenUsage,
   type LlmActionStep,
 } from './agent-llm.service.js';
 import { detectClosedPostingText, isHoneypotControl, matchAtsPlaybook } from './ats-playbooks.js';
@@ -255,6 +257,29 @@ interface ParallelWorkerRecord {
   promise?: Promise<void>;
 }
 
+export interface AgentTraceEntry {
+  turn: number;
+  timestamp: string;
+  url: string;
+  archetype: PageArchetype;
+  provider: AgentProviderId;
+  model: string;
+  usedVision: boolean;
+  repairedJson: boolean;
+  latencyMs: number;
+  usage?: AgentTokenUsage;
+  evaluation?: string;
+  thought?: string;
+  nextGoal?: string;
+  reply: string;
+  done: boolean;
+  actions: LlmActionStep[];
+  rejectedActions?: Array<{ type: string; reason: string }>;
+  actionResults: AgentActionExecutionResult[];
+  validationErrors: string[];
+  outcome: string;
+}
+
 interface ManagedSession {
   key: string;
   user: AuthUser;
@@ -299,6 +324,7 @@ interface ManagedSession {
   pendingBackgroundPages?: number;
   workerOwnedPages?: Set<Page>;
   parallelWorkers?: Map<string, ParallelWorkerRecord>;
+  trace?: AgentTraceEntry[];
 }
 
 function parseChatTrainingRule(message: string): { questionPattern: string; answer: string } | null {
@@ -1786,6 +1812,18 @@ export class BrowserAgentService {
     };
   }
 
+  getTrace(userId: string, platform: PlatformName): AgentTraceEntry[] {
+    const session = this.sessions.get(this.sessionKey(userId, platform));
+    return session?.trace ? [...session.trace] : [];
+  }
+
+  clearTrace(userId: string, platform: PlatformName): void {
+    const session = this.sessions.get(this.sessionKey(userId, platform));
+    if (session) {
+      session.trace = [];
+    }
+  }
+
   /**
    * Extracts hiring emails from the currently open Studio page on any platform,
    * or performs a gentle, logged-in LinkedIn hiring-post content search.
@@ -2974,10 +3012,11 @@ export class BrowserAgentService {
       const recentMarks: string[] = [];
       const actionHistory: AgentActionHistoryEntry[] = [];
       let stuckWarning = '';
+      let doneGuardRetries = 0;
       const maxTurns = 12;
 
       for (let turn = 0; turn < maxTurns; turn++) {
-        if (session.abortWork || !session.page || session.page.isClosed()) break;
+        if (session.abortWork || !session.page || session.page.isClosed() || this.crashedPagesSet.has(session.page)) break;
         if (await this.evaluateGateAfterAction(session)) return true;
 
         const [profile, controls, resumePath, trainedRules, overview, validationErrors] = await Promise.all([
@@ -2995,7 +3034,7 @@ export class BrowserAgentService {
         session.lastControlsCount = controls.length;
 
         const indexedElements = distillControlsToDomMap(controls, 55);
-        const domMapText = formatDomMapForPrompt(indexedElements, 4200);
+        const domMapText = formatDomMapForPrompt(indexedElements, 4800);
         const archetype = detectPageArchetype({
           url: session.page.url() || session.currentUrl,
           title: session.pageTitle,
@@ -3003,6 +3042,23 @@ export class BrowserAgentService {
           controls,
         });
         const somScreenshot = await captureSetOfMarksJpeg(session.page, indexedElements, 64);
+
+        const requiredEmptyFields = controls
+          .filter(
+            (c) =>
+              !c.inSearchOrNavChrome &&
+              !isHoneypotControl(c) &&
+              c.required &&
+              (['input', 'textarea', 'select'].includes(c.tag) || c.role === 'combobox' || c.customCombobox) &&
+              !['hidden', 'submit', 'button'].includes(c.type) &&
+              !(c.valuePreview || '').trim(),
+          )
+          .map((c) => ({
+            controlIndex: c.index,
+            label: (c.groupLabel ? `${c.groupLabel}: ${c.label}` : c.label || c.placeholder || c.name || c.type).slice(0, 80),
+            tag: c.tag,
+            type: c.type,
+          }));
 
         const careerMatches = overview.matchedCta
           ? [{ title: overview.matchedCta.matchedHeading, ctaLabel: overview.matchedCta.label }]
@@ -3029,6 +3085,7 @@ export class BrowserAgentService {
             bodyTextSample: overview.bodyTextSample,
             careerMatches,
             validationErrors,
+            requiredEmptyFields,
             stuckWarning: stuckWarning || undefined,
             pageArchetype: archetype,
             domMapText,
@@ -3041,7 +3098,7 @@ export class BrowserAgentService {
           },
         });
 
-        const badge = `${providerMeta.name} · ${plan.modelUsed}${plan.usedVision ? ' · Vision' : ''} (${plan.latencyMs}ms)`;
+        const badge = `${providerMeta.name} · ${plan.modelUsed}${plan.usedVision ? ' · Vision' : ''}${plan.repairedJson ? ' · Repaired' : ''} (${plan.latencyMs}ms)`;
         session.activeModel = plan.modelUsed;
 
         const detailParts = [plan.evaluation, plan.thought, plan.nextGoal ? `Next: ${plan.nextGoal}` : '']
@@ -3058,9 +3115,94 @@ export class BrowserAgentService {
           });
         }
 
-        if (plan.actions.length === 0) break;
+        const rejectedResults: AgentActionExecutionResult[] = (plan.rejectedActions ?? []).map((r) => ({
+          action: r.type,
+          ok: false,
+          detail: r.reason,
+        }));
 
-        const turnMark = `${prevUrl}::${prevControlCount}::${JSON.stringify(plan.actions)}`;
+        const recordTrace = (entry: Omit<AgentTraceEntry, 'turn' | 'timestamp'>) => {
+          if (!session.trace) session.trace = [];
+          session.trace.push({
+            turn: turn + 1,
+            timestamp: new Date().toISOString(),
+            ...entry,
+          });
+          if (session.trace.length > 40) {
+            session.trace.splice(0, session.trace.length - 40);
+          }
+        };
+
+        if (plan.actions.length === 0) {
+          if (rejectedResults.length > 0 && turn < maxTurns - 1) {
+            actionHistory.push({
+              turn: turn + 1,
+              url: prevUrl,
+              archetype,
+              summary: 'all_actions_rejected',
+              outcome: 'rejected_invalid_or_honeypot_actions',
+              actionResults: rejectedResults,
+              validationErrors,
+              latencyMs: plan.latencyMs,
+            });
+            stuckWarning = `All planned actions were rejected: ${rejectedResults.map((r) => r.detail).join('; ')}. Use valid ctrl=<controlIndex> integers from indexedElements and never target honeypot fields.`;
+            recordTrace({
+              url: prevUrl,
+              archetype,
+              provider: plan.providerUsed,
+              model: plan.modelUsed,
+              usedVision: Boolean(plan.usedVision),
+              repairedJson: Boolean(plan.repairedJson),
+              latencyMs: plan.latencyMs,
+              usage: plan.usage,
+              evaluation: plan.evaluation,
+              thought: plan.thought,
+              nextGoal: plan.nextGoal,
+              reply: plan.reply,
+              done: false,
+              actions: [],
+              rejectedActions: plan.rejectedActions,
+              actionResults: rejectedResults,
+              validationErrors,
+              outcome: 'rejected_invalid_or_honeypot_actions',
+            });
+            continue;
+          }
+          recordTrace({
+            url: prevUrl,
+            archetype,
+            provider: plan.providerUsed,
+            model: plan.modelUsed,
+            usedVision: Boolean(plan.usedVision),
+            repairedJson: Boolean(plan.repairedJson),
+            latencyMs: plan.latencyMs,
+            usage: plan.usage,
+            evaluation: plan.evaluation,
+            thought: plan.thought,
+            nextGoal: plan.nextGoal,
+            reply: plan.reply,
+            done: Boolean(plan.done),
+            actions: [],
+            rejectedActions: plan.rejectedActions,
+            actionResults: rejectedResults,
+            validationErrors,
+            outcome: 'no_actions',
+          });
+          break;
+        }
+
+        const semanticActionKey = plan.actions
+          .map((a) => {
+            if (a.type === 'click' || a.type === 'fill' || a.type === 'select_option' || a.type === 'upload_resume') {
+              const target = controls.find((c) => c.index === a.controlIndex);
+              const val = 'value' in a ? `=${a.value.slice(0, 40)}` : '';
+              return `${a.type}:${target?.label || target?.text || a.controlIndex}${val}`;
+            }
+            return a.type;
+          })
+          .join('|');
+        const errKey = validationErrors.join(';').slice(0, 140);
+        const turnMark = `${prevUrl}::${archetype}::${semanticActionKey}::${errKey}`;
         recentMarks.push(turnMark);
         const repeatCount = recentMarks.filter((m) => m === turnMark).length;
         if (repeatCount >= 3) {
@@ -3068,46 +3210,128 @@ export class BrowserAgentService {
             role: 'system',
             kind: 'text',
             providerLabel: providerMeta.name,
-            text: 'Stopped repeated external agent loop safely cleanly.',
+            text: 'Stopped repeated external agent loop safely.',
+          });
+          recordTrace({
+            url: prevUrl,
+            archetype,
+            provider: plan.providerUsed,
+            model: plan.modelUsed,
+            usedVision: Boolean(plan.usedVision),
+            repairedJson: Boolean(plan.repairedJson),
+            latencyMs: plan.latencyMs,
+            usage: plan.usage,
+            evaluation: plan.evaluation,
+            thought: plan.thought,
+            nextGoal: plan.nextGoal,
+            reply: plan.reply,
+            done: false,
+            actions: plan.actions,
+            rejectedActions: plan.rejectedActions,
+            actionResults: rejectedResults,
+            validationErrors,
+            outcome: 'stopped_repeated_loop',
           });
           break;
         }
-        stuckWarning =
-          repeatCount === 2
-            ? 'Previous identical actions did not change the page state. Try a different controlIndex, scroll, keyboard navigation, or pause_for_human.'
-            : '';
 
         const actionSummary = plan.actions
           .map((a) =>
-            a.type === 'click' || a.type === 'fill' || a.type === 'select_option'
+            a.type === 'click' || a.type === 'fill' || a.type === 'select_option' || a.type === 'upload_resume'
               ? `${a.type}(ctrl=${a.controlIndex})`
               : a.type,
           )
           .join(', ');
 
         const hitDoneAction = plan.actions.some((a) => a.type === 'done');
-        await this.executeLlmActions(session, controls, resumePath, plan.actions, badge);
+        const execResults = await this.executeLlmActions(session, controls, resumePath, plan.actions, badge);
+        const allActionResults = [...rejectedResults, ...execResults];
+        const failedCount = allActionResults.filter((r) => !r.ok).length;
 
-        const afterUrl = session.page && !session.page.isClosed() ? session.page.url() : prevUrl;
-        const afterCount =
-          session.page && !session.page.isClosed()
-            ? await session.page.locator('input, select, textarea, button, a[href]').count().catch(() => prevControlCount)
-            : prevControlCount;
+        const pageAlive = Boolean(session.page && !session.page.isClosed() && !this.crashedPagesSet.has(session.page));
+        const afterUrl = pageAlive ? session.page!.url() : prevUrl;
+        const afterCount = pageAlive
+          ? await session.page!.locator('input, select, textarea, button, a[href]').count().catch(() => prevControlCount)
+          : prevControlCount;
+        const afterValidationErrors = pageAlive
+          ? await this.readFormValidationErrors(session.page!, afterUrl)
+          : [];
+
+        const shouldGuardDone =
+          !session.pauseReason &&
+          !session.abortWork &&
+          (plan.done || hitDoneAction) &&
+          archetype === 'application_form' &&
+          afterValidationErrors.length > 0 &&
+          doneGuardRetries < 2;
+
         const outcome =
           session.pauseReason
             ? `paused:${session.pauseReason}`
-            : afterUrl !== prevUrl
-              ? `navigated->${afterUrl}`
-              : afterCount !== prevControlCount
-                ? `dom_updated(${prevControlCount}->${afterCount})`
-                : 'executed_same_page';
+            : !pageAlive
+              ? 'page_closed_or_crashed'
+              : shouldGuardDone
+                ? 'blocked_premature_done_validation_errors'
+                : afterUrl !== prevUrl
+                  ? `navigated->${afterUrl}`
+                  : failedCount > 0
+                    ? `partial_failure(${failedCount}_failed)`
+                    : afterCount !== prevControlCount
+                      ? `dom_updated(${prevControlCount}->${afterCount})`
+                      : 'verified_same_page';
+
         actionHistory.push({
           turn: turn + 1,
           url: prevUrl,
           archetype,
           summary: actionSummary,
           outcome,
+          actionResults: allActionResults,
+          validationErrors: afterValidationErrors,
+          latencyMs: plan.latencyMs,
         });
+
+        recordTrace({
+          url: prevUrl,
+          archetype,
+          provider: plan.providerUsed,
+          model: plan.modelUsed,
+          usedVision: Boolean(plan.usedVision),
+          repairedJson: Boolean(plan.repairedJson),
+          latencyMs: plan.latencyMs,
+          usage: plan.usage,
+          evaluation: plan.evaluation,
+          thought: plan.thought,
+          nextGoal: plan.nextGoal,
+          reply: plan.reply,
+          done: Boolean((plan.done || hitDoneAction) && !shouldGuardDone),
+          actions: plan.actions,
+          rejectedActions: plan.rejectedActions,
+          actionResults: allActionResults,
+          validationErrors: afterValidationErrors,
+          outcome,
+        });
+
+        if (!pageAlive) break;
+
+        if (shouldGuardDone) {
+          doneGuardRetries++;
+          stuckWarning = `Cannot mark done yet: ${afterValidationErrors.length} form validation error(s) remain: ${afterValidationErrors.slice(0, 4).join('; ')}. Fix them first or call pause_for_human if user input is required.`;
+          continue;
+        }
+
+        if (failedCount > 0) {
+          const failureDetails = allActionResults
+            .filter((r) => !r.ok)
+            .map((r) => `${r.action}: ${r.detail}`)
+            .join('; ');
+          stuckWarning = `Some actions failed verification: ${failureDetails}. Adjust target controlIndex/value or try keyboard/scroll fallback.`;
+        } else if (repeatCount === 2) {
+          stuckWarning =
+            'Previous identical actions did not change the page state. Try a different controlIndex, scroll, keyboard navigation, or pause_for_human.';
+        } else {
+          stuckWarning = '';
+        }
 
         if (session.pauseReason || session.abortWork || plan.done || hitDoneAction) break;
       }
@@ -3134,11 +3358,20 @@ export class BrowserAgentService {
     resumePath: string | null,
     actions: LlmActionStep[],
     badge: string,
-  ): Promise<void> {
-    if (!session.page || session.page.isClosed()) return;
+  ): Promise<AgentActionExecutionResult[]> {
+    const results: AgentActionExecutionResult[] = [];
+    if (!session.page || session.page.isClosed() || this.crashedPagesSet.has(session.page)) {
+      return [{ action: 'session', ok: false, detail: 'Browser page is closed or crashed' }];
+    }
     for (const step of actions) {
-      if (session.abortWork || !session.page || session.page.isClosed()) break;
-      if (await this.evaluateGateAfterAction(session)) return;
+      if (session.abortWork || !session.page || session.page.isClosed() || this.crashedPagesSet.has(session.page)) {
+        results.push({ action: step.type, ok: false, detail: 'Aborted because page closed or crashed' });
+        break;
+      }
+      if (await this.evaluateGateAfterAction(session)) {
+        results.push({ action: step.type, ok: true, detail: `Paused at ${session.pauseReason || 'gate'}` });
+        return results;
+      }
 
       if (step.type === 'pause_for_human') {
         session.status = 'waiting_review';
@@ -3153,7 +3386,8 @@ export class BrowserAgentService {
         });
         this.emitCursor(session);
         this.emitState(session);
-        return;
+        results.push({ action: 'pause_for_human', ok: true, detail: step.reason });
+        return results;
       }
 
       if (step.type === 'done') {
@@ -3165,37 +3399,53 @@ export class BrowserAgentService {
             text: step.summary,
           });
         }
+        results.push({ action: 'done', ok: true, detail: step.summary || 'Marked done' });
         break;
       }
 
       if (step.type === 'navigate') {
         const safeUrl = normalizeTargetUrl(step.url);
         if (safeUrl) {
-          await this.navigate(session.user, session.platform, safeUrl);
+          try {
+            await this.navigate(session.user, session.platform, safeUrl);
+            results.push({ action: 'navigate', ok: true, detail: `Navigated to ${safeUrl}` });
+          } catch (err) {
+            results.push({
+              action: 'navigate',
+              ok: false,
+              detail: err instanceof Error ? err.message.slice(0, 140) : 'Navigation failed',
+            });
+          }
+        } else {
+          results.push({ action: 'navigate', ok: false, detail: 'Invalid or blocked URL' });
         }
         continue;
       }
 
       if (step.type === 'go_back') {
         await this.historyAction(session.user, session.platform, 'back');
+        results.push({ action: 'go_back', ok: true, detail: `Now at ${session.page?.url() || session.currentUrl}` });
         continue;
       }
 
       if (step.type === 'wait') {
         await session.page.waitForTimeout(Math.max(200, Math.min(4000, step.ms ?? 800))).catch(() => undefined);
         this.scheduleFallbackFrame(session, 100);
+        results.push({ action: 'wait', ok: true, detail: `Waited ${step.ms ?? 800}ms` });
         continue;
       }
 
       if (step.type === 'scroll') {
         await session.page.mouse.wheel(0, step.deltaY).catch(() => undefined);
         this.scheduleFallbackFrame(session, 100);
+        results.push({ action: 'scroll', ok: true, detail: `Scrolled deltaY=${step.deltaY}` });
         continue;
       }
 
       if (step.type === 'press_key') {
         await session.page.keyboard.press(step.key).catch(() => undefined);
         this.scheduleFallbackFrame(session, 100);
+        results.push({ action: 'press_key', ok: true, detail: `Pressed ${step.key}` });
         continue;
       }
 
@@ -3203,18 +3453,35 @@ export class BrowserAgentService {
         if (step.role) session.requirements.targetRole = step.role;
         if (step.location) session.requirements.location = step.location;
         await this.runSearchJobs(session);
+        results.push({ action: 'search_jobs', ok: true, detail: `Searched ${session.requirements.targetRole || 'jobs'}` });
         continue;
       }
 
       if (step.type === 'fill_profile_form') {
         await this.runFillForm(session);
+        results.push({ action: 'fill_profile_form', ok: true, detail: 'Executed profile form autofill' });
         continue;
       }
 
       const target = controls.find((c) => c.index === step.controlIndex);
-      if (!target) continue;
+      if (!target) {
+        results.push({
+          action: `${step.type}(ctrl=${step.controlIndex})`,
+          ok: false,
+          detail: `Control ctrl=${step.controlIndex} not found on current page`,
+        });
+        continue;
+      }
 
-      if (step.type === 'upload_resume' && resumePath) {
+      if (step.type === 'upload_resume') {
+        if (!resumePath) {
+          results.push({
+            action: `upload_resume(ctrl=${step.controlIndex})`,
+            ok: false,
+            detail: 'No resume file uploaded in user profile',
+          });
+          continue;
+        }
         const resolved = await this.cursorClickControl(session, target, 'Uploading resume');
         const safeId = target.id.replace(/["\\]/g, '\\$&');
         const locator = resolved.locator
@@ -3222,7 +3489,33 @@ export class BrowserAgentService {
           : target.id
             ? session.page.locator(`[id="${safeId}"]`).first()
             : session.page.locator('input[type="file"]').first();
-        await locator.setInputFiles(resumePath).catch(() => undefined);
+        try {
+          await locator.setInputFiles(resumePath);
+          await session.page.waitForTimeout(150).catch(() => undefined);
+          const expectedName = path.basename(resumePath);
+          const fileInfo = await locator
+            .evaluate((el) => {
+              const inp = el as HTMLInputElement;
+              return {
+                count: inp.files?.length ?? 0,
+                name: inp.files?.[0]?.name ?? '',
+              };
+            })
+            .catch(() => ({ count: 0, name: '' }));
+          const verified = fileInfo.count > 0 || (await session.page.evaluate((fname) => (document.body?.innerText || '').includes(fname), expectedName).catch(() => false));
+          results.push({
+            action: `upload_resume(ctrl=${step.controlIndex})`,
+            ok: verified,
+            detail: verified ? `Attached ${fileInfo.name || expectedName}` : `Upload did not reflect ${expectedName} on input`,
+            verifiedValue: fileInfo.name || (verified ? expectedName : undefined),
+          });
+        } catch (err) {
+          results.push({
+            action: `upload_resume(ctrl=${step.controlIndex})`,
+            ok: false,
+            detail: err instanceof Error ? err.message.slice(0, 140) : 'Resume upload failed',
+          });
+        }
         this.scheduleFallbackFrame(session, 100);
       } else if (step.type === 'fill') {
         const resolved = await this.cursorClickControl(
@@ -3238,6 +3531,35 @@ export class BrowserAgentService {
         };
         this.emitCursor(session);
         await this.typeVerifiedInputValue(session.page, resolved.locator, target, step.value);
+        let actualValue = '';
+        if (resolved.locator) {
+          actualValue = await resolved.locator
+            .evaluate((el) => {
+              if ('value' in el && typeof (el as HTMLInputElement).value === 'string') {
+                return (el as HTMLInputElement).value;
+              }
+              return el.textContent || '';
+            })
+            .catch(() => '');
+        }
+        const normActual = actualValue.trim();
+        const normExpected = step.value.trim();
+        const matched =
+          !resolved.locator
+            ? false
+            : normActual === normExpected ||
+              normActual.toLowerCase() === normExpected.toLowerCase() ||
+              (normExpected.length > 0 && normActual.toLowerCase().includes(normExpected.toLowerCase()));
+        results.push({
+          action: `fill(ctrl=${step.controlIndex})`,
+          ok: matched,
+          detail: !resolved.locator
+            ? `Element ctrl=${step.controlIndex} detached before fill`
+            : matched
+              ? `Verified value "${normActual.slice(0, 80)}"`
+              : `Read-back mismatch: expected "${normExpected.slice(0, 60)}" but found "${normActual.slice(0, 60)}"`,
+          verifiedValue: normActual ? normActual.slice(0, 100) : undefined,
+        });
         this.scheduleFallbackFrame(session, 100);
       } else if (step.type === 'select_option') {
         const resolved = await this.cursorClickControl(
@@ -3245,6 +3567,8 @@ export class BrowserAgentService {
           target,
           `Selecting "${step.value}" in ${step.fieldLabel || target.label || 'dropdown'}`,
         );
+        let selectedOk = false;
+        let actualSelected = '';
         if (target.tag === 'select' && resolved.locator) {
           await resolved.locator
             .selectOption([{ label: step.value }, { value: step.value }])
@@ -3254,9 +3578,39 @@ export class BrowserAgentService {
                 await resolved.locator.selectOption(best.value).catch(() => undefined);
               }
             });
+          const selInfo = await resolved.locator
+            .evaluate((el) => {
+              const s = el as HTMLSelectElement;
+              const opt = s.selectedOptions?.[0];
+              return { value: s.value || '', label: (opt?.text || '').trim() };
+            })
+            .catch(() => ({ value: '', label: '' }));
+          actualSelected = selInfo.label || selInfo.value;
+          const normTarget = step.value.trim().toLowerCase();
+          selectedOk =
+            Boolean(actualSelected) &&
+            (actualSelected.toLowerCase() === normTarget ||
+              selInfo.value.toLowerCase() === normTarget ||
+              actualSelected.toLowerCase().includes(normTarget));
         } else {
-          await this.selectListboxOptionWithFallback(session.page, resolved.locator, target, step.value);
+          selectedOk = await this.selectListboxOptionWithFallback(session.page, resolved.locator, target, step.value);
+          if (resolved.locator) {
+            actualSelected = await resolved.locator
+              .evaluate((el) => {
+                const inp = el as HTMLInputElement;
+                return (typeof inp.value === 'string' && inp.value.trim() ? inp.value : el.textContent || '').trim();
+              })
+              .catch(() => '');
+          }
         }
+        results.push({
+          action: `select_option(ctrl=${step.controlIndex})`,
+          ok: selectedOk,
+          detail: selectedOk
+            ? `Selected "${(actualSelected || step.value).slice(0, 80)}"`
+            : `Option "${step.value.slice(0, 60)}" did not stick (current: "${actualSelected.slice(0, 60)}")`,
+          verifiedValue: actualSelected ? actualSelected.slice(0, 100) : undefined,
+        });
         this.scheduleFallbackFrame(session, 100);
       } else if (step.type === 'click') {
         if (/\bsubmit\b/i.test(`${target.text} ${target.label}`) && session.requirements.pauseBeforeSubmit) {
@@ -3279,10 +3633,22 @@ export class BrowserAgentService {
             text: `Hovered "${target.text || 'Submit'}" for your review before final submit.`,
           });
           this.emitState(session);
-          return;
+          results.push({
+            action: `click(ctrl=${step.controlIndex})`,
+            ok: true,
+            detail: `Paused before final Submit ("${target.text || 'Submit'}") for human review`,
+          });
+          return results;
         }
-        await this.cursorClickControl(session, target, step.reason || `Clicking ${target.text || target.label || 'control'}`);
+        const clicked = await this.cursorClickControl(session, target, step.reason || `Clicking ${target.text || target.label || 'control'}`);
         await this.waitForSpaFormReady(session.page, 1800);
+        results.push({
+          action: `click(ctrl=${step.controlIndex})`,
+          ok: Boolean(clicked.locator || target.box.width > 0),
+          detail: clicked.locator
+            ? `Clicked "${(target.text || target.label || 'control').slice(0, 60)}"`
+            : `Clicked fallback coordinates for ctrl=${step.controlIndex} (locator detached)`,
+        });
         this.scheduleFallbackFrame(session, 120);
       }
     }
@@ -3299,6 +3665,7 @@ export class BrowserAgentService {
     this.emitCursor(session);
     this.emitState(session);
     await this.evaluateGateAfterAction(session);
+    return results;
   }
 
   private clampViewportBox(raw: { x: number; y: number; width: number; height: number }): AgentCursorBox {

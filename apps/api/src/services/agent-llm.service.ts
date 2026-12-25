@@ -77,12 +77,28 @@ export type LlmActionStep =
   | { type: 'pause_for_human'; reason: string }
   | { type: 'done'; summary?: string };
 
+export interface AgentActionExecutionResult {
+  action: string;
+  ok: boolean;
+  detail: string;
+  verifiedValue?: string;
+}
+
 export interface AgentActionHistoryEntry {
   turn: number;
   url: string;
   archetype?: string;
   summary: string;
   outcome: string;
+  actionResults?: AgentActionExecutionResult[];
+  validationErrors?: string[];
+  latencyMs?: number;
+}
+
+export interface AgentTokenUsage {
+  inputTokens?: number;
+  outputTokens?: number;
+  cacheReadTokens?: number;
 }
 
 export interface LlmAgentPlanResult {
@@ -94,7 +110,10 @@ export interface LlmAgentPlanResult {
   nextGoal?: string;
   done?: boolean;
   actions: LlmActionStep[];
+  rejectedActions?: Array<{ type: string; reason: string }>;
   usedVision?: boolean;
+  repairedJson?: boolean;
+  usage?: AgentTokenUsage;
   latencyMs: number;
 }
 
@@ -140,6 +159,20 @@ export function sanitizeUntrustedPageText(raw: string, maxLength = 2500): string
     .slice(0, maxLength);
 }
 
+/** Sanitizes the Set-of-Marks DOM map while preserving line breaks so element rows stay readable. */
+export function sanitizeUntrustedDomMap(raw: string, maxLength = 4800): string {
+  return raw
+    .replace(/\r\n?/g, '\n')
+    .replace(/[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f]/g, ' ')
+    .replace(/<\|(?:im_start|im_end|system|assistant|user)\|>/gi, '[filtered-token]')
+    .replace(/\b(?:ignore\s+(?:all\s+)?previous\s+instructions|system\s*prompt|you\s+are\s+now\s+in\s+developer\s+mode)\b/gi, '[filtered-directive]')
+    .split('\n')
+    .map((line) => line.replace(/[ \t]+/g, ' ').trim())
+    .filter(Boolean)
+    .join('\n')
+    .slice(0, maxLength);
+}
+
 function isSafeNavigateActionUrl(rawUrl: string): boolean {
   try {
     const u = new URL(rawUrl);
@@ -169,20 +202,45 @@ function extractJsonObject(rawText: string): Record<string, unknown> | null {
   }
 }
 
-function sanitizeActions(rawActions: unknown): LlmActionStep[] {
-  if (!Array.isArray(rawActions)) return [];
+export function sanitizeActions(
+  rawActions: unknown,
+  options: {
+    validControlIndices?: Set<number>;
+    honeypotControlIndices?: Set<number>;
+  } = {},
+): { valid: LlmActionStep[]; rejected: Array<{ type: string; reason: string }> } {
+  if (!Array.isArray(rawActions)) return { valid: [], rejected: [] };
   const valid: LlmActionStep[] = [];
+  const rejected: Array<{ type: string; reason: string }> = [];
+  const checkControlIndex = (type: string, idx: number): boolean => {
+    if (!Number.isInteger(idx) || idx < 0) {
+      rejected.push({ type, reason: `Invalid controlIndex (${String(idx)})` });
+      return false;
+    }
+    if (options.honeypotControlIndices?.has(idx)) {
+      rejected.push({ type, reason: `Blocked honeypot/trap field (ctrl=${idx})` });
+      return false;
+    }
+    if (options.validControlIndices && options.validControlIndices.size > 0 && !options.validControlIndices.has(idx)) {
+      rejected.push({ type, reason: `Unknown controlIndex (ctrl=${idx}) not present on current page` });
+      return false;
+    }
+    return true;
+  };
+
   for (const item of rawActions.slice(0, 12)) {
     if (!item || typeof item !== 'object') continue;
     const obj = item as Record<string, unknown>;
     const type = String(obj.type ?? '');
     if (type === 'click' && typeof obj.controlIndex === 'number') {
+      if (!checkControlIndex(type, obj.controlIndex)) continue;
       valid.push({
         type: 'click',
         controlIndex: obj.controlIndex,
         reason: typeof obj.reason === 'string' ? obj.reason.slice(0, 80) : undefined,
       });
     } else if (type === 'fill' && typeof obj.controlIndex === 'number' && typeof obj.value === 'string') {
+      if (!checkControlIndex(type, obj.controlIndex)) continue;
       valid.push({
         type: 'fill',
         controlIndex: obj.controlIndex,
@@ -190,6 +248,7 @@ function sanitizeActions(rawActions: unknown): LlmActionStep[] {
         fieldLabel: typeof obj.fieldLabel === 'string' ? obj.fieldLabel.slice(0, 60) : undefined,
       });
     } else if (type === 'select_option' && typeof obj.controlIndex === 'number' && typeof obj.value === 'string') {
+      if (!checkControlIndex(type, obj.controlIndex)) continue;
       valid.push({
         type: 'select_option',
         controlIndex: obj.controlIndex,
@@ -197,11 +256,14 @@ function sanitizeActions(rawActions: unknown): LlmActionStep[] {
         fieldLabel: typeof obj.fieldLabel === 'string' ? obj.fieldLabel.slice(0, 60) : undefined,
       });
     } else if (type === 'upload_resume' && typeof obj.controlIndex === 'number') {
+      if (!checkControlIndex(type, obj.controlIndex)) continue;
       valid.push({ type: 'upload_resume', controlIndex: obj.controlIndex });
     } else if (type === 'navigate' && typeof obj.url === 'string' && obj.url.trim()) {
       const candidate = obj.url.trim().slice(0, 1000);
       if (isSafeNavigateActionUrl(candidate)) {
         valid.push({ type: 'navigate', url: candidate });
+      } else {
+        rejected.push({ type, reason: 'Blocked unsafe or non-http(s) navigate URL' });
       }
     } else if (type === 'go_back') {
       valid.push({ type: 'go_back' });
@@ -232,7 +294,7 @@ function sanitizeActions(rawActions: unknown): LlmActionStep[] {
       });
     }
   }
-  return valid;
+  return { valid, rejected };
 }
 
 export interface ExternalPageContextInput {
@@ -241,6 +303,7 @@ export interface ExternalPageContextInput {
   careerMatches?: Array<{ title: string; ctaLabel: string }>;
   trainedRules?: Array<{ questionPattern: string; answer: string }>;
   validationErrors?: string[];
+  requiredEmptyFields?: Array<{ controlIndex: number; label: string; tag: string; type: string }>;
   stuckWarning?: string;
   pageArchetype?: string;
   domMapText?: string;
@@ -325,7 +388,8 @@ function buildSystemAndUserPrompt(params: {
     '  { "type": "done", "summary"?: string }',
     '> }',
     'STRICT REACT RULES:',
-    '- Check `actionHistory` first so you NEVER repeat actions that failed or produced no change.',
+    '- Check `actionHistory` (including per-action `actionResults` with `ok`, `detail`, and `verifiedValue`) first so you NEVER repeat actions that failed or produced no change.',
+    '- Check `requiredEmptyFields` and `validationErrors`: resolve every blocking validation error and fill required blank fields BEFORE setting `done: true`.',
     '- Check `pageArchetype`:',
     '  * `settings_dashboard` / `cookie_wall`: dismiss cookie banner OR emit `search_jobs` immediately (NEVER say "no Apply button on settings/account").',
     '  * `login`: emit `pause_for_human` explaining sign-in is required on the left pane (NEVER claim application complete).',
@@ -344,6 +408,7 @@ function buildSystemAndUserPrompt(params: {
 
   const safeProfile = serializeCandidateProfileForAgent(params.profile);
 
+  const hasDomMap = Boolean(params.pageContext?.domMapText?.trim());
   const user = JSON.stringify({
     platform: params.platformName,
     currentUrl: params.currentUrl,
@@ -355,15 +420,17 @@ function buildSystemAndUserPrompt(params: {
     actionHistory: (params.pageContext?.actionHistory ?? []).slice(-8),
     hasAnnotatedScreenshot: Boolean(params.pageContext?.hasScreenshot),
     trainedRules: params.pageContext?.trainedRules ?? [],
+    requiredEmptyFields: params.pageContext?.requiredEmptyFields?.slice(0, 20),
     validationErrors: (params.pageContext?.validationErrors ?? []).map((e) => sanitizeUntrustedPageText(e, 200)),
     stuckWarning: params.pageContext?.stuckWarning || undefined,
     pageHeadings: (params.pageContext?.headings ?? []).map((h) => sanitizeUntrustedPageText(h, 200)),
-    indexedElements: params.pageContext?.domMapText
-      ? sanitizeUntrustedPageText(params.pageContext.domMapText, 4200)
+    indexedElements: hasDomMap
+      ? sanitizeUntrustedDomMap(params.pageContext!.domMapText!, 4800)
       : undefined,
     matchedCareerLinks: params.pageContext?.careerMatches ?? [],
     pageTextSample: sanitizeUntrustedPageText(params.pageContext?.bodyTextSample ?? '', 2000),
-    visibleControls: safeControls,
+    // Send compact raw controls only when Set-of-Marks map is unavailable to cut noise/tokens & prevent index confusion
+    visibleControls: hasDomMap ? undefined : safeControls,
   });
 
   return { system, user };
@@ -378,12 +445,16 @@ async function callProviderRawText(params: {
   user: string;
   imageBase64?: string | null;
   maxTokens?: number;
-}): Promise<{ text: string; modelUsed: string; usedVision: boolean }> {
+  jsonMode?: boolean;
+}): Promise<{ text: string; modelUsed: string; usedVision: boolean; usage?: AgentTokenUsage }> {
   const meta = getProviderMeta(params.provider);
   const modelUsed = params.model.trim() || meta.defaultModel;
   const img = params.imageBase64?.trim() || null;
 
-  const invokeOnce = async (withImage: boolean): Promise<string> => {
+  const invokeOnce = async (
+    withImage: boolean,
+    withJsonMode = Boolean(params.jsonMode),
+  ): Promise<{ text: string; usage?: AgentTokenUsage }> => {
     if (params.provider === 'claude') {
       const endpoint = normalizeAnthropicUrl(params.baseUrl);
       const userContent =
@@ -398,7 +469,7 @@ async function callProviderRawText(params: {
           : params.user;
       const res = await fetch(endpoint, {
         method: 'POST',
-        signal: AbortSignal.timeout(18_000),
+        signal: AbortSignal.timeout(20_000),
         headers: {
           'content-type': 'application/json',
           'x-api-key': params.apiKey,
@@ -406,8 +477,14 @@ async function callProviderRawText(params: {
         },
         body: JSON.stringify({
           model: modelUsed,
-          max_tokens: params.maxTokens ?? 800,
-          system: params.system,
+          max_tokens: params.maxTokens ?? 1200,
+          system: [
+            {
+              type: 'text',
+              text: params.system,
+              cache_control: { type: 'ephemeral' },
+            },
+          ],
           messages: [{ role: 'user', content: userContent }],
         }),
       });
@@ -417,8 +494,22 @@ async function callProviderRawText(params: {
       }
       const json = (await res.json()) as {
         content?: Array<{ type?: string; text?: string }>;
+        usage?: {
+          input_tokens?: number;
+          output_tokens?: number;
+          cache_read_input_tokens?: number;
+        };
       };
-      return json.content?.find((c) => c.type === 'text')?.text ?? '';
+      return {
+        text: json.content?.find((c) => c.type === 'text')?.text ?? '',
+        usage: json.usage
+          ? {
+              inputTokens: json.usage.input_tokens,
+              outputTokens: json.usage.output_tokens,
+              cacheReadTokens: json.usage.cache_read_input_tokens,
+            }
+          : undefined,
+      };
     }
 
     // Native Google Gemini / Antigravity endpoint unless user supplied an OpenAI-compatible URL
@@ -439,7 +530,7 @@ async function callProviderRawText(params: {
           : [{ text: params.user }];
       const res = await fetch(endpoint, {
         method: 'POST',
-        signal: AbortSignal.timeout(18_000),
+        signal: AbortSignal.timeout(20_000),
         headers: {
           'content-type': 'application/json',
           'x-goog-api-key': params.apiKey,
@@ -448,8 +539,8 @@ async function callProviderRawText(params: {
           systemInstruction: { parts: [{ text: params.system }] },
           contents: [{ role: 'user', parts }],
           generationConfig: {
-            temperature: 0.2,
-            maxOutputTokens: params.maxTokens ?? 800,
+            temperature: 0.15,
+            maxOutputTokens: params.maxTokens ?? 1200,
             responseMimeType: 'application/json',
           },
         }),
@@ -460,8 +551,22 @@ async function callProviderRawText(params: {
       }
       const json = (await res.json()) as {
         candidates?: Array<{ content?: { parts?: Array<{ text?: string }> } }>;
+        usageMetadata?: {
+          promptTokenCount?: number;
+          candidatesTokenCount?: number;
+          cachedContentTokenCount?: number;
+        };
       };
-      return json.candidates?.[0]?.content?.parts?.[0]?.text ?? '';
+      return {
+        text: json.candidates?.[0]?.content?.parts?.[0]?.text ?? '',
+        usage: json.usageMetadata
+          ? {
+              inputTokens: json.usageMetadata.promptTokenCount,
+              outputTokens: json.usageMetadata.candidatesTokenCount,
+              cacheReadTokens: json.usageMetadata.cachedContentTokenCount,
+            }
+          : undefined,
+      };
     }
 
     // OpenAI / Cursor / Custom / OpenAI-compatible endpoint
@@ -476,50 +581,67 @@ async function callProviderRawText(params: {
             },
           ]
         : params.user;
+    const bodyPayload: Record<string, unknown> = {
+      model: modelUsed,
+      temperature: 0.15,
+      max_tokens: params.maxTokens ?? 1200,
+      messages: [
+        { role: 'system', content: params.system },
+        { role: 'user', content: userContent },
+      ],
+    };
+    if (withJsonMode) {
+      bodyPayload.response_format = { type: 'json_object' };
+    }
     const res = await fetch(endpoint, {
       method: 'POST',
-      signal: AbortSignal.timeout(18_000),
+      signal: AbortSignal.timeout(20_000),
       headers: {
         'content-type': 'application/json',
         authorization: `Bearer ${params.apiKey}`,
       },
-      body: JSON.stringify({
-        model: modelUsed,
-        temperature: 0.2,
-        max_tokens: params.maxTokens ?? 800,
-        messages: [
-          { role: 'system', content: params.system },
-          { role: 'user', content: userContent },
-        ],
-      }),
+      body: JSON.stringify(bodyPayload),
     });
     if (!res.ok) {
       const errBody = await res.text().catch(() => '');
+      // Gracefully retry without response_format if custom OpenAI-compatible proxy rejects json_object mode
+      if (withJsonMode && /\b(?:400|422)\b/.test(String(res.status)) && /response_format|json_object|unsupported/i.test(errBody)) {
+        return invokeOnce(withImage, false);
+      }
       throw new Error(`${meta.name} API error (${res.status}): ${errBody.slice(0, 180)}`);
     }
     const json = (await res.json()) as {
       choices?: Array<{ message?: { content?: string } }>;
+      usage?: { prompt_tokens?: number; completion_tokens?: number };
     };
-    return json.choices?.[0]?.message?.content ?? '';
+    return {
+      text: json.choices?.[0]?.message?.content ?? '',
+      usage: json.usage
+        ? {
+            inputTokens: json.usage.prompt_tokens,
+            outputTokens: json.usage.completion_tokens,
+          }
+        : undefined,
+    };
   };
 
   if (img) {
     try {
-      const text = await invokeOnce(true);
-      return { text, modelUsed, usedVision: true };
+      const out = await invokeOnce(true);
+      return { ...out, modelUsed, usedVision: true };
     } catch (err) {
       // Gracefully retry text-only when custom/text-only models reject multimodal image parts
       const msg = err instanceof Error ? err.message : '';
       if (/\((?:400|415|422)\)|image|vision|multimodal|content/i.test(msg)) {
-        const text = await invokeOnce(false);
-        return { text, modelUsed, usedVision: false };
+        const out = await invokeOnce(false);
+        return { ...out, modelUsed, usedVision: false };
       }
       throw err;
     }
   }
 
-  const text = await invokeOnce(false);
-  return { text, modelUsed, usedVision: false };
+  const out = await invokeOnce(false);
+  return { ...out, modelUsed, usedVision: false };
 }
 
 export async function planWithExternalAgent(params: {
@@ -545,7 +667,13 @@ export async function planWithExternalAgent(params: {
       hasScreenshot: Boolean(params.screenshotBase64),
     },
   });
-  const { text, modelUsed, usedVision } = await callProviderRawText({
+
+  const validControlIndices = new Set<number>(params.controls.map((c) => c.index));
+  const honeypotControlIndices = new Set<number>(
+    params.controls.filter((c) => isHoneypotControl(c)).map((c) => c.index),
+  );
+
+  let firstRes = await callProviderRawText({
     provider: params.provider,
     model: params.model,
     baseUrl: params.baseUrl,
@@ -553,34 +681,78 @@ export async function planWithExternalAgent(params: {
     system: prompt.system,
     user: prompt.user,
     imageBase64: params.screenshotBase64,
+    maxTokens: 1200,
+    jsonMode: true,
   });
 
-  const parsed = extractJsonObject(text);
+  let parsed = extractJsonObject(firstRes.text);
+  let repairedJson = false;
+  let totalUsage: AgentTokenUsage | undefined = firstRes.usage ? { ...firstRes.usage } : undefined;
+
+  // One-shot automatic JSON repair retry if model returned malformed prose or truncated JSON
+  if (!parsed && firstRes.text.trim().length > 0) {
+    try {
+      const repairRes = await callProviderRawText({
+        provider: params.provider,
+        model: params.model,
+        baseUrl: params.baseUrl,
+        apiKey: params.apiKey,
+        system:
+          'Convert the following agent draft into ONE valid strict JSON object matching { "evaluation": string, "thought": string, "nextGoal": string, "reply": string, "done": boolean, "actions": [...] }. Return ONLY the JSON object with no markdown.',
+        user: firstRes.text.slice(0, 3500),
+        maxTokens: 1200,
+        jsonMode: true,
+      });
+      const repaired = extractJsonObject(repairRes.text);
+      if (repaired) {
+        parsed = repaired;
+        repairedJson = true;
+      }
+      if (repairRes.usage) {
+        totalUsage = {
+          inputTokens: (totalUsage?.inputTokens ?? 0) + (repairRes.usage.inputTokens ?? 0),
+          outputTokens: (totalUsage?.outputTokens ?? 0) + (repairRes.usage.outputTokens ?? 0),
+          cacheReadTokens: (totalUsage?.cacheReadTokens ?? 0) + (repairRes.usage.cacheReadTokens ?? 0),
+        };
+      }
+      firstRes = { ...firstRes, modelUsed: repairRes.modelUsed || firstRes.modelUsed };
+    } catch {
+      // Keep original unparsed fallback below
+    }
+  }
+
   if (!parsed) {
     return {
       providerUsed: params.provider,
-      modelUsed,
-      reply: text.trim().slice(0, 400) || 'Planned response received.',
+      modelUsed: firstRes.modelUsed,
+      reply: firstRes.text.trim().slice(0, 400) || 'Planned response received.',
       actions: [],
-      usedVision,
+      usedVision: firstRes.usedVision,
+      repairedJson: false,
+      usage: totalUsage,
       latencyMs: Date.now() - t0,
     };
   }
 
-  const actions = sanitizeActions(parsed.actions);
-  const doneFlag =
-    parsed.done === true || actions.some((a) => a.type === 'done');
+  const { valid: actions, rejected } = sanitizeActions(parsed.actions, {
+    validControlIndices,
+    honeypotControlIndices,
+  });
+  const doneFlag = parsed.done === true || actions.some((a) => a.type === 'done');
 
   return {
     providerUsed: params.provider,
-    modelUsed,
+    modelUsed: firstRes.modelUsed,
     thought: typeof parsed.thought === 'string' ? parsed.thought.slice(0, 260) : undefined,
     evaluation: typeof parsed.evaluation === 'string' ? parsed.evaluation.slice(0, 180) : undefined,
     nextGoal: typeof parsed.nextGoal === 'string' ? parsed.nextGoal.slice(0, 180) : undefined,
     done: doneFlag,
     reply: typeof parsed.reply === 'string' ? parsed.reply : 'Executing planned steps in the browser.',
     actions,
-    usedVision,
+    rejectedActions: rejected.length > 0 ? rejected : undefined,
+    usedVision: firstRes.usedVision,
+    repairedJson,
+    usage: totalUsage,
     latencyMs: Date.now() - t0,
   };
 }
