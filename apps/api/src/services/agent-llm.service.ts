@@ -311,7 +311,7 @@ export interface ExternalPageContextInput {
   hasScreenshot?: boolean;
 }
 
-function serializeCandidateProfileForAgent(profile: CandidateProfile) {
+export function serializeCandidateProfileForAgent(profile: CandidateProfile) {
   return {
     fullName: profile.fullName,
     email: profile.email,
@@ -425,10 +425,10 @@ function buildSystemAndUserPrompt(params: {
     stuckWarning: params.pageContext?.stuckWarning || undefined,
     pageHeadings: (params.pageContext?.headings ?? []).map((h) => sanitizeUntrustedPageText(h, 200)),
     indexedElements: hasDomMap
-      ? sanitizeUntrustedDomMap(params.pageContext!.domMapText!, 4800)
+      ? sanitizeUntrustedDomMap(params.pageContext!.domMapText!, 9000)
       : undefined,
     matchedCareerLinks: params.pageContext?.careerMatches ?? [],
-    pageTextSample: sanitizeUntrustedPageText(params.pageContext?.bodyTextSample ?? '', 2000),
+    pageTextSample: sanitizeUntrustedPageText(params.pageContext?.bodyTextSample ?? '', 6000),
     // Send compact raw controls only when Set-of-Marks map is unavailable to cut noise/tokens & prevent index confusion
     visibleControls: hasDomMap ? undefined : safeControls,
   });
@@ -530,7 +530,7 @@ async function callProviderRawText(params: {
           : [{ text: params.user }];
       const res = await fetch(endpoint, {
         method: 'POST',
-        signal: AbortSignal.timeout(20_000),
+        signal: AbortSignal.timeout(60_000),
         headers: {
           'content-type': 'application/json',
           'x-goog-api-key': params.apiKey,
@@ -595,7 +595,7 @@ async function callProviderRawText(params: {
     }
     const res = await fetch(endpoint, {
       method: 'POST',
-      signal: AbortSignal.timeout(20_000),
+      signal: AbortSignal.timeout(60_000),
       headers: {
         'content-type': 'application/json',
         authorization: `Bearer ${params.apiKey}`,
@@ -743,7 +743,7 @@ export async function planWithExternalAgent(params: {
   return {
     providerUsed: params.provider,
     modelUsed: firstRes.modelUsed,
-    thought: typeof parsed.thought === 'string' ? parsed.thought.slice(0, 260) : undefined,
+    thought: typeof parsed.thought === 'string' ? parsed.thought.slice(0, 900) : undefined,
     evaluation: typeof parsed.evaluation === 'string' ? parsed.evaluation.slice(0, 180) : undefined,
     nextGoal: typeof parsed.nextGoal === 'string' ? parsed.nextGoal.slice(0, 180) : undefined,
     done: doneFlag,

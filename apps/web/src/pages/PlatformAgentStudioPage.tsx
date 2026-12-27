@@ -1,16 +1,20 @@
 import { Cookie, RotateCw, ScanSearch, X } from 'lucide-react';
 import { AnimatePresence, motion } from 'motion/react';
-import { useCallback, useEffect, useRef, useState, type KeyboardEvent } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState, type KeyboardEvent } from 'react';
 import { NavLink } from 'react-router-dom';
 import { api } from '../api/client';
+import { AgentChatMessages } from '../components/AgentChatMessages';
 import { AgentConfigModal } from '../components/AgentConfigModal';
+import { AgentLiveCursor, type AgentLiveCursorHandle } from '../components/AgentLiveCursor';
 import { AgentTrainingModal } from '../components/AgentTrainingModal';
 import { BrandMark } from '../components/BrandMark';
 import { PlatformBadge } from '../components/PlatformBadge';
 import { StepList, StepRing } from '../components/RunProgress';
+import { createFramePainter, decodeLiveFrame, jpegFromBase64 } from '../lib/live-frame';
 import { currentPlanStep } from '../lib/run-steps';
 import { motionTokens, springs } from '../lib/motion-tokens';
 import type {
+  AgentChatMessage,
   AgentConfigView,
   AgentCursorState,
   AgentPlanStep,
@@ -45,6 +49,11 @@ interface PlatformAgentStudioPageProps {
 
 const VIEWPORT_W = 1280;
 const VIEWPORT_H = 800;
+
+interface Point {
+  x: number;
+  y: number;
+}
 
 function statusBadgeConfig(status: AgentSessionSnapshot['status']): {
   label: string;
@@ -98,6 +107,8 @@ const PLAN_NOTE: Record<AgentPlanStep['status'], string | undefined> = {
   failed: 'Stopped',
 };
 
+const NO_MESSAGES: AgentChatMessage[] = [];
+
 const GATE_TITLE: Partial<Record<AgentSessionSnapshot['status'], string>> = {
   waiting_captcha: 'Please solve the CAPTCHA',
   waiting_login: 'Please sign in',
@@ -115,15 +126,6 @@ export function PlatformAgentStudioPage({
 }: PlatformAgentStudioPageProps) {
   const [snapshot, setSnapshot] = useState<AgentSessionSnapshot | null>(null);
   const [hasFirstFrame, setHasFirstFrame] = useState(false);
-  const [cursor, setCursor] = useState<AgentCursorState>({
-    visible: false,
-    x: 640,
-    y: 400,
-    clicking: false,
-    mode: 'idle',
-    label: 'Ready',
-    highlightBox: null,
-  });
   const [urlInput, setUrlInput] = useState<string>(platformSummary?.meta.loginUrl ?? '');
   const [chatInput, setChatInput] = useState('');
   const [wsConnected, setWsConnected] = useState(false);
@@ -169,82 +171,35 @@ export function PlatformAgentStudioPage({
   const viewportRef = useRef<HTMLDivElement | null>(null);
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
   const chatListRef = useRef<HTMLDivElement | null>(null);
-  const pendingFrameRef = useRef<string | null>(null);
-  const frameRafRef = useRef<number>(0);
-  const frameSeqRef = useRef<number>(0);
+  const cursorRef = useRef<AgentLiveCursorHandle | null>(null);
   const hasFirstFrameRef = useRef<boolean>(false);
   const urlInputFocusedRef = useRef<boolean>(false);
   const isMouseDownRef = useRef<boolean>(false);
-  const lastMouseMoveSentRef = useRef<number>(0);
+  /** Mouse and scroll input collected during one screen refresh and sent together. */
+  const pointerInputRef = useRef<{ raf: number; move: Point | null; wheel: (Point & { deltaX: number; deltaY: number }) | null }>({
+    raf: 0,
+    move: null,
+    wheel: null,
+  });
   const lastJobsSyncRef = useRef<{ extracted: number; completed: number }>({
     extracted: 0,
     completed: -1,
   });
 
-  const paintFrameNow = useCallback((b64: string) => {
-    const canvas = canvasRef.current;
-    if (!canvas || !b64) return;
-    const seq = ++frameSeqRef.current;
-
-    const markFirstFrame = () => {
-      if (!hasFirstFrameRef.current) {
-        hasFirstFrameRef.current = true;
-        setHasFirstFrame(true);
-      }
-    };
-
-    if (typeof createImageBitmap === 'function') {
-      try {
-        const raw = window.atob(b64);
-        const bytes = new Uint8Array(raw.length);
-        for (let i = 0; i < raw.length; i++) bytes[i] = raw.charCodeAt(i);
-        const blob = new Blob([bytes], { type: 'image/jpeg' });
-        void createImageBitmap(blob)
-          .then((bmp) => {
-            if (seq < frameSeqRef.current - 2) {
-              bmp.close();
-              return;
-            }
-            const ctx = canvasRef.current?.getContext('2d');
-            if (ctx) {
-              ctx.drawImage(bmp, 0, 0, VIEWPORT_W, VIEWPORT_H);
-              markFirstFrame();
-            }
-            bmp.close();
-          })
-          .catch(() => undefined);
-        return;
-      } catch {
-        // fallback to Image element below
-      }
-    }
-
-    const img = new Image();
-    img.onload = () => {
-      if (seq < frameSeqRef.current - 2) return;
-      const ctx = canvasRef.current?.getContext('2d');
-      if (!ctx) return;
-      ctx.drawImage(img, 0, 0, VIEWPORT_W, VIEWPORT_H);
-      markFirstFrame();
-    };
-    img.src = `data:image/jpeg;base64,${b64}`;
-  }, []);
-
-  const scheduleCanvasFrame = useCallback(
-    (b64: string) => {
-      pendingFrameRef.current = b64;
-      if (!frameRafRef.current) {
-        frameRafRef.current = window.requestAnimationFrame(() => {
-          frameRafRef.current = 0;
-          if (pendingFrameRef.current) {
-            paintFrameNow(pendingFrameRef.current);
-            pendingFrameRef.current = null;
-          }
-        });
-      }
-    },
-    [paintFrameNow],
+  const painter = useMemo(
+    () =>
+      createFramePainter(
+        () => canvasRef.current,
+        () => {
+          if (hasFirstFrameRef.current) return;
+          hasFirstFrameRef.current = true;
+          setHasFirstFrame(true);
+        },
+      ),
+    [],
   );
+  const paintBase64 = useCallback((b64: string) => painter.paint(jpegFromBase64(b64)), [painter]);
+  const setCursor = useCallback((next: AgentCursorState) => cursorRef.current?.show(next), []);
 
   const loadJobs = useCallback(async () => {
     try {
@@ -270,7 +225,7 @@ export function PlatformAgentStudioPage({
 
   useEffect(() => {
     hasFirstFrameRef.current = false;
-    pendingFrameRef.current = null;
+    painter.clear();
     setSnapshot(null);
     setUrlInput(platforms.find((p) => p.platform === platform)?.meta.loginUrl ?? '');
     setHasFirstFrame(false);
@@ -295,7 +250,7 @@ export function PlatformAgentStudioPage({
     // Scroll the chat only. scrollIntoView would move the whole page too.
     const list = chatListRef.current;
     list?.scrollTo({ top: list.scrollHeight, behavior: 'smooth' });
-  }, [snapshot?.messages.length]);
+  }, [snapshot?.messages.at(-1)?.id]);
 
   useEffect(() => {
     let disposed = false;
@@ -306,6 +261,7 @@ export function PlatformAgentStudioPage({
     const connect = () => {
       if (disposed) return;
       const ws = new WebSocket(api.agentWsUrl(platform));
+      ws.binaryType = 'arraybuffer';
       wsRef.current = ws;
 
       ws.onopen = () => {
@@ -325,6 +281,16 @@ export function PlatformAgentStudioPage({
 
       ws.onmessage = (evt) => {
         if (disposed) return;
+        const showUrl = (url: string) => {
+          if (url && !urlInputFocusedRef.current) setUrlInput(url);
+        };
+        if (evt.data instanceof ArrayBuffer) {
+          const frame = decodeLiveFrame(evt.data);
+          if (!frame) return;
+          painter.paint(frame.jpeg);
+          showUrl(frame.url);
+          return;
+        }
         try {
           const event = JSON.parse(evt.data as string) as AgentStreamEvent;
           if (event.type === 'pong') return;
@@ -332,20 +298,16 @@ export function PlatformAgentStudioPage({
             setSnapshot(event.snapshot);
             setCursor(event.snapshot.cursor);
             if (event.snapshot.latestFrame) {
-              paintFrameNow(event.snapshot.latestFrame);
+              paintBase64(event.snapshot.latestFrame);
             }
-            if (event.snapshot.currentUrl && !urlInputFocusedRef.current) {
-              setUrlInput(event.snapshot.currentUrl);
-            }
+            showUrl(event.snapshot.currentUrl);
           } else if (event.type === 'state') {
             setSnapshot((prev) => ({
               ...event.snapshot,
               latestFrame: prev?.latestFrame ?? null,
             }));
             setCursor(event.snapshot.cursor);
-            if (event.snapshot.currentUrl && !urlInputFocusedRef.current) {
-              setUrlInput(event.snapshot.currentUrl);
-            }
+            showUrl(event.snapshot.currentUrl);
             const nextCompleted = event.snapshot.batchQueue?.completed ?? -1;
             const prevSync = lastJobsSyncRef.current;
             if (
@@ -359,10 +321,8 @@ export function PlatformAgentStudioPage({
               void loadJobs();
             }
           } else if (event.type === 'frame') {
-            scheduleCanvasFrame(event.data);
-            if (!urlInputFocusedRef.current && event.url) {
-              setUrlInput((prev) => (prev !== event.url ? event.url : prev));
-            }
+            paintBase64(event.data);
+            showUrl(event.url);
           } else if (event.type === 'cursor') {
             setCursor(event.cursor);
           } else if (event.type === 'error') {
@@ -395,14 +355,15 @@ export function PlatformAgentStudioPage({
       if (connectTimer) window.clearTimeout(connectTimer);
       if (reconnectTimer) window.clearTimeout(reconnectTimer);
       if (heartbeatTimer) window.clearInterval(heartbeatTimer);
-      if (frameRafRef.current) window.cancelAnimationFrame(frameRafRef.current);
+      window.cancelAnimationFrame(pointerInputRef.current.raf);
+      pointerInputRef.current = { raf: 0, move: null, wheel: null };
       const activeWs = wsRef.current;
       wsRef.current = null;
       if (activeWs && activeWs.readyState === WebSocket.OPEN) {
         activeWs.close();
       }
     };
-  }, [platform, loadJobs, paintFrameNow, scheduleCanvasFrame]);
+  }, [platform, loadJobs, painter, paintBase64, setCursor]);
 
   const sendWs = useCallback((payload: unknown): boolean => {
     const ws = wsRef.current;
@@ -423,12 +384,26 @@ export function PlatformAgentStudioPage({
     return { x, y };
   };
 
+  const flushPointerInput = () => {
+    const input = pointerInputRef.current;
+    window.cancelAnimationFrame(input.raf);
+    pointerInputRef.current = { raf: 0, move: null, wheel: null };
+    if (input.wheel) sendWs({ type: 'wheel', ...input.wheel });
+    if (input.move) sendWs({ type: 'mouse', action: 'move', ...input.move });
+  };
+
+  const schedulePointerInput = () => {
+    const input = pointerInputRef.current;
+    if (!input.raf) input.raf = window.requestAnimationFrame(flushPointerInput);
+  };
+
   const handleViewportMouseDown = (e: React.MouseEvent<HTMLDivElement>) => {
     viewportRef.current?.focus();
     setViewportFocused(true);
     const coords = toViewportCoords(e.clientX, e.clientY);
     if (!coords) return;
     isMouseDownRef.current = true;
+    flushPointerInput();
     sendWs({
       type: 'mouse',
       action: 'down',
@@ -439,13 +414,10 @@ export function PlatformAgentStudioPage({
   };
 
   const handleViewportMouseMove = (e: React.MouseEvent<HTMLDivElement>) => {
-    const now = Date.now();
-    if (!isMouseDownRef.current && now - lastMouseMoveSentRef.current < 75) return;
-    if (isMouseDownRef.current && now - lastMouseMoveSentRef.current < 35) return;
     const coords = toViewportCoords(e.clientX, e.clientY);
     if (!coords) return;
-    lastMouseMoveSentRef.current = now;
-    sendWs({ type: 'mouse', action: 'move', x: coords.x, y: coords.y });
+    pointerInputRef.current.move = coords;
+    schedulePointerInput();
   };
 
   const handleViewportMouseUp = (e: React.MouseEvent<HTMLDivElement>) => {
@@ -453,6 +425,7 @@ export function PlatformAgentStudioPage({
     isMouseDownRef.current = false;
     const coords = toViewportCoords(e.clientX, e.clientY);
     if (!coords) return;
+    flushPointerInput();
     sendWs({
       type: 'mouse',
       action: 'up',
@@ -507,13 +480,14 @@ export function PlatformAgentStudioPage({
   handleViewportWheelRef.current = (e: WheelEvent) => {
     e.preventDefault();
     const coords = toViewportCoords(e.clientX, e.clientY);
-    sendWs({
-      type: 'wheel',
-      deltaX: Math.round(e.deltaX),
-      deltaY: Math.round(e.deltaY),
-      x: coords?.x,
-      y: coords?.y,
-    });
+    if (!coords) return;
+    const waiting = pointerInputRef.current.wheel;
+    pointerInputRef.current.wheel = {
+      ...coords,
+      deltaX: Math.round(e.deltaX) + (waiting?.deltaX ?? 0),
+      deltaY: Math.round(e.deltaY) + (waiting?.deltaY ?? 0),
+    };
+    schedulePointerInput();
   };
 
   useEffect(() => {
@@ -591,7 +565,7 @@ export function PlatformAgentStudioPage({
       if (sendWs({ type: 'navigate', url: dest })) return;
       const res = await api.agentNavigate(platform, dest);
       setSnapshot(res.snapshot);
-      if (res.snapshot.latestFrame) paintFrameNow(res.snapshot.latestFrame);
+      if (res.snapshot.latestFrame) paintBase64(res.snapshot.latestFrame);
     } catch (err) {
       setToastError(err instanceof Error ? err.message : 'Unable to navigate');
     }
@@ -610,7 +584,7 @@ export function PlatformAgentStudioPage({
     try {
       const res = await api.agentChat(platform, msg);
       setSnapshot(res.snapshot);
-      if (res.snapshot.latestFrame) paintFrameNow(res.snapshot.latestFrame);
+      if (res.snapshot.latestFrame) paintBase64(res.snapshot.latestFrame);
       setCursor(res.snapshot.cursor);
       void loadJobs();
       void onPlatformsRefresh();
@@ -644,7 +618,7 @@ export function PlatformAgentStudioPage({
       const res = await api.agentRestart(platform);
       setSnapshot((prev) => prev ?? res.snapshot);
       if (!hasFirstFrameRef.current && res.snapshot.latestFrame) {
-        paintFrameNow(res.snapshot.latestFrame);
+        paintBase64(res.snapshot.latestFrame);
       }
       setToastInfo(`Restarted ${platformSummary?.meta.name ?? platform} browser session cleanly.`);
     } catch (err) {
@@ -663,7 +637,7 @@ export function PlatformAgentStudioPage({
     try {
       const res = await api.agentImportSession(platform, cookieInput);
       setSnapshot(res.snapshot);
-      if (res.snapshot.latestFrame) paintFrameNow(res.snapshot.latestFrame);
+      if (res.snapshot.latestFrame) paintBase64(res.snapshot.latestFrame);
       setCookieModalOpen(false);
       setCookieInput('');
       setToastInfo(
@@ -682,7 +656,7 @@ export function PlatformAgentStudioPage({
     try {
       const res = await api.agentContinue(platform);
       setSnapshot(res.snapshot);
-      if (res.snapshot.latestFrame) paintFrameNow(res.snapshot.latestFrame);
+      if (res.snapshot.latestFrame) paintBase64(res.snapshot.latestFrame);
       void loadJobs();
       void onPlatformsRefresh();
     } catch (err) {
@@ -695,7 +669,7 @@ export function PlatformAgentStudioPage({
     try {
       const res = await api.agentFocusJob(platform, jobId);
       setSnapshot(res.snapshot);
-      if (res.snapshot.latestFrame) paintFrameNow(res.snapshot.latestFrame);
+      if (res.snapshot.latestFrame) paintBase64(res.snapshot.latestFrame);
       setCursor(res.snapshot.cursor);
     } catch (err) {
       setToastError(err instanceof Error ? err.message : 'Unable to switch job tab');
@@ -783,6 +757,19 @@ export function PlatformAgentStudioPage({
       setToastError(err instanceof Error ? err.message : 'Invalid job link');
     }
   };
+
+  // The chat gets the same functions on every draw, so its messages are not drawn again for each update.
+  const latestActionsRef = useRef({ handleContinue, handleSkipQueuedJob, handleApplyQueuedIds, handleNavigate });
+  latestActionsRef.current = { handleContinue, handleSkipQueuedJob, handleApplyQueuedIds, handleNavigate };
+  const chatActions = useMemo(
+    () => ({
+      continue: () => void latestActionsRef.current.handleContinue(),
+      skip: () => void latestActionsRef.current.handleSkipQueuedJob(),
+      apply: (jobId: string) => void latestActionsRef.current.handleApplyQueuedIds([jobId]),
+      open: (url: string) => void latestActionsRef.current.handleNavigate(url),
+    }),
+    [],
+  );
 
   const statusMeta = statusBadgeConfig(snapshot?.status ?? 'connecting');
   const reqs = snapshot?.requirements ?? {
@@ -1168,59 +1155,7 @@ export function PlatformAgentStudioPage({
                   </div>
                 )}
 
-                {cursor.visible && cursor.highlightBox && (
-                  <div
-                    className="pointer-events-none absolute rounded-[14px] border-2 border-pri-line bg-pri/10 shadow-[var(--lift)] transition-all duration-100"
-                    style={{
-                      left: `${(cursor.highlightBox.x / VIEWPORT_W) * 100}%`,
-                      top: `${(cursor.highlightBox.y / VIEWPORT_H) * 100}%`,
-                      width: `${(cursor.highlightBox.width / VIEWPORT_W) * 100}%`,
-                      height: `${(cursor.highlightBox.height / VIEWPORT_H) * 100}%`,
-                    }}
-                  />
-                )}
-
-                {cursor.visible && (
-                  <div
-                    className="pointer-events-none absolute z-20 transition-all duration-75 ease-out"
-                    style={{
-                      left: `${(cursor.x / VIEWPORT_W) * 100}%`,
-                      top: `${(cursor.y / VIEWPORT_H) * 100}%`,
-                    }}
-                  >
-                    {cursor.clicking && (
-                      <span className="absolute -left-3 -top-3 h-7 w-7 animate-ping rounded-full bg-sky/70" />
-                    )}
-                    <svg
-                      viewBox="0 0 24 24"
-                      className={`h-6 w-6 -translate-x-0.5 -translate-y-0.5 drop-shadow-[0_2px_6px_rgba(0,0,0,0.4)] transition-transform ${
-                        cursor.clicking ? 'scale-90' : 'scale-100'
-                      }`}
-                    >
-                      <path
-                        d="M4 2.5L19.5 11.2L12.2 13.1L15.4 20.4L12.7 21.6L9.5 14.3L4.2 18.6V2.5Z"
-                        fill="var(--color-brand)"
-                        stroke="white"
-                        strokeWidth="1.8"
-                        strokeLinejoin="round"
-                      />
-                    </svg>
-                    <div
-                      className={`mt-1 inline-flex max-w-[230px] items-center gap-1.5 truncate rounded-full px-2.5 py-0.5 text-xs font-semibold text-on-pri shadow-lg ${
-                        cursor.x > VIEWPORT_W * 0.72 ? '-translate-x-full -ml-1' : 'ml-3'
-                      } ${cursor.y > VIEWPORT_H * 0.85 ? '-translate-y-9' : ''} ${
-                        cursor.mode === 'paused'
-                          ? 'bg-pri'
-                          : cursor.mode === 'typing'
-                            ? 'bg-pri'
-                            : 'bg-pri'
-                      }`}
-                    >
-                      <span className="h-1.5 w-1.5 shrink-0 rounded-full bg-white/90" />
-                      <span className="truncate">{cursor.label}</span>
-                    </div>
-                  </div>
-                )}
+                <AgentLiveCursor ref={cursorRef} width={VIEWPORT_W} height={VIEWPORT_H} />
               </div>
 
               {/* Whisper Quiet Footer Hint */}
@@ -1271,11 +1206,18 @@ export function PlatformAgentStudioPage({
               snapshot?.status === 'waiting_review') && (
               <section className="ap-gate space-y-3.5 p-[18px]" aria-label="Waiting for you">
                 <div>
-                  <h2 className="text-lg font-semibold">{GATE_TITLE[snapshot.status]}</h2>
+                  <h2 className="text-lg font-semibold">
+                    {snapshot.awaitingAnswer ? 'The agent has a question' : GATE_TITLE[snapshot.status]}
+                  </h2>
                   <p className="mt-1">
                     {snapshot.pauseMessage ||
                       'Human verification needed. Interact inside the live browser.'}
                   </p>
+                  {snapshot.awaitingAnswer && (
+                    <p className="mt-1 text-muted">
+                      Answer in the chat below, or do it in the live browser and press the button.
+                    </p>
+                  )}
                 </div>
                 <div className="flex flex-wrap items-center gap-2">
                   {(snapshot.status === 'waiting_login' || snapshot.status === 'waiting_captcha') && (
@@ -1310,7 +1252,7 @@ export function PlatformAgentStudioPage({
                     onClick={handleContinue}
                     className="ap-btn ap-btn-sm ap-btn-primary"
                   >
-                    {snapshot.batchQueue && snapshot.status === 'waiting_review'
+                    {snapshot.batchQueue && snapshot.status === 'waiting_review' && !snapshot.awaitingAnswer
                       ? 'I submitted it'
                       : 'Done, continue'}
                   </button>
@@ -1441,111 +1383,22 @@ export function PlatformAgentStudioPage({
 
             {/* Clean Chat Canvas */}
             <div ref={chatListRef} className="ap-scroll flex-1 space-y-2.5 overflow-y-auto px-4 py-3">
-              {(snapshot?.messages ?? []).map((msg) => {
-                if (msg.role === 'user') {
-                  return (
-                    <div key={msg.id} className="flex justify-end">
-                      <div className="max-w-[85%] rounded-[18px] rounded-br-sm bg-peach px-4 py-2.5 text-sm leading-relaxed text-ink">
-                        {msg.text}
-                      </div>
-                    </div>
-                  );
+              <AgentChatMessages
+                messages={snapshot?.messages ?? NO_MESSAGES}
+                hasQueue={Boolean(snapshot?.batchQueue)}
+                reviewingJob={
+                  Boolean(snapshot?.batchQueue) && snapshot?.status === 'waiting_review' && !snapshot.awaitingAnswer
                 }
-
-                if (msg.kind === 'gate') {
-                  return (
-                    <div
-                      key={msg.id}
-                      className="rounded-[24px] bg-peach p-3.5 text-xs text-ink shadow-2xs"
-                    >
-                      <div className="font-semibold text-ink">Your turn</div>
-                      <p className="mt-1 leading-relaxed">{msg.text}</p>
-                      {msg.detail && <p className="mt-1 text-xs text-ink">{msg.detail}</p>}
-                      <div className="mt-2.5 flex flex-wrap gap-2">
-                        <button
-                          type="button"
-                          onClick={handleContinue}
-                          className="ap-btn ap-btn-sm ap-btn-primary"
-                        >
-                          {snapshot?.batchQueue && snapshot.status === 'waiting_review'
-                            ? 'I submitted it'
-                            : 'Done, continue'}
-                        </button>
-                        {snapshot?.batchQueue && (
-                          <button
-                            type="button"
-                            onClick={handleSkipQueuedJob}
-                            className="ap-btn ap-btn-sm ap-btn-secondary"
-                          >
-                            Skip Job
-                          </button>
-                        )}
-                      </div>
-                    </div>
-                  );
-                }
-
-                return (
-                  <div
-                    key={msg.id}
-                    className={`rounded-[24px] p-3.5 text-xs leading-relaxed ${
-                      msg.kind === 'action'
-                        ? 'bg-well text-ink'
-                        : 'bg-well text-ink'
-                    }`}
-                  >
-                    <div className="flex items-center gap-1.5">
-                      <span
-                        className={`h-1.5 w-1.5 rounded-full ${
-                          msg.kind === 'action' ? 'bg-pri' : 'bg-off'
-                        }`}
-                      />
-                      <span className="text-xs font-semibold text-off">
-                        {msg.kind === 'action' ? 'In the browser' : 'Agent'}
-                        {msg.providerLabel ? ` · ${msg.providerLabel}` : ''}
-                      </span>
-                    </div>
-                    <p className="mt-1 text-ink">{msg.text}</p>
-                    {msg.detail && <p className="mt-1 text-xs text-muted">{msg.detail}</p>}
-
-                    {msg.jobsPreview && msg.jobsPreview.length > 0 && (
-                      <div className="mt-2.5 space-y-1.5 pt-1">
-                        {msg.jobsPreview.map((job, idx) => (
-                          <div
-                            key={`${job.jobUrl}-${idx}`}
-                            className="flex items-center justify-between gap-2 rounded-[16px] bg-white px-3 py-2 shadow-2xs"
-                          >
-                            <div className="min-w-0">
-                              <div className="truncate font-semibold text-ink">{job.title}</div>
-                              <div className="truncate text-xs text-muted">
-                                {job.company} {job.location ? `· ${job.location}` : ''}
-                              </div>
-                            </div>
-                            <div className="flex shrink-0 items-center gap-1.5">
-                              {job.id && (
-                                <button
-                                  type="button"
-                                  onClick={() => void handleApplyQueuedIds([job.id!])}
-                                  className="ap-btn ap-btn-sm ap-btn-primary"
-                                >
-                                  Apply
-                                </button>
-                              )}
-                              <button
-                                type="button"
-                                onClick={() => void handleNavigate(job.jobUrl)}
-                                className="ap-btn ap-btn-sm ap-btn-secondary"
-                              >
-                                Open
-                              </button>
-                            </div>
-                          </div>
-                        ))}
-                      </div>
-                    )}
-                  </div>
-                );
-              })}
+                onContinue={chatActions.continue}
+                onSkip={chatActions.skip}
+                onApply={chatActions.apply}
+                onOpen={chatActions.open}
+              />
+              {snapshot?.status === 'working' && (
+                <p className="animate-pulse px-1 text-sm text-muted" role="status">
+                  Working on it…
+                </p>
+              )}
             </div>
 
             {/* Frosted Prompt Composer Dock */}
@@ -1585,7 +1438,13 @@ export function PlatformAgentStudioPage({
                   type="text"
                   value={chatInput}
                   onChange={(e) => setChatInput(e.target.value)}
-                  placeholder="Ask the agent to find or fill something"
+                  placeholder={
+                    snapshot?.awaitingAnswer
+                      ? 'Type your answer'
+                      : snapshot?.status === 'working'
+                        ? 'Tell the agent something while it works'
+                        : 'Ask the agent to find or fill something'
+                  }
                   className="min-w-0 flex-1 bg-transparent text-xs text-ink placeholder:text-off outline-none"
                 />
                 <button

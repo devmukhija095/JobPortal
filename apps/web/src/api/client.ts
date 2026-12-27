@@ -451,7 +451,7 @@ export const api = {
   agentWsUrl: (platform: PlatformName, initialUrl?: string): string => {
     const session = getStoredSession();
     const proto = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
-    const params = new URLSearchParams({ token: session?.accessToken ?? '' });
+    const params = new URLSearchParams({ token: session?.accessToken ?? '', frames: 'binary' });
     if (initialUrl) params.set('url', initialUrl);
     return `${proto}//${window.location.host}/api/agent/${platform}/ws?${params.toString()}`;
   },

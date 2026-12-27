@@ -230,7 +230,7 @@ export interface AgentJobPreview {
 export interface AgentChatMessage {
   id: string;
   role: 'user' | 'agent' | 'system';
-  kind: 'text' | 'action' | 'gate' | 'jobs' | 'plan';
+  kind: 'text' | 'action' | 'gate' | 'jobs' | 'plan' | 'thought';
   text: string;
   detail?: string;
   providerLabel?: string;
@@ -308,6 +308,8 @@ export interface AgentSessionSnapshot {
   sessionSaved: boolean;
   pauseReason: 'captcha' | 'login' | 'review' | null;
   pauseMessage: string | null;
+  /** The agent asks something that can be answered in the chat. */
+  awaitingAnswer?: boolean;
   cursor: AgentCursorState;
   requirements: AgentRequirements;
   plan: AgentPlanStep[];

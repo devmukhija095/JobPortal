@@ -27,6 +27,11 @@ Canonical project instructions for coding agents (Antigravity, Cursor, Claude Co
   - `outreach.routes.ts` — `GET/PUT /api/outreach/settings`, `POST /api/outreach/settings/test`, `GET /api/outreach/items`, `POST /api/outreach/items/{manual,import-text,import-csv}`, `POST /api/outreach/scan`, `POST /api/outreach/items/:id/draft`, `PATCH/DELETE /api/outreach/items/:id`, `POST /api/outreach/send`, `POST /api/outreach/sync-replies`, `POST /api/outreach/digest/test`, `GET /api/outreach/phone-leads`, `POST /api/outreach/phone-leads/manual`, `PATCH/DELETE /api/outreach/phone-leads/:id`
   - `dashboard.routes.ts` — `GET /api/dashboard/summary` (date-wise email + portal applications, reports, phone leads, automation status), `PUT /api/automation/config`, `POST /api/automation/run`
   - `power.routes.ts` — `POST /api/outreach/follow-ups/run`, `POST /api/outreach/verify-email`, `GET/POST/DELETE /api/resumes` (+ `/:id/download`), `GET/POST/DELETE /api/projects`, `POST /api/outreach/items/:id/cover-letter`, `POST /api/discovery/{ats,feeds,company-emails,check-link,job-alerts}`, `POST /api/qa/generate`, `GET /api/analytics/weekly`, `GET /api/recall`, `GET /api/interviews/:id/{calendar.ics,prep}`, `GET/POST /api/referrals` (+ `/import`, `/match`), `GET /api/action-sheet`, `POST /api/alerts/test`
+- Claude agent (`agent/`), used when the provider is `claude` and a key is saved; all other providers keep the older flow in `browser-agent.service.ts`:
+  - `claude-loop.ts` — official `@anthropic-ai/sdk`, streaming tool loop, stop, limits. **The conversation is append-only**: changing or removing earlier messages makes Claude reject its own thinking blocks
+  - `browser-tools.ts` — the tools Claude can call, on top of a `BrowserHost` (implemented by `createClaudeHost` in `browser-agent.service.ts`)
+  - `answer-guard.ts` — refuses guessed facts, passwords/codes, honeypots and consent boxes before anything is typed. Safety rules belong here or in the action runner, never only in the prompt
+  - `prompt.ts` — frozen system prompt and the opening message
 - Core services (`services/`):
   - `data-store.service.ts`, `postgres-store.service.ts`, `data-store.helpers.ts`
   - `platform-registry.ts` (14 platform definitions: `linkedin`, `workatastartup`, `instahyre`, `wellfound`, `cutshort`, `weekday`, `naukri`, `indeed`, `iimjobs`, `internshala`, `foundit`, `hirist`, `glassdoor`, `company_ats`)
@@ -44,7 +49,7 @@ Canonical project instructions for coding agents (Antigravity, Cursor, Claude Co
   - `automation-scheduler.service.ts` (per-account background scheduler enabled by toggle with DB-backed lease locks `automation_scheduler_locks`: scans in `scanStartHour`–`scanEndHour`, auto-applies after `scanEndHour`, sends optional digest/gate alerts, runs optional periodic IMAP reply sync; `buildApp` defaults `enableScheduler: false`, `server.ts` passes `enableScheduler: true`)
   - `resume-parser.service.ts`
   - Power automation suite services: `email-safety.service.ts` (typo/MX pre-flight, warm-up ramp, send window, salary guardrail), `whatsapp-projects.service.ts` (pre-filled `wa.me` links, dynamic GitHub/project proof picker), `cover-letter-pdf.service.ts` (zero-dep PDF 1.4 cover letters), `reply-intelligence.service.ts` (reply classifier, suggested replies, RFC-5545 `.ics`, 1-page prep sheet), `alert-notifier.service.ts` (Telegram/webhook/email push alerts), `qa-pitch.service.ts` (universal Q&A memory + project pitch), `referral.service.ts` (LinkedIn `Connections.csv` parser + DM drafts), `discovery.service.ts` (SSRF-safe Greenhouse/Lever/Ashby crawlers, HN/Arbeitnow/Remotive/RemoteOK feeds, public hiring email finder, ghost-job link check, job-alert email parser), `analytics.service.ts` (weekly conversion insights + 5-min daily action sheet)
-- Tests: `apps/api/src/__tests__/api.test.ts`, `apps/api/src/__tests__/email-outreach.test.ts`, `apps/api/src/__tests__/dashboard-automation.test.ts`, `apps/api/src/__tests__/upgrades.test.ts`, and `apps/api/src/__tests__/power-suite.test.ts` (Node built-in test runner via `tsx --test`).
+- Tests: `apps/api/src/__tests__/api.test.ts`, `apps/api/src/__tests__/email-outreach.test.ts`, `apps/api/src/__tests__/dashboard-automation.test.ts`, `apps/api/src/__tests__/upgrades.test.ts`, `apps/api/src/__tests__/power-suite.test.ts`, and `apps/api/src/__tests__/claude-agent.test.ts` (fake Claude server + real browser) (Node built-in test runner via `tsx --test`).
 
 ### Frontend (`apps/web/src/`)
 - Routes (`App.tsx`):
@@ -58,6 +63,7 @@ Canonical project instructions for coding agents (Antigravity, Cursor, Claude Co
   - `/outreach` → `EmailOutreachPage` (review/send list beside the open email + focused 1-card-at-a-time Find & Import switcher)
 - Shared components (`components/`): `SplashScreen`, `BrandMark`, `AgentConfigModal`, `AgentTrainingModal`, `PlatformBadge`, `StepHeader`, `SetupChecklistBanner`, `ApplicationDetailDrawer`, `GlassIcon`, `RunProgress` (`StepRing`/`StepList`, step logic in `lib/run-steps.ts`).
 - Design system: "Daylight" glass theme in `index.css` (`@theme` colour tokens + `.ap-*` classes). Reuse these instead of raw hex colours; minimum text size is 14px.
+- Live browser view: pictures arrive as binary WebSocket messages (`encodeBinaryFrame` in `agent.routes.ts`, `lib/live-frame.ts`); `AgentLiveCursor` and `AgentChatMessages` are kept apart so a moving cursor does not redraw the page. Never call `page.screenshot` during page loads in the live path: it can stall the picture stream.
 - API client & types: `api/client.ts`, `types.ts`, `lib/motion-tokens.ts`.
 - Tests: `apps/web/src/__tests__/client.test.ts`, `apps/web/src/__tests__/smoke.test.ts`.
 

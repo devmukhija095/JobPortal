@@ -20,12 +20,22 @@ import {
   answerFormFieldsWithExternalAgent,
   getProviderMeta,
   planWithExternalAgent,
+  serializeCandidateProfileForAgent,
   type AgentActionExecutionResult,
   type AgentActionHistoryEntry,
   type AgentTokenUsage,
   type LlmActionStep,
 } from './agent-llm.service.js';
-import { detectClosedPostingText, isHoneypotControl, matchAtsPlaybook } from './ats-playbooks.js';
+import { SECRET_FIELD_RE, type AnswerFacts } from '../agent/answer-guard.js';
+import { createBrowserTools, type BrowserHost, type PageScan, type PlanStepInput } from '../agent/browser-tools.js';
+import { runClaudeLoop, type ClaudeConversation } from '../agent/claude-loop.js';
+import { buildOpening, CLAUDE_AGENT_SYSTEM } from '../agent/prompt.js';
+import {
+  buildAtsPromptPlaybook,
+  detectClosedPostingText,
+  isHoneypotControl,
+  matchAtsPlaybook,
+} from './ats-playbooks.js';
 import {
   checkManualCaptchaCleared,
   detectPortalGate,
@@ -106,7 +116,7 @@ export interface AgentJobPreview {
 export interface AgentChatMessage {
   id: string;
   role: 'user' | 'agent' | 'system';
-  kind: 'text' | 'action' | 'gate' | 'jobs' | 'plan';
+  kind: 'text' | 'action' | 'gate' | 'jobs' | 'plan' | 'thought';
   text: string;
   detail?: string;
   providerLabel?: string;
@@ -195,6 +205,8 @@ export interface AgentSessionSnapshot {
   sessionSaved: boolean;
   pauseReason: 'captcha' | 'login' | 'review' | null;
   pauseMessage: string | null;
+  /** The pause is a question from the agent, which the user can answer in the chat. */
+  awaitingAnswer?: boolean;
   cursor: AgentCursorState;
   requirements: AgentRequirements;
   plan: AgentPlanStep[];
@@ -281,6 +293,41 @@ export interface AgentTraceEntry {
   outcome: string;
 }
 
+interface WaitingPointerInput {
+  kind: 'move' | 'wheel';
+  x?: number;
+  y?: number;
+  deltaX: number;
+  deltaY: number;
+}
+
+/** The Claude agent of one browser tab. Its conversation is kept, so follow-up messages build on what it knows. */
+interface ClaudeSessionState {
+  conversation: ClaudeConversation;
+  /** Set while the agent works. Stop aborts it. */
+  controller: AbortController | null;
+  running: Promise<ClaudeTaskResult> | null;
+  /** Messages the user wrote while the agent works. */
+  inbox: string[];
+  /** What the agent waits for: an answer, a sign-in or robot check, or the user's own look at the form. */
+  waiting: 'question' | 'gate' | 'review' | null;
+  /** Everything the user wrote, and their answer to the last question of the agent. */
+  said: string[];
+  replies: string[];
+  /** The agent pressed the button that sends the application. */
+  pressedSend: boolean;
+}
+
+interface ClaudeTaskResult {
+  kind: 'finished' | 'answered' | 'paused' | 'stopped' | 'failed';
+  outcome: string | null;
+}
+
+type AgentProviderConfig = { provider: AgentProviderId; model: string; baseUrl: string; apiKey: string };
+
+/** From this size on, a new message starts a new conversation, which is faster and cheaper. */
+const CLAUDE_CONVERSATION_LIMIT = 150_000;
+
 interface ManagedSession {
   key: string;
   user: AuthUser;
@@ -312,10 +359,15 @@ interface ManagedSession {
   queueNavigatedJobId: string | null;
   latestFrame: string | null;
   lastFrameAt: number;
-  lastScreencastEmitAt?: number;
+  lastFrameEmitAt?: number;
+  frameTimer?: NodeJS.Timeout | null;
   fallbackTimer: NodeJS.Timeout | null;
   fallbackInFlight: boolean;
   inputQueue: Promise<void>;
+  /** Newest queued mouse move or scroll that has not started yet; later ones are merged into it. */
+  waitingPointerInput?: WaitingPointerInput | null;
+  /** Where the pointer was during the last scroll. Cleared by any other input. */
+  lastWheelPoint?: string | null;
   abortWork: boolean;
   idleTimer: NodeJS.Timeout | null;
   pendingQuestions?: PendingQuestionItem[];
@@ -326,6 +378,9 @@ interface ManagedSession {
   workerOwnedPages?: Set<Page>;
   parallelWorkers?: Map<string, ParallelWorkerRecord>;
   trace?: AgentTraceEntry[];
+  claude?: ClaudeSessionState;
+  /** The plan of the agent replaced an open sign-in step. */
+  loginNotSaved?: boolean;
 }
 
 function parseChatTrainingRule(message: string): { questionPattern: string; answer: string } | null {
@@ -402,7 +457,6 @@ export function findMatchingTrainedRule(
 }
 
 const PLACEHOLDER_OPTION_RE = /^(?:select(?:\s+an?)?(?:\s+option)?|choose(?:\s+one|\s+an?)?|please\s+select|none\s+selected|pick\s+one|-+|--.*)$/i;
-const BLOCKED_SECRET_FIELD_RE = /(password|passcode|otp|one.?time|verification\s*code|captcha|cvv|card\s*pin|security\s*code|g-recaptcha|h-captcha|cf-turnstile)/i;
 const FINAL_SUBMIT_TEXT_RE = /\b(?:submit(?:\s+(?:my\s+)?application)?|send\s+(?:my\s+)?application|finish(?:\s+(?:my\s+)?application)?|complete\s+(?:my\s+)?application|confirm\s+(?:my\s+)?application|apply\s+now)\b/i;
 const NON_SUBMIT_BUTTON_TEXT_RE = /\b(?:search|find\s+jobs?|filter|continue|next|back|previous|cancel|close|save\s+draft|skip|reset|clear)\b/i;
 const CONFIRMATION_TEXT_RE = /\b(?:application\s+(?:has\s+been\s+)?submitted|thank\s+you\s+for\s+applying|thanks\s+for\s+applying|we\s+(?:have\s+)?received\s+your\s+application|application\s+received|already\s+applied|successfully\s+applied|your\s+application\s+was\s+sent)\b/i;
@@ -608,7 +662,7 @@ export function resolveLegacyFieldValue(
   ) {
     return null;
   }
-  if (BLOCKED_SECRET_FIELD_RE.test(key)) {
+  if (SECRET_FIELD_RE.test(key)) {
     return null;
   }
 
@@ -1262,25 +1316,35 @@ function buildInitialPlan(platformName: string): AgentPlanStep[] {
   ];
 }
 
-const BLOCKED_TRACKER_PATTERNS = [
-  'doubleclick.net',
-  'googlesyndication.com',
-  'adservice.google.',
+/**
+ * Ads and videos the live browser never downloads. The browser itself applies this list: routing every
+ * request through Node instead would switch off its cache and make every page load slow. The patterns
+ * match host names only, so CAPTCHA hosts are never blocked.
+ */
+const BLOCKED_URL_PATTERNS = [
+  '*://doubleclick.net/*',
+  '*://*.doubleclick.net/*',
+  '*://*.googlesyndication.com/*',
+  '*://adservice.google.*/*',
+  '*.mp4',
+  '*.mp4?*',
+  '*.webm',
+  '*.webm?*',
+  '*.m3u8',
+  '*.m3u8?*',
 ];
 
-function isBlockedTrackerRequest(rawUrl: string): boolean {
-  if (!rawUrl || rawUrl.startsWith('http://127.0.0.1') || rawUrl.startsWith('http://localhost')) {
-    return false;
-  }
-  const lower = rawUrl.toLowerCase();
-  if (/recaptcha|hcaptcha|turnstile|challenges\.cloudflare/i.test(lower)) {
-    return false;
-  }
-  if (/\.(mp4|webm|m3u8)(\?|$)/i.test(lower)) {
-    return true;
-  }
-  return BLOCKED_TRACKER_PATTERNS.some((host) => lower.includes(host));
-}
+const SCREENCAST_OPTIONS = {
+  format: 'jpeg' as const,
+  quality: 60,
+  maxWidth: VIEWPORT_WIDTH,
+  maxHeight: VIEWPORT_HEIGHT,
+  // Every frame: skipping some here can lose the last one, which leaves an old picture on screen.
+  everyNthFrame: 1,
+};
+
+/** The live view sends at most one picture in this many milliseconds, and always sends the newest one last. */
+const MIN_FRAME_GAP_MS = 40;
 
 function normalizeSameSite(raw: unknown): 'Strict' | 'Lax' | 'None' {
   const s = String(raw ?? '').trim().toLowerCase();
@@ -1476,7 +1540,9 @@ export class BrowserAgentService {
       domain: adapter.domain,
       activeProvider: session.activeProvider,
       activeModel: session.activeModel,
-      status: session.status,
+      // Single actions set "ready" when they end; for the user the agent works until its task ends.
+      status: session.status === 'ready' && this.isClaudeWorking(session) ? 'working' : session.status,
+      awaitingAnswer: Boolean(session.pauseReason) && session.claude?.waiting === 'question',
       currentUrl: session.currentUrl,
       pageTitle: session.pageTitle,
       canGoBack: session.historyBackStack.length > 0,
@@ -1651,6 +1717,7 @@ export class BrowserAgentService {
   private async attachPageListeners(session: ManagedSession, page: Page): Promise<void> {
     if (!session.context || page.isClosed()) return;
     session.page = page;
+    session.lastWheelPoint = null;
     if (session.cdp) {
       const prevCdp = session.cdp;
       session.cdp = null;
@@ -1667,39 +1734,17 @@ export class BrowserAgentService {
       cdp.on('Page.screencastFrame', (params) => {
         void cdp!.send('Page.screencastFrameAck', { sessionId: params.sessionId }).catch(() => undefined);
         if (session.page !== page) return;
-        const now = Date.now();
         session.latestFrame = params.data;
-        session.lastFrameAt = now;
+        session.lastFrameAt = Date.now();
         try {
           session.currentUrl = page.url() || session.currentUrl;
         } catch {
           // ignore closed page url read
         }
-        if (session.lastScreencastEmitAt && now - session.lastScreencastEmitAt < 50) {
-          return;
-        }
-        session.lastScreencastEmitAt = now;
-        const frameEvent: AgentStreamEvent = {
-          type: 'frame',
-          data: params.data,
-          width: VIEWPORT_WIDTH,
-          height: VIEWPORT_HEIGHT,
-          url: session.currentUrl,
-          title: session.pageTitle,
-        };
-        session.emitter.emit('event', frameEvent);
+        this.emitLatestFrame(session);
       });
 
-      await withTimeout(
-        cdp.send('Page.startScreencast', {
-          format: 'jpeg',
-          quality: 64,
-          maxWidth: VIEWPORT_WIDTH,
-          maxHeight: VIEWPORT_HEIGHT,
-          everyNthFrame: 2,
-        }),
-        4000,
-      );
+      await withTimeout(cdp.send('Page.startScreencast', SCREENCAST_OPTIONS), 4000);
     } catch {
       if (cdp && session.cdp === cdp) {
         session.cdp = null;
@@ -1760,7 +1805,7 @@ export class BrowserAgentService {
           session.currentUrl = url;
           session.pageTitle = await withTimeout(page.title(), 2000).catch(() => session.pageTitle);
           this.emitState(session);
-          await this.captureFallbackFrame(session);
+          this.scheduleFallbackFrame(session, 350);
         }
       } catch {
         // ignore detached frame/navigation races
@@ -1776,31 +1821,74 @@ export class BrowserAgentService {
           session.status = 'ready';
         }
         this.emitState(session);
-        await this.captureFallbackFrame(session);
+        this.scheduleFallbackFrame(session, 350);
       } catch {
         // ignore detached load races
       }
     });
   }
 
+  /** Sends the newest picture now, or as soon as the minimum gap has passed, so the last one is never lost. */
+  private emitLatestFrame(session: ManagedSession): void {
+    if (session.frameTimer || !session.latestFrame) return;
+    const send = () => {
+      session.frameTimer = null;
+      if (!session.latestFrame) return;
+      session.lastFrameEmitAt = Date.now();
+      session.emitter.emit('event', {
+        type: 'frame',
+        data: session.latestFrame,
+        width: VIEWPORT_WIDTH,
+        height: VIEWPORT_HEIGHT,
+        url: session.currentUrl,
+        title: session.pageTitle,
+      } satisfies AgentStreamEvent);
+    };
+    const wait = MIN_FRAME_GAP_MS - (Date.now() - (session.lastFrameEmitAt ?? 0));
+    if (wait <= 0) {
+      send();
+    } else {
+      session.frameTimer = setTimeout(send, wait);
+    }
+  }
+
+  /** Lets the browser drop ads and videos by itself. The CDP session must stay attached for this to hold. */
+  private async blockHeavyRequests(context: BrowserContext, page: Page): Promise<void> {
+    try {
+      const cdp = await withTimeout(context.newCDPSession(page), 4000);
+      await withTimeout(cdp.send('Network.enable', { maxTotalBufferSize: 0, maxResourceBufferSize: 0 }), 2000);
+      await withTimeout(cdp.send('Network.setBlockedURLs', { urls: BLOCKED_URL_PATTERNS }), 2000);
+    } catch {
+      // The page still works without the block list; it only loads ads as well.
+    }
+  }
+
+  /**
+   * Makes sure the newest picture is the current one. Restarting the stream makes the browser send a
+   * fresh picture. A screenshot is only the last resort: one taken while a page loads can stop the
+   * stream from sending pictures during scrolling for as long as that tab lives.
+   */
   private async captureFallbackFrame(session: ManagedSession): Promise<void> {
     if (session.isBackgroundWorker) return;
     if (!session.page || session.page.isClosed() || session.fallbackInFlight) return;
     if (Date.now() - session.lastFrameAt < 180 && session.latestFrame) return;
     session.fallbackInFlight = true;
     try {
+      const cdp = session.cdp;
+      if (cdp) {
+        const askedAt = Date.now();
+        await withTimeout(cdp.send('Page.stopScreencast'), 1000).catch(() => undefined);
+        await withTimeout(cdp.send('Page.startScreencast', SCREENCAST_OPTIONS), 1000).catch(() => undefined);
+        while (session.cdp === cdp && Date.now() - askedAt < 1500) {
+          if (session.lastFrameAt >= askedAt) return;
+          await new Promise((resolve) => setTimeout(resolve, 15));
+        }
+        if (!session.page || session.page.isClosed()) return;
+      }
       const buf = await session.page.screenshot({ type: 'jpeg', quality: 75, timeout: 5000 });
-      const b64 = buf.toString('base64');
-      session.latestFrame = b64;
+      session.latestFrame = buf.toString('base64');
       session.lastFrameAt = Date.now();
-      session.emitter.emit('event', {
-        type: 'frame',
-        data: b64,
-        width: VIEWPORT_WIDTH,
-        height: VIEWPORT_HEIGHT,
-        url: session.currentUrl,
-        title: session.pageTitle,
-      } satisfies AgentStreamEvent);
+      this.emitLatestFrame(session);
     } catch {
       // ignore if navigating or closing
     } finally {
@@ -1808,11 +1896,12 @@ export class BrowserAgentService {
     }
   }
 
+  /**
+   * Checks a little later that a new picture came, and asks for one if not. A check that is already
+   * waiting is kept, so a stream that went silent is repaired even while the user keeps scrolling.
+   */
   private scheduleFallbackFrame(session: ManagedSession, delayMs = 160): void {
-    if (session.isBackgroundWorker) return;
-    if (session.fallbackTimer) {
-      clearTimeout(session.fallbackTimer);
-    }
+    if (session.isBackgroundWorker || session.fallbackTimer) return;
     const scheduledAt = Date.now();
     session.fallbackTimer = setTimeout(() => {
       session.fallbackTimer = null;
@@ -1822,7 +1911,39 @@ export class BrowserAgentService {
     }, delayMs);
   }
 
+  /**
+   * Mouse moves and scrolls that are still waiting are joined into one, so the page never keeps scrolling
+   * after the user has stopped. A click or key closes the group, so nothing is ever reordered around it.
+   */
+  private enqueuePointerInput(session: ManagedSession, input: WaitingPointerInput): Promise<void> {
+    const waiting = session.waitingPointerInput;
+    if (waiting && waiting.kind === input.kind) {
+      waiting.x = input.x ?? waiting.x;
+      waiting.y = input.y ?? waiting.y;
+      waiting.deltaX += input.deltaX;
+      waiting.deltaY += input.deltaY;
+      return session.inputQueue;
+    }
+    const done = this.enqueueInput(session, async () => {
+      if (session.waitingPointerInput === input) session.waitingPointerInput = null;
+      if (!session.page || session.page.isClosed()) return;
+      const point = typeof input.x === 'number' && typeof input.y === 'number' ? `${input.x},${input.y}` : null;
+      // While scrolling the pointer rarely moves, so the extra move is sent only when it did.
+      if (point && (input.kind === 'move' || point !== session.lastWheelPoint)) {
+        await session.page.mouse.move(input.x!, input.y!);
+      }
+      session.lastWheelPoint = input.kind === 'wheel' && point ? point : null;
+      if (input.kind === 'wheel') {
+        await session.page.mouse.wheel(input.deltaX, input.deltaY);
+        this.scheduleFallbackFrame(session, 120);
+      }
+    });
+    session.waitingPointerInput = input;
+    return done;
+  }
+
   private enqueueInput(session: ManagedSession, task: () => Promise<void>): Promise<void> {
+    session.waitingPointerInput = null;
     const next = session.inputQueue.then(task, task).catch(() => undefined);
     session.inputQueue = next;
     return next;
@@ -1990,19 +2111,13 @@ export class BrowserAgentService {
         }
       }
 
-      await context.route('**/*', (route) => {
-        if (isBlockedTrackerRequest(route.request().url())) {
-          return route.abort().catch(() => undefined);
-        }
-        return route.continue().catch(() => undefined);
-      });
-
       session.context = context;
       session.pendingBackgroundPages = 0;
       session.workerOwnedPages = new Set<Page>();
       session.parallelWorkers = new Map<string, ParallelWorkerRecord>();
 
       context.on('page', async (newPage) => {
+        void this.blockHeavyRequests(context, newPage);
         try {
           if ((session.pendingBackgroundPages ?? 0) > 0) return;
           const opener = await newPage.opener().catch(() => null);
@@ -2016,7 +2131,10 @@ export class BrowserAgentService {
         }
       });
 
-      const page = context.pages()[0] ?? (await context.newPage());
+      const openedPage = context.pages()[0];
+      const page = openedPage ?? (await context.newPage());
+      // A page made just now was already handled by the 'page' event above.
+      if (openedPage) await this.blockHeavyRequests(context, openedPage);
       await this.attachPageListeners(session, page);
 
       const targetUrl =
@@ -2481,11 +2599,14 @@ export class BrowserAgentService {
     const y = Math.max(0, Math.min(VIEWPORT_HEIGHT - 1, Math.round(payload.y)));
     const button = payload.button ?? 'left';
 
+    if (payload.action === 'move') {
+      await this.enqueuePointerInput(session, { kind: 'move', x, y, deltaX: 0, deltaY: 0 });
+      return;
+    }
     await this.enqueueInput(session, async () => {
       if (!session.page || session.page.isClosed()) return;
-      if (payload.action === 'move') {
-        await session.page.mouse.move(x, y);
-      } else if (payload.action === 'down') {
+      session.lastWheelPoint = null;
+      if (payload.action === 'down') {
         await session.page.mouse.move(x, y);
         await session.page.mouse.down({ button });
       } else if (payload.action === 'up') {
@@ -2508,16 +2629,13 @@ export class BrowserAgentService {
   ): Promise<void> {
     const session = this.sessions.get(this.sessionKey(user.id, platform));
     if (!session?.page || session.page.isClosed()) return;
-    await this.enqueueInput(session, async () => {
-      if (!session.page || session.page.isClosed()) return;
-      if (typeof payload.x === 'number' && typeof payload.y === 'number') {
-        await session.page.mouse.move(
-          Math.max(0, Math.min(VIEWPORT_WIDTH - 1, payload.x)),
-          Math.max(0, Math.min(VIEWPORT_HEIGHT - 1, payload.y)),
-        );
-      }
-      await session.page.mouse.wheel(payload.deltaX, payload.deltaY);
-      this.scheduleFallbackFrame(session, 120);
+    const hasPoint = typeof payload.x === 'number' && typeof payload.y === 'number';
+    await this.enqueuePointerInput(session, {
+      kind: 'wheel',
+      x: hasPoint ? Math.max(0, Math.min(VIEWPORT_WIDTH - 1, payload.x!)) : undefined,
+      y: hasPoint ? Math.max(0, Math.min(VIEWPORT_HEIGHT - 1, payload.y!)) : undefined,
+      deltaX: payload.deltaX,
+      deltaY: payload.deltaY,
     });
   }
 
@@ -2826,6 +2944,14 @@ export class BrowserAgentService {
       await this.learnFromPendingQuestions(session);
     }
 
+    const queued = this.activeQueueRecord(session);
+    const waitsForAnswer = session.claude?.waiting === 'question';
+    if (queued && (waitsForAnswer || previousReason === 'captcha' || previousReason === 'login')) {
+      // The same job goes on from the page it is on; it was only waiting for the user.
+      this.resumeQueueJob(session, queued, this.describeContinue(previousReason, waitsForAnswer));
+      return this.toSnapshot(session, true);
+    }
+
     if (session.batchQueue && !session.abortWork) {
       const activeId = session.batchQueue.activeJobId;
       let currentLiveUrl = session.currentUrl;
@@ -2961,6 +3087,14 @@ export class BrowserAgentService {
       return this.toSnapshot(session, true);
     }
 
+    if (session.claude?.waiting) {
+      const cfg = await this.store.getDecryptedAgentConfig(user.id);
+      if (this.usesClaude(cfg)) {
+        this.startClaudeChat(session, cfg, this.describeContinue(previousReason, waitsForAnswer));
+        return this.toSnapshot(session, true);
+      }
+    }
+
     session.pauseReason = null;
     session.pauseMessage = null;
     session.status = 'ready';
@@ -3093,9 +3227,11 @@ export class BrowserAgentService {
     const session = await this.getActivePage(user, platform);
     session.abortWork = true;
     session.queueRunEpoch += 1;
+    this.stopClaude(session);
     if (session.parallelWorkers) {
       for (const rec of session.parallelWorkers.values()) {
         rec.workerSession.abortWork = true;
+        this.stopClaude(rec.workerSession);
       }
     }
     if (session.batchQueue?.activeJobId) {
@@ -3139,6 +3275,16 @@ export class BrowserAgentService {
     }
 
     const session = await this.getActivePage(user, platform);
+    if (this.isClaudeWorking(session)) {
+      // The agent reads this with its next step, so the user can correct it without stopping it.
+      this.pushMessage(session, { role: 'user', kind: 'text', text: message });
+      if (/^(?:please\s+)?(?:stop|cancel)(?:\s+(?:now|it|please))?[.!\s]*$/i.test(message)) {
+        return this.stopAgentWork(user, platform);
+      }
+      this.keepSubmitPauseIfAsked(session, message);
+      session.claude!.inbox.push(message);
+      return this.toSnapshot(session, false);
+    }
     session.abortWork = false;
     this.pushMessage(session, { role: 'user', kind: 'text', text: message });
 
@@ -3159,6 +3305,24 @@ export class BrowserAgentService {
       return this.toSnapshot(session, false);
     }
 
+    const queuedJob = this.activeQueueRecord(session);
+    const isAnswer = session.claude?.waiting === 'question';
+    if ((isAnswer || queuedJob) && classifyAgentIntent(message).kind !== 'continue') {
+      const cfg = await this.store.getDecryptedAgentConfig(user.id);
+      if (this.usesClaude(cfg)) {
+        this.keepSubmitPauseIfAsked(session, message);
+        // Only the newest answer counts: a "yes" to one question is no "yes" to a later one.
+        if (session.claude) session.claude.replies = isAnswer ? [message] : [];
+        if (queuedJob) {
+          session.claude?.said.push(message);
+          this.resumeQueueJob(session, queuedJob, message);
+        } else {
+          this.startClaudeChat(session, cfg, message);
+        }
+        return this.toSnapshot(session, true);
+      }
+    }
+
     const { updated, changedKeys } = parseRequirementsFromMessage(message, session.requirements);
     session.requirements = updated;
     if (changedKeys.length > 0) {
@@ -3174,6 +3338,14 @@ export class BrowserAgentService {
     const intent = classifyAgentIntent(message, changedKeys);
 
     if (intent.kind === 'continue') {
+      // "Go on" without anything to wait for means: go on with the task.
+      if (session.claude && !session.claude.waiting && !session.pauseReason) {
+        const cfg = await this.store.getDecryptedAgentConfig(user.id);
+        if (this.usesClaude(cfg)) {
+          this.startClaudeChat(session, cfg, message);
+          return this.toSnapshot(session, true);
+        }
+      }
       return this.continueAfterGate(user, platform);
     }
     if (intent.kind === 'save_session') {
@@ -3185,6 +3357,18 @@ export class BrowserAgentService {
     session.activeProvider = agentCfg.provider;
     session.activeModel = agentCfg.model || getProviderMeta(agentCfg.provider).defaultModel;
 
+    if (this.usesClaude(agentCfg)) {
+      if (session.claude) session.claude.replies = [];
+      this.startClaudeChat(session, agentCfg, message);
+      return this.toSnapshot(session, true);
+    }
+    if (agentCfg.provider !== 'builtin' && !agentCfg.apiKey) {
+      this.pushMessage(session, {
+        role: 'system',
+        kind: 'text',
+        text: `There is no API key for ${getProviderMeta(agentCfg.provider).name} yet, so the built-in rules answer. Add the key in "AI engine".`,
+      });
+    }
     if (agentCfg.provider !== 'builtin' && agentCfg.apiKey && session.page && !session.page.isClosed()) {
       const handledByExternal = await this.tryExecuteWithExternalAgent(session, agentCfg, message);
       if (handledByExternal) {
@@ -3340,9 +3524,451 @@ export class BrowserAgentService {
     this.pushMessage(session, {
       role: 'agent',
       kind: 'text',
-      text: `Ready on ${adapter.name}. ${hint}`,
+      text: `Ready on ${adapter.name}. ${hint} The built-in agent follows fixed rules and cannot think about a request. For an agent that plans, reads and checks its work, choose Claude in "AI engine".`,
     });
     return this.toSnapshot(session, false);
+  }
+
+  private usesClaude(cfg: AgentProviderConfig): boolean {
+    return cfg.provider === 'claude' && Boolean(cfg.apiKey);
+  }
+
+  private isClaudeWorking(session: ManagedSession): boolean {
+    const controller = session.claude?.controller;
+    return Boolean(controller) && !controller!.signal.aborted;
+  }
+
+  /** Works in the background, so the user can write to the agent or stop it at any moment. */
+  private startClaudeChat(session: ManagedSession, cfg: AgentProviderConfig, message: string): void {
+    if (this.isClaudeWorking(session)) {
+      session.claude!.inbox.push(message);
+      return;
+    }
+    void this.runClaudeTask(session, cfg, message);
+  }
+
+  /** "Ask me before you submit" counts at once, also in the middle of a task. */
+  private keepSubmitPauseIfAsked(session: ManagedSession, message: string): void {
+    const loose = { ...session.requirements, pauseBeforeSubmit: false };
+    if (!parseRequirementsFromMessage(message, loose).updated.pauseBeforeSubmit) return;
+    session.requirements = { ...session.requirements, pauseBeforeSubmit: true };
+    if (session.batchQueue) session.batchQueue.pauseBeforeSubmit = true;
+  }
+
+  private stopsBeforeSubmit(session: ManagedSession): boolean {
+    return session.requirements.pauseBeforeSubmit || Boolean(session.batchQueue?.pauseBeforeSubmit);
+  }
+
+  private stopClaude(session: ManagedSession): void {
+    if (!session.claude) return;
+    session.claude.waiting = null;
+    session.claude.controller?.abort();
+  }
+
+  /** The job of the running queue that is on screen, when it waits for the user. */
+  private activeQueueRecord(session: ManagedSession): ParallelWorkerRecord | null {
+    const activeId = session.batchQueue?.activeJobId;
+    const rec = activeId ? session.parallelWorkers?.get(activeId) : undefined;
+    return rec?.settled && (rec.outcome === 'gated' || rec.outcome === 'review') ? rec : null;
+  }
+
+  private describeContinue(reason: ManagedSession['pauseReason'], answered: boolean): string {
+    const did =
+      reason === 'login'
+        ? 'The user has signed in.'
+        : reason === 'captcha'
+          ? 'The user has passed the robot check.'
+          : answered
+            ? 'The user has filled in what you asked for on the page.'
+            : 'The user has checked the page and pressed Continue. They may have sent the application themselves.';
+    return `${did} Read the page and go on with the task. If it is done, finish with what the page shows.`;
+  }
+
+  /** Goes on with a job of the queue that was waiting for the user, then with the rest of the queue. */
+  private resumeQueueJob(session: ManagedSession, rec: ParallelWorkerRecord, resumedWith: string): void {
+    const epoch = session.queueRunEpoch;
+    const isStale = () => session.abortWork || session.queueRunEpoch !== epoch || !session.batchQueue;
+    session.pauseReason = null;
+    session.pauseMessage = null;
+    session.status = 'working';
+    rec.settled = false;
+    rec.outcome = null;
+    rec.status = 'applying';
+    rec.detail = 'Going on…';
+    this.publishParallelWorkerList(session);
+    this.emitState(session);
+
+    const run = async () => {
+      await this.store.updateJob(session.user, rec.job.id, { status: 'applying', notes: 'Going on after your step.' });
+      const outcome = await this.applyOpenJobPage(session, {
+        pauseBeforeSubmit: Boolean(session.batchQueue?.pauseBeforeSubmit),
+        jobTitle: rec.job.title,
+        company: rec.job.company,
+        fromBatchQueue: true,
+        resumedWith,
+      });
+      if (isStale()) return;
+      rec.outcome = outcome;
+      const [status, detail]: [AgentBatchWorkerStatus['status'], string] =
+        outcome === 'gated'
+          ? session.pauseReason === 'captcha'
+            ? ['waiting_captcha', 'CAPTCHA needed']
+            : ['waiting_login', 'Login needed']
+          : outcome === 'review'
+            ? ['waiting_review', session.pauseMessage ?? 'Filled & ready for review']
+            : outcome === 'applied'
+              ? ['applied', 'Applied, and the page confirmed it']
+              : outcome === 'needs_confirmation'
+                ? ['needs_confirmation', 'Sent, but the page did not confirm it']
+                : outcome === 'skipped'
+                  ? ['skipped', 'The job is closed']
+                  : ['failed', 'The application could not be finished'];
+      rec.status = status;
+      rec.detail = detail;
+      await this.store.updateJob(session.user, rec.job.id, { status, notes: detail });
+      if (outcome !== 'gated' && outcome !== 'review' && session.batchQueue) {
+        session.batchQueue.pendingJobIds = session.batchQueue.pendingJobIds.filter((id) => id !== rec.job.id);
+        session.batchQueue.completed += 1;
+      } else {
+        this.snapshotActiveJobIntoWorker(session);
+      }
+    };
+
+    rec.promise = run()
+      .catch((err) => {
+        if (isStale()) return;
+        rec.outcome = 'failed';
+        rec.status = 'failed';
+        rec.detail = err instanceof Error ? err.message.slice(0, 200) : 'Unable to process opening';
+        void this.store.updateJob(session.user, rec.job.id, { status: 'failed', notes: rec.detail }).catch(() => undefined);
+        if (session.batchQueue) {
+          session.batchQueue.pendingJobIds = session.batchQueue.pendingJobIds.filter((id) => id !== rec.job.id);
+          session.batchQueue.completed += 1;
+        }
+      })
+      .finally(() => {
+        rec.settled = true;
+        if (isStale()) return;
+        this.publishParallelWorkerList(session);
+        this.emitState(session);
+        if (!session.pauseReason) void this.advanceOrResumeBatchQueue(session, epoch);
+      });
+  }
+
+  private async readPageText(page: Page | null): Promise<string> {
+    if (!page || page.isClosed()) return '';
+    const texts = await Promise.all(
+      page
+        .frames()
+        .slice(0, 8)
+        .map((frame) =>
+          withTimeout(
+            frame.evaluate(() => (document.body?.innerText ?? '').slice(0, 60_000)),
+            2500,
+          ).catch(() => ''),
+        ),
+    );
+    return texts.filter((text) => text.trim()).join('\n\n');
+  }
+
+  private async scanPage(session: ManagedSession): Promise<PageScan<AgentDomControl>> {
+    const page = session.page;
+    if (!page || page.isClosed() || this.crashedPagesSet.has(page)) throw new Error('The browser page was closed.');
+    await page.waitForLoadState('domcontentloaded', { timeout: 8000 }).catch(() => undefined);
+    const [controls, text, problems, gate, title] = await Promise.all([
+      this.inspectControls(page),
+      this.readPageText(page),
+      this.readFormValidationErrors(page, page.url()),
+      detectPortalGate(page),
+      withTimeout(page.title(), 2000).catch(() => session.pageTitle),
+    ]);
+    session.lastControlsCount = controls.length;
+    session.currentUrl = page.url() || session.currentUrl;
+    session.pageTitle = title;
+    return {
+      url: session.currentUrl,
+      title,
+      kind: detectPageArchetype({
+        url: session.currentUrl,
+        title,
+        bodyText: text,
+        controls,
+        hasLoginGate: gate.kind === 'login',
+        hasCaptchaGate: gate.kind === 'captcha',
+      }),
+      controls,
+      problems,
+      text,
+      gate: gate.kind === 'none' ? null : gate.reason,
+      confirmsSent: hasApplicationConfirmationText(text),
+    };
+  }
+
+  /**
+   * Gives the user's message to the Claude agent and lets it work until it is done or needs the user.
+   * Claude decides the next step; the shared action runner and the answer guard decide what is allowed.
+   */
+  private async runClaudeTask(
+    session: ManagedSession,
+    cfg: AgentProviderConfig,
+    message: string,
+    job?: { jobTitle?: string; company?: string },
+  ): Promise<ClaudeTaskResult> {
+    if (session.claude?.running) await session.claude.running.catch(() => undefined);
+    const model = cfg.model || getProviderMeta('claude').defaultModel;
+    const previous = session.claude;
+    const keep =
+      previous && previous.conversation.model === model && previous.conversation.contextTokens < CLAUDE_CONVERSATION_LIMIT;
+    const state: ClaudeSessionState = keep
+      ? previous
+      : {
+          conversation: { model, messages: [], contextTokens: 0 },
+          controller: null,
+          running: null,
+          inbox: [],
+          waiting: null,
+          said: previous?.said ?? [],
+          replies: previous?.replies ?? [],
+          pressedSend: false,
+        };
+    session.claude = state;
+    const controller = new AbortController();
+    state.controller = controller;
+    state.waiting = null;
+    state.pressedSend = false;
+    state.said.push(message);
+    session.pauseReason = null;
+    session.pauseMessage = null;
+    session.activeModel = model;
+
+    state.running = this.workWithClaude(session, state, cfg, message, controller.signal, job)
+      .catch((err): ClaudeTaskResult => {
+        this.pushMessage(session, {
+          role: 'system',
+          kind: 'text',
+          text: `I had to stop: ${err instanceof Error ? err.message.slice(0, 200) : 'the browser did not answer'}`,
+        });
+        return { kind: 'failed', outcome: null };
+      })
+      .finally(() => {
+        if (state.controller === controller) state.controller = null;
+        state.running = null;
+        if (session.pauseReason) {
+          state.waiting ??= session.pauseReason === 'review' ? 'review' : 'gate';
+        } else if (!session.batchQueue) {
+          session.status = 'ready';
+        }
+        session.cursor = {
+          ...session.cursor,
+          visible: session.cursor.visible && Boolean(session.pauseReason),
+          clicking: false,
+          mode: session.pauseReason ? 'paused' : 'idle',
+          label: session.pauseReason ? 'Waiting for you' : 'Ready',
+        };
+        this.emitCursor(session);
+        this.emitState(session);
+      });
+    return state.running;
+  }
+
+  private async workWithClaude(
+    session: ManagedSession,
+    state: ClaudeSessionState,
+    cfg: AgentProviderConfig,
+    message: string,
+    signal: AbortSignal,
+    job?: { jobTitle?: string; company?: string },
+  ): Promise<ClaudeTaskResult> {
+    const label = 'Claude';
+    const working = (what: string) => {
+      session.status = 'working';
+      session.cursor = { ...session.cursor, visible: true, mode: 'scanning', label: what, highlightBox: null };
+      this.emitCursor(session);
+      this.emitState(session);
+    };
+    working('Reading the page…');
+
+    const [profile, trainedRules] = await Promise.all([
+      this.store.getProfile(session.user),
+      this.store.listTrainedAnswers(session.user.id),
+    ]);
+    const tools = createBrowserTools(this.createClaudeHost(session, state, profile, trainedRules, label));
+    const page = await tools.run('read_page', {});
+    const isNew = state.conversation.messages.length === 0;
+    const earlier = isNew
+      ? session.messages
+          .filter((m) => m.kind !== 'thought' && m.text !== message)
+          .slice(-10)
+          .map((m) => `${m.role === 'user' ? 'User' : 'You'}: ${m.text.slice(0, 300)}`)
+      : [];
+    const text = isNew
+      ? buildOpening(
+          {
+            siteName: getPlatformAdapter(session.platform).name,
+            profile: serializeCandidateProfileForAgent(profile),
+            preferences: { ...session.requirements },
+            trainedAnswers: trainedRules.slice(0, 60).map((r) => ({ question: r.questionPattern, answer: r.answer })),
+            siteNotes: buildAtsPromptPlaybook(session.currentUrl).replaceAll('pause_for_human', 'ask_user'),
+            jobTitle: job?.jobTitle,
+            company: job?.company,
+            earlier,
+          },
+          message,
+        )
+      : `${message}\n\nThe user's settings now: ${JSON.stringify(session.requirements)}`;
+    state.conversation.messages.push({
+      role: 'user',
+      content: `${text}\n\nThe browser now:\n${typeof page.content === 'string' ? page.content : ''}`,
+    });
+
+    const end = await runClaudeLoop({
+      apiKey: cfg.apiKey,
+      baseUrl: cfg.baseUrl,
+      system: CLAUDE_AGENT_SYSTEM,
+      conversation: state.conversation,
+      tools,
+      signal,
+      takeUserMessages: () => {
+        const waiting = state.inbox.splice(0);
+        state.said.push(...waiting);
+        return waiting;
+      },
+      onWaiting: () => working('Thinking…'),
+      onThinking: (thought) =>
+        this.pushMessage(session, {
+          role: 'agent',
+          kind: 'thought',
+          providerLabel: label,
+          text: thought.length > 900 ? `${thought.slice(0, 900)}…` : thought,
+        }),
+      onText: (reply) => this.pushMessage(session, { role: 'agent', kind: 'text', providerLabel: label, text: reply }),
+    });
+
+    if (end.kind === 'failed') {
+      this.pushMessage(session, { role: 'system', kind: 'text', providerLabel: label, text: end.message });
+    }
+    if (end.kind === 'finished') {
+      session.plan = session.plan.map((step) => (step.status === 'in_progress' ? { ...step, status: 'done' } : step));
+    }
+    return { kind: end.kind, outcome: tools.outcome() };
+  }
+
+  /** What the Claude agent may do with this browser tab. */
+  private createClaudeHost(
+    session: ManagedSession,
+    state: ClaudeSessionState,
+    profile: CandidateProfile,
+    trainedRules: AgentTrainedAnswer[],
+    label: string,
+  ): BrowserHost<AgentDomControl> {
+    const livePage = (): Page => {
+      if (!session.page || session.page.isClosed()) throw new Error('The browser page was closed.');
+      return session.page;
+    };
+    const profileText = Object.values(profile)
+      .flat()
+      .filter((value) => typeof value === 'string' || typeof value === 'number')
+      .join('\n');
+
+    return {
+      scan: () => this.scanPage(session),
+      picture: async () => {
+        const buffer = await livePage().screenshot({ type: 'jpeg', quality: 70, timeout: 8000 }).catch(() => null);
+        return buffer ? buffer.toString('base64') : null;
+      },
+      stillThere: async (control) => Boolean((await this.resolveLiveControlBox(livePage(), control)).locator),
+      act: async (step, scan) => {
+        const page = livePage();
+        const isClick = step.type === 'click';
+        const popup = isClick ? page.waitForEvent('popup', { timeout: 4000 }).catch(() => null) : null;
+        const before = page.url();
+        const resumePath =
+          step.type === 'upload_resume' ? await this.store.getLocalResumeForPlaywright(session.user) : null;
+        const results = await this.executeLlmActions(session, scan.controls, resumePath, [step], label);
+        if (isClick && !session.pauseReason) {
+          const target = scan.controls.find((c) => c.index === step.controlIndex);
+          if (target && isFinalSubmitControl(target) && hasRealApplicationForm(scan.controls)) state.pressedSend = true;
+          const opened = await Promise.race([popup!, new Promise<null>((resolve) => setTimeout(() => resolve(null), 250))]);
+          if (opened) {
+            await this.followPopupOrNavigation(session, before, Promise.resolve(opened));
+            await this.evaluateGateAfterAction(session);
+          }
+        }
+        return results;
+      },
+      goTo: async (rawUrl) => {
+        const url = normalizeTargetUrl(rawUrl);
+        if (!url) throw new Error('This address is not allowed.');
+        await livePage().goto(url, { waitUntil: 'domcontentloaded', timeout: 30_000 });
+        await this.waitForSpaFormReady(livePage(), 2500);
+        this.scheduleFallbackFrame(session, 200);
+        await this.evaluateGateAfterAction(session);
+      },
+      goBack: async () => {
+        await livePage().goBack({ waitUntil: 'domcontentloaded', timeout: 15_000 });
+        await this.waitForSpaFormReady(livePage(), 2000);
+        this.scheduleFallbackFrame(session, 200);
+        await this.evaluateGateAfterAction(session);
+      },
+      fillFromProfile: async () => {
+        const result = await this.runFillFormDetailed(session, { askAi: false });
+        return { filled: result.filledFields, alreadyRight: result.verifiedPrefilled, missing: result.missingRequired };
+      },
+      searchJobs: async (role, location) => {
+        session.requirements = {
+          ...session.requirements,
+          targetRole: role || session.requirements.targetRole,
+          location: location || session.requirements.location,
+        };
+        return this.runSearchJobs(session);
+      },
+      askUser: (question, controls) => {
+        session.pendingQuestions = controls.map((c) => ({
+          ref: c.ref,
+          frameUrl: c.frameUrl,
+          questionLabel: (c.groupLabel || c.label || c.placeholder || c.name || 'Question').replace(/\*/g, '').trim(),
+          tag: c.tag,
+          type: c.type,
+          name: c.name,
+        }));
+        state.waiting = 'question';
+        session.status = 'waiting_review';
+        session.pauseReason = 'review';
+        session.pauseMessage = question;
+        this.pushMessage(session, { role: 'agent', kind: 'gate', providerLabel: label, text: question });
+      },
+      facts: (control): AnswerFacts => {
+        const question = `${control.groupLabel || ''} ${control.name || ''} ${control.label || ''}`.trim();
+        const suggestion =
+          control.type === 'radio' || control.role === 'radio'
+            ? this.resolveRadioGroupDefault([control], question, profile, session.requirements, trainedRules, session.platform)
+                ?.desiredAnswer
+            : this.resolveFieldValue(control, profile, session.requirements, trainedRules, session.platform)?.value;
+        return {
+          known: [
+            profileText,
+            ...trainedRules.map((r) => r.answer),
+            ...Object.values(session.requirements).filter((v) => typeof v === 'string'),
+            ...state.said,
+          ].join('\n'),
+          replies: state.replies.join('\n'),
+          suggested: suggestion ?? null,
+          tickAllowed: this.resolveCheckboxAction(control, trainedRules, session.platform)?.desiredChecked === true,
+        };
+      },
+      privateValues: [profile.email, profile.phone, profile.streetAddress, profile.dateOfBirth].filter(
+        (value): value is string => typeof value === 'string' && value.trim().length >= 6,
+      ),
+      setPlan: (steps: PlanStepInput[]) => {
+        // The login is saved when its step gets done, so that has to be remembered when the step goes away.
+        session.loginNotSaved ||= session.plan.some((step) => step.id === 'login' && step.status !== 'done');
+        session.plan = steps.map((step, i) => ({ id: `claude-${i + 1}`, title: step.title, status: step.status }));
+        this.emitState(session);
+      },
+      note: (text, detail) =>
+        void this.pushMessage(session, { role: 'agent', kind: 'action', providerLabel: label, text, detail }),
+      isPaused: () => Boolean(session.pauseReason) || session.abortWork,
+    };
   }
 
   private async tryExecuteWithExternalAgent(
@@ -3390,7 +4016,7 @@ export class BrowserAgentService {
         session.lastControlsCount = controls.length;
 
         const indexedElements = distillControlsToDomMap(controls, 55);
-        const domMapText = formatDomMapForPrompt(indexedElements, 4800);
+        const domMapText = formatDomMapForPrompt(indexedElements, 9000);
         const archetype = detectPageArchetype({
           url: session.page.url() || session.currentUrl,
           title: session.pageTitle,
@@ -3708,6 +4334,43 @@ export class BrowserAgentService {
     }
   }
 
+  /** A button that says "Continue" but sends the application. */
+  private async looksLikeDisguisedSubmit(page: Page, control: AgentDomControl): Promise<boolean> {
+    const scope = control.frameUrl ? page.frames().find((f) => f.url() === control.frameUrl) ?? page : page;
+    return scope
+      .evaluate((ref) => {
+        const btn = ref ? document.querySelector(`[data-ap-ref="${ref}"]`) : null;
+        const attrText = btn
+          ? `${btn.getAttribute('data-action') || ''} ${btn.getAttribute('data-testid') || ''} ${btn.getAttribute('name') || ''} ${btn.getAttribute('id') || ''} ${btn.getAttribute('aria-label') || ''}`
+          : '';
+        if (/(final[-_\s]?submit|send[-_\s]?app|complete[-_\s]?app|submit[-_\s]?app)/i.test(attrText)) {
+          return true;
+        }
+        const body = (document.body?.innerText || '').replace(/\s+/g, ' ');
+        return /\b(?:review\s+your\s+(?:answers|application)\s+and\s+submit|permanently\s+submit\s+your\s+application|final\s+review\s+step.*submit)\b/i.test(body);
+      }, control.ref)
+      .catch(() => false);
+  }
+
+  /** True when this click would send an application and the user wants to check it first. */
+  private async sendsApplication(
+    session: ManagedSession,
+    control: AgentDomControl,
+    controls: AgentDomControl[],
+  ): Promise<boolean> {
+    if (!this.stopsBeforeSubmit(session) || !session.page) return false;
+    const text = `${control.text} ${control.label}`;
+    // On a job page without a form, "Apply now" only opens the application.
+    const opensForm = /\bapply\b/i.test(text) && !/\b(?:submit|send|finish|complete|confirm)\b/i.test(text);
+    if (opensForm && !hasRealApplicationForm(controls)) return false;
+    if (isFinalSubmitControl(control)) return true;
+    const isButton = control.tag === 'button' || control.type === 'submit' || control.role === 'button';
+    if (!isButton || control.inSearchOrNavChrome || /\b(?:back|previous|edit|cancel|close|save\s+draft)\b/i.test(text)) {
+      return false;
+    }
+    return this.looksLikeDisguisedSubmit(session.page, control);
+  }
+
   private async executeLlmActions(
     session: ManagedSession,
     controls: AgentDomControl[],
@@ -3799,7 +4462,7 @@ export class BrowserAgentService {
       }
 
       if (step.type === 'press_key') {
-        if (isFinalSubmitKeyPress(step.key, hasRealApplicationForm(controls)) && session.requirements.pauseBeforeSubmit) {
+        if (isFinalSubmitKeyPress(step.key, hasRealApplicationForm(controls)) && this.stopsBeforeSubmit(session)) {
           session.status = 'waiting_review';
           session.pauseReason = 'review';
           session.pauseMessage = `Paused before pressing "${step.key}" inside an application form. Review and submit when ready.`;
@@ -3987,7 +4650,7 @@ export class BrowserAgentService {
         });
         this.scheduleFallbackFrame(session, 100);
       } else if (step.type === 'click') {
-        if (isFinalSubmitControl(target) && session.requirements.pauseBeforeSubmit) {
+        if (await this.sendsApplication(session, target, controls)) {
           const resolved = await this.resolveLiveControlBox(session.page, target);
           await this.moveCursorSmoothly(
             session,
@@ -4157,6 +4820,7 @@ export class BrowserAgentService {
       };
       this.emitCursor(session);
       if (session.page && !session.page.isClosed()) {
+        session.lastWheelPoint = null;
         await session.page.mouse.move(session.cursor.x, session.cursor.y).catch(() => undefined);
       }
       if (!session.isBackgroundWorker) {
@@ -4278,7 +4942,9 @@ export class BrowserAgentService {
     const signedInDom = await isSignedInPortalDom(session.page);
     // Confirm signed-in after transitioning off auth, reaching dashboard, or observing logged-in account DOM
     const canConfirmSignedIn = session.sawAuthPage || isAuthenticatedDashboardUrl(currentUrl) || signedInDom;
-    if (!isStrictLoginUrl && canConfirmSignedIn && loginStep && loginStep.status !== 'done') {
+    const loginOpen = loginStep ? loginStep.status !== 'done' : session.loginNotSaved;
+    if (!isStrictLoginUrl && canConfirmSignedIn && loginOpen) {
+      session.loginNotSaved = false;
       this.updatePlanStep(session, 'login', 'done', 'Signed in');
       if (session.context && !session.sessionSaved) {
         await this.persistContextStorageState(session.user, session.platform, session.context, true).catch(
@@ -5344,7 +6010,7 @@ export class BrowserAgentService {
     return missing;
   }
 
-  private async runFillFormDetailed(session: ManagedSession): Promise<{
+  private async runFillFormDetailed(session: ManagedSession, options?: { askAi?: boolean }): Promise<{
     filledFields: string[];
     verifiedPrefilled: string[];
     missingControls: AgentDomControl[];
@@ -5427,7 +6093,10 @@ export class BrowserAgentService {
       }
     }
 
-    const llmAnswers = await this.runExternalBatchFieldFiller(session, controls, profile, trainedRules);
+    const llmAnswers =
+      options?.askAi === false
+        ? new Map<string, { value: string; fieldLabel?: string }>()
+        : await this.runExternalBatchFieldFiller(session, controls, profile, trainedRules);
 
     // 1. Fill radio / choice groups (trained Q&A, resume selection, commute/eligibility, yes/no)
     const radioGroups = new Map<string, AgentDomControl[]>();
@@ -5724,19 +6393,7 @@ export class BrowserAgentService {
       seenStepFingerprints.add(fingerprint);
 
       if (nextBtn.type === 'submit' && session.requirements.pauseBeforeSubmit) {
-        const disguisedSubmit = await session.page
-          .evaluate((ref) => {
-            const btn = ref ? document.querySelector(`[data-ap-ref="${ref}"]`) : null;
-            const attrText = btn
-              ? `${btn.getAttribute('data-action') || ''} ${btn.getAttribute('data-testid') || ''} ${btn.getAttribute('name') || ''} ${btn.getAttribute('id') || ''} ${btn.getAttribute('aria-label') || ''}`
-              : '';
-            if (/(final[-_\s]?submit|send[-_\s]?app|complete[-_\s]?app|submit[-_\s]?app)/i.test(attrText)) {
-              return true;
-            }
-            const body = (document.body?.innerText || '').replace(/\s+/g, ' ');
-            return /\b(?:review\s+your\s+(?:answers|application)\s+and\s+submit|permanently\s+submit\s+your\s+application|final\s+review\s+step.*submit)\b/i.test(body);
-          }, nextBtn.ref)
-          .catch(() => false);
+        const disguisedSubmit = await this.looksLikeDisguisedSubmit(session.page, nextBtn);
         if (disguisedSubmit) {
           session.status = 'waiting_review';
           session.pauseReason = 'review';
@@ -6189,7 +6846,7 @@ export class BrowserAgentService {
             .map((h) => (h.textContent || '').replace(/\s+/g, ' ').trim())
             .filter((t) => t.length >= 3 && t.length <= 120)
             .slice(0, 8);
-          const bodyTextSample = (document.body?.innerText || '').replace(/\s+/g, ' ').trim().slice(0, 1600);
+          const bodyTextSample = (document.body?.innerText || '').replace(/\s+/g, ' ').trim().slice(0, 6000);
           const hasMoreBelow = window.scrollY + window.innerHeight + 80 < document.documentElement.scrollHeight;
 
           const visibleOpenings: string[] = [];
@@ -6398,7 +7055,14 @@ export class BrowserAgentService {
 
   private async applyOpenJobPage(
     session: ManagedSession,
-    options: { pauseBeforeSubmit: boolean; jobTitle?: string; company?: string; fromBatchQueue: boolean },
+    options: {
+      pauseBeforeSubmit: boolean;
+      jobTitle?: string;
+      company?: string;
+      fromBatchQueue: boolean;
+      /** The job was waiting for the user; this is what they did or answered. */
+      resumedWith?: string;
+    },
   ): Promise<'gated' | 'review' | 'needs_confirmation' | 'applied' | 'skipped' | 'aborted' | 'done'> {
     if (!session.page || session.page.isClosed()) return 'aborted';
     this.clearCursor(session, 'Scanning page…');
@@ -6412,7 +7076,40 @@ export class BrowserAgentService {
     let latestVisibleOpenings: string[] = [];
     let lastAnalyzedUrl = '';
 
-    for (let hop = 0; hop < 6; hop++) {
+    let claudeDidIt = false;
+    if (this.usesClaude(agentCfg)) {
+      const job = `"${options.jobTitle || session.requirements.targetRole || 'this job'}"${options.company ? ` at ${options.company}` : ''}`;
+      const result = await this.runClaudeTask(
+        session,
+        agentCfg,
+        options.resumedWith ??
+          `Apply to ${job}, which is open in the browser. Apply to this job only. ${
+            options.pauseBeforeSubmit
+              ? 'Fill in everything and go as far as the button that sends the application; the user checks it there.'
+              : 'The user allowed you to send it. Send it only when every answer is right and no error is shown.'
+          }`,
+        { jobTitle: options.jobTitle, company: options.company },
+      );
+      if (session.abortWork || result.kind === 'stopped') return 'aborted';
+      if (session.pauseReason === 'captcha' || session.pauseReason === 'login') return 'gated';
+      if (session.pauseReason === 'review') return 'review';
+      if (result.kind !== 'failed') {
+        const text = await this.readPageText(session.page);
+        if (hasApplicationConfirmationText(text)) return 'applied';
+        if (result.outcome === 'job_closed') return 'skipped';
+        if (session.claude?.pressedSend) return 'needs_confirmation';
+        if (result.outcome === 'not_possible' || !options.pauseBeforeSubmit) return 'done';
+        claudeDidIt = true;
+      } else {
+        this.pushMessage(session, {
+          role: 'system',
+          kind: 'text',
+          text: 'The built-in steps go on with this job.',
+        });
+      }
+    }
+
+    for (let hop = 0; hop < 6 && !claudeDidIt; hop++) {
       if (!session.page || session.page.isClosed() || session.abortWork) return 'aborted';
       if (await this.evaluateGateAfterAction(session)) return 'gated';
 
@@ -6433,7 +7130,7 @@ export class BrowserAgentService {
       }
 
       // Let BYOK external AI agent assist cleanly on career portal pages (not needed inside form fill loop where runFillFormDetailed invokes it directly per step)
-      if (agentCfg.provider !== 'builtin' && agentCfg.apiKey && !formOpen && hop > 0) {
+      if (agentCfg.provider !== 'builtin' && agentCfg.provider !== 'claude' && agentCfg.apiKey && !formOpen && hop > 0) {
         await this.tryExecuteWithExternalAgent(
           session,
           agentCfg,
@@ -6671,6 +7368,7 @@ export class BrowserAgentService {
     rec.workerSession.cursor = { ...session.cursor };
     rec.workerSession.plan = session.plan.map((p) => ({ ...p }));
     rec.workerSession.pendingQuestions = session.pendingQuestions ? [...session.pendingQuestions] : [];
+    rec.workerSession.claude = session.claude;
   }
 
   private async attachWorkerPageOnly(session: ManagedSession, targetPage: Page | null): Promise<void> {
@@ -6702,6 +7400,7 @@ export class BrowserAgentService {
     session.pendingQuestions = rec.workerSession.pendingQuestions
       ? [...rec.workerSession.pendingQuestions]
       : [];
+    session.claude = rec.workerSession.claude;
     session.status =
       rec.workerSession.pauseReason === 'captcha'
         ? 'waiting_captcha'
@@ -7049,6 +7748,7 @@ export class BrowserAgentService {
             await this.captureFallbackFrame(session);
           }
           session.queueNavigatedJobId = primaryJob.id;
+          session.claude = undefined;
           if (isStale()) break;
 
           const outcome = await this.applyOpenJobPage(session, {
@@ -7304,14 +8004,20 @@ export class BrowserAgentService {
     this.clearIdleTimer(session);
     session.abortWork = true;
     session.queueRunEpoch += 1;
+    this.stopClaude(session);
     if (session.parallelWorkers) {
       for (const rec of session.parallelWorkers.values()) {
         rec.workerSession.abortWork = true;
+        this.stopClaude(rec.workerSession);
       }
     }
     if (session.fallbackTimer) {
       clearTimeout(session.fallbackTimer);
       session.fallbackTimer = null;
+    }
+    if (session.frameTimer) {
+      clearTimeout(session.frameTimer);
+      session.frameTimer = null;
     }
     this.sessions.delete(key);
 

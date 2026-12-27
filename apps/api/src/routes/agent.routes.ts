@@ -5,9 +5,21 @@ import {
   AGENT_PROVIDER_CATALOG,
   testAgentProviderConnection,
 } from '../services/agent-llm.service.js';
-import type { BrowserAgentService } from '../services/browser-agent.service.js';
+import type { AgentStreamEvent, BrowserAgentService } from '../services/browser-agent.service.js';
 import type { DataStoreService } from '../services/data-store.service.js';
 import { CreateTrainedAnswerSchema, PlatformSchema, UpdateAgentConfigSchema } from '../types.js';
+
+/**
+ * One picture as bytes: a 4-byte length, that many bytes of JSON (size, address, title), then the JPEG.
+ * It is a quarter smaller than base64 inside JSON and much cheaper for the browser to read.
+ */
+export function encodeBinaryFrame(frame: Extract<AgentStreamEvent, { type: 'frame' }>): Buffer {
+  const { width, height, url, title } = frame;
+  const meta = Buffer.from(JSON.stringify({ width, height, url, title }), 'utf8');
+  const length = Buffer.alloc(4);
+  length.writeUInt32BE(meta.length);
+  return Buffer.concat([length, meta, Buffer.from(frame.data, 'base64')]);
+}
 
 const StartSchema = z.object({
   url: z.string().max(1000).optional(),
@@ -147,22 +159,59 @@ export function registerAgentRoutes(
     const query = req.query as Record<string, unknown> | undefined;
     const initialUrl = typeof query?.url === 'string' && query.url.trim() ? query.url.trim() : undefined;
 
+    const binaryFrames = query?.frames === 'binary';
+
     const sendSafe = (payload: unknown) => {
       if (socket.readyState !== 1) return;
-      const evType = (payload as { type?: string } | null)?.type;
-      if (evType === 'frame' && socket.bufferedAmount > 256 * 1024) {
+      socket.send(JSON.stringify(payload));
+    };
+
+    // Pictures: on a slow connection only the newest one waits, and it is always sent in the end.
+    let waitingFrame: Extract<AgentStreamEvent, { type: 'frame' }> | null = null;
+    let frameTimer: NodeJS.Timeout | null = null;
+    const sendFrame = () => {
+      frameTimer = null;
+      if (!waitingFrame || socket.readyState !== 1) return;
+      if (socket.bufferedAmount > 160 * 1024) {
+        frameTimer = setTimeout(sendFrame, 25);
         return;
       }
-      socket.send(JSON.stringify(payload));
+      const frame = waitingFrame;
+      waitingFrame = null;
+      if (binaryFrames) {
+        socket.send(encodeBinaryFrame(frame));
+      } else {
+        sendSafe(frame);
+      }
+    };
+
+    // Status updates carry the whole chat, so a burst of them is sent as one: the newest.
+    let waitingState: Extract<AgentStreamEvent, { type: 'state' }> | null = null;
+    let stateTimer: NodeJS.Timeout | null = null;
+    const sendState = () => {
+      if (stateTimer) clearTimeout(stateTimer);
+      stateTimer = null;
+      if (waitingState) sendSafe(waitingState);
+      waitingState = null;
     };
 
     let readySnapshotSent = false;
     const unsubscribe = agent.subscribe(user.id, platform, (event) => {
       if (!readySnapshotSent) return;
-      sendSafe(event);
+      if (event.type === 'frame') {
+        waitingFrame = event;
+        if (!frameTimer) sendFrame();
+      } else if (event.type === 'state') {
+        waitingState = event;
+        stateTimer ??= setTimeout(sendState, 40);
+      } else {
+        sendSafe(event);
+      }
     });
 
     socket.on('close', () => {
+      if (frameTimer) clearTimeout(frameTimer);
+      if (stateTimer) clearTimeout(stateTimer);
       unsubscribe();
     });
 

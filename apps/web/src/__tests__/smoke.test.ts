@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
 import test from 'node:test';
+import { decodeLiveFrame } from '../lib/live-frame.js';
 import type { JobStatus, PlatformName } from '../types.js';
 
 const SUPPORTED_PLATFORMS: PlatformName[] = [
@@ -53,4 +54,17 @@ test('PlatformAgentStudioPage binds viewport wheel listener with passive: false'
   const source = fs.readFileSync(studioPath, 'utf8');
   assert.doesNotMatch(source, /onWheel=\{handleViewportWheel\}/);
   assert.match(source, /addEventListener\(\s*'wheel'[\s\S]{0,160}passive:\s*false/);
+});
+
+test('a live picture message is read as details and JPEG, and broken ones are ignored', () => {
+  const meta = new TextEncoder().encode(JSON.stringify({ url: 'https://jobs.example/é' }));
+  const message = new Uint8Array(4 + meta.length + 3);
+  new DataView(message.buffer).setUint32(0, meta.length);
+  message.set(meta, 4);
+  message.set([0xff, 0xd8, 7], 4 + meta.length);
+  const frame = decodeLiveFrame(message.buffer);
+  assert.equal(frame?.url, 'https://jobs.example/é');
+  assert.deepEqual([...frame!.jpeg], [0xff, 0xd8, 7]);
+  assert.equal(decodeLiveFrame(new ArrayBuffer(2)), null);
+  assert.equal(decodeLiveFrame(new Uint8Array([0, 0, 0, 99, 1]).buffer), null);
 });

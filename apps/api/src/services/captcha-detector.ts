@@ -118,45 +118,58 @@ export function classifyPortalSignals(signals: PageSignals): PortalGate {
 
 /** Read-only page inspection to detect CAPTCHA or portal login walls. Never interacts with CAPTCHAs. */
 export async function detectPortalGate(page: Page): Promise<PortalGate> {
-  let hasVisibleCaptchaIframe = false;
-  for (const sel of CAPTCHA_IFRAME_SELECTORS) {
-    const loc = page.locator(sel);
-    const count = await loc.count().catch(() => 0);
-    if (count > 0) {
-      const visible = await loc.first().isVisible().catch(() => false);
-      if (visible) {
-        if (/anchor/i.test(sel)) {
-          const isRealCheckbox = await loc.first()
-            .evaluate((el) => {
-              if (el.closest('.grecaptcha-badge')) return false;
-              const r = el.getBoundingClientRect();
-              return r.width >= 200 && r.height >= 50;
-            })
-            .catch(() => true);
-          if (!isRealCheckbox) continue;
+  // Read in two calls sent together: this runs before every agent action, so one call per selector adds up.
+  // The selectors also look inside open shadow roots.
+  const captcha = page
+    .evaluate(
+      ({ iframeSelectors, tokenSelectors }) => {
+        const roots: Array<Document | ShadowRoot> = [document];
+        for (let i = 0; i < roots.length; i++) {
+          for (const el of Array.from(roots[i]!.querySelectorAll('*'))) {
+            if (el.shadowRoot) roots.push(el.shadowRoot);
+          }
         }
-        hasVisibleCaptchaIframe = true;
-        break;
-      }
-    }
-  }
 
-  const hasAnyCaptchaIframe =
-    (await page
-      .locator('iframe[src*="recaptcha"], iframe[src*="hcaptcha"], iframe[src*="turnstile"], iframe[src*="challenges.cloudflare"]')
-      .count()
-      .catch(() => 0)) > 0;
+        let hasVisibleCaptchaIframe = false;
+        for (const sel of iframeSelectors) {
+          let first: Element | null = null;
+          for (const root of roots) {
+            first = root.querySelector(sel);
+            if (first) break;
+          }
+          if (!first) continue;
+          const box = first.getBoundingClientRect();
+          if (box.width <= 0 || box.height <= 0) continue;
+          if (window.getComputedStyle(first).visibility !== 'visible') continue;
+          if (/anchor/i.test(sel)) {
+            const isRealCheckbox = !first.closest('.grecaptcha-badge') && box.width >= 200 && box.height >= 50;
+            if (!isRealCheckbox) continue;
+          }
+          hasVisibleCaptchaIframe = true;
+          break;
+        }
 
-  let hasCaptchaTokenField = false;
-  for (const sel of CAPTCHA_TOKEN_SELECTORS) {
-    const count = await page.locator(sel).count().catch(() => 0);
-    if (count > 0) {
-      hasCaptchaTokenField = true;
-      break;
-    }
-  }
+        const anyIframe =
+          'iframe[src*="recaptcha"], iframe[src*="hcaptcha"], iframe[src*="turnstile"], iframe[src*="challenges.cloudflare"]';
+        return {
+          hasVisibleCaptchaIframe,
+          hasAnyCaptchaIframe: roots.some((root) => root.querySelector(anyIframe) !== null),
+          hasCaptchaTokenField: roots.some((root) => root.querySelector(tokenSelectors.join(', ')) !== null),
+          title: document.title,
+          bodyTextSample: (document.body?.innerText ?? '').slice(0, 2000),
+        };
+      },
+      { iframeSelectors: CAPTCHA_IFRAME_SELECTORS, tokenSelectors: CAPTCHA_TOKEN_SELECTORS },
+    )
+    .catch(() => ({
+      hasVisibleCaptchaIframe: false,
+      hasAnyCaptchaIframe: false,
+      hasCaptchaTokenField: false,
+      title: '',
+      bodyTextSample: '',
+    }));
 
-  const pageState = await page
+  const login = page
     .evaluate(() => {
       const pw = document.querySelector('input[type="password"]') as HTMLElement | null;
       const otp = document.querySelector('input[name*="otp" i], input[placeholder*="otp" i]') as HTMLElement | null;
@@ -250,21 +263,8 @@ export async function detectPortalGate(page: Page): Promise<PortalGate> {
     })
     .catch(() => ({ hasLoginForm: false, hasActiveFormOrPortalContent: false }));
 
-  const title = await page.title().catch(() => '');
-  const bodyTextSample = await page
-    .evaluate(() => (document.body?.innerText ?? '').slice(0, 2000))
-    .catch(() => '');
-
-  return classifyPortalSignals({
-    url: page.url(),
-    title,
-    bodyTextSample,
-    hasVisibleCaptchaIframe,
-    hasAnyCaptchaIframe,
-    hasCaptchaTokenField,
-    hasLoginForm: pageState.hasLoginForm,
-    hasActiveFormOrPortalContent: pageState.hasActiveFormOrPortalContent,
-  });
+  const [captchaSignals, loginSignals] = await Promise.all([captcha, login]);
+  return classifyPortalSignals({ url: page.url(), ...captchaSignals, ...loginSignals });
 }
 
 /** Passively checks whether a user-solved CAPTCHA token has appeared or the page navigated. */
