@@ -24,11 +24,10 @@ interface PlatformBadgeProps {
 
 export function PlatformBadge({ platform, size = 'md' }: PlatformBadgeProps) {
   const mono = PLATFORM_MONO[platform];
-  const dims = size === 'sm' ? 'h-7 w-7 text-[11px] rounded-[8px]' : 'h-9 w-9 text-[12px] rounded-[10px]';
 
   return (
     <div
-      className={`flex shrink-0 items-center justify-center bg-[#EAF1FF] font-bold tracking-tight text-[#204887] ${dims}`}
+      className={`ap-mono ap-mono-plain ${size === 'sm' ? 'ap-mono-sm' : ''} ${mono.length > 2 ? '!text-xs' : ''}`}
       aria-hidden="true"
     >
       {mono === 'in' && platform === 'indeed' ? 'i' : mono}

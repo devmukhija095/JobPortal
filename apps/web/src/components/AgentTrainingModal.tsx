@@ -103,21 +103,21 @@ export function AgentTrainingModal({
   };
 
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center bg-[#0F1B30]/45 p-4">
+    <div className="fixed inset-0 z-50 flex items-center justify-center ap-veil p-4">
       <div
         role="dialog"
         aria-modal="true"
         aria-label="Trained Q&A answers"
-        className="w-full max-w-2xl overflow-hidden rounded-[14px] border border-[#DEE5F0] bg-white shadow-2xl"
+        className="ap-sheet w-full max-w-2xl overflow-hidden"
       >
-        <div className="flex items-center justify-between bg-[#183462] px-5 py-3.5 text-white">
+        <div className="flex items-center justify-between border-b border-line px-5 py-4">
           <div className="flex items-center gap-2.5">
-            <div className="flex h-8 w-8 items-center justify-center rounded-[8px] bg-white/15">
-              <BookOpenCheck className="h-4 w-4 text-[#85B2F9]" />
+            <div className="flex h-8 w-8 shrink-0 items-center justify-center rounded-full bg-peach">
+              <BookOpenCheck className="h-4 w-4 text-link" />
             </div>
             <div>
-              <h2 className="text-[14.5px] font-semibold">Trained answers (Q&amp;A memory)</h2>
-              <p className="text-[11.5px] text-[#D3E1FA]">
+              <h2 className="text-base font-semibold">Trained answers (Q&amp;A memory)</h2>
+              <p className="text-xs text-muted">
                 Save recurring answers so the agent fills them accurately instead of asking again.
               </p>
             </div>
@@ -125,7 +125,7 @@ export function AgentTrainingModal({
           <button
             type="button"
             onClick={onClose}
-            className="rounded-[8px] p-1 text-[#D3E1FA] hover:bg-white/15 hover:text-white"
+            className="ap-round"
             aria-label="Close trained answers modal"
           >
             <X className="h-4 w-4" />
@@ -134,14 +134,14 @@ export function AgentTrainingModal({
 
         <div className="ap-scroll max-h-[75vh] space-y-4 overflow-y-auto p-5">
           {error && (
-            <div role="alert" className="rounded-[10px] border border-[#B42318]/20 bg-[#FEF3F2] px-3 py-2 text-[12px] text-[#B42318]">
+            <div role="alert" className="rounded-[16px] border border-bad-ink/20 bg-bad px-3 py-2 text-xs text-bad-ink">
               {error}
             </div>
           )}
 
-          <div className="rounded-[12px] border border-[#DCE8FF] bg-[#EAF1FF] p-3">
-            <div className="mb-2 flex items-center gap-1.5 text-[11.5px] font-semibold text-[#173566]">
-              <Sparkles className="h-3.5 w-3.5 text-[#204887]" />
+          <div className="rounded-[18px] border border-line bg-peach p-3">
+            <div className="mb-2 flex items-center gap-1.5 text-xs font-semibold text-ink">
+              <Sparkles className="h-3.5 w-3.5 text-nav" />
               <span>Quick presets</span>
             </div>
             <div className="flex flex-wrap gap-1.5">
@@ -151,7 +151,7 @@ export function AgentTrainingModal({
                   type="button"
                   disabled={saving}
                   onClick={() => void handleAddPreset(p.pattern, p.answer)}
-                  className="inline-flex items-center gap-1 rounded-[7px] border border-[#C6D0E0] bg-white px-2.5 py-1 text-[11.5px] font-semibold text-[#173566] hover:border-[#204887] hover:bg-[#DCE8FF] disabled:opacity-50"
+                  className="ap-btn ap-btn-sm ap-btn-secondary"
                 >
                   <Plus className="h-3 w-3" />
                   <span>{p.label}</span>
@@ -162,7 +162,7 @@ export function AgentTrainingModal({
                   type="button"
                   disabled={saving}
                   onClick={() => void handleAddPreset('earliest join, joining', defaultNoticePeriod)}
-                  className="inline-flex items-center gap-1 rounded-[7px] border border-[#C6D0E0] bg-white px-2.5 py-1 text-[11.5px] font-semibold text-[#173566] hover:border-[#204887] hover:bg-[#DCE8FF] disabled:opacity-50"
+                  className="ap-btn ap-btn-sm ap-btn-secondary"
                 >
                   <Plus className="h-3 w-3" />
                   <span>Joining time -&gt; {defaultNoticePeriod}</span>
@@ -171,9 +171,9 @@ export function AgentTrainingModal({
             </div>
           </div>
 
-          <form onSubmit={handleSaveRule} className="grid grid-cols-1 gap-2.5 rounded-[12px] border border-[#DEE5F0] bg-[#F7F9FD] p-3 sm:grid-cols-12">
+          <form onSubmit={handleSaveRule} className="grid grid-cols-1 gap-2.5 rounded-[18px] border border-line bg-well p-3 sm:grid-cols-12">
             <div className="sm:col-span-5">
-              <label htmlFor="train-pattern" className="mb-1 block text-[12px] font-semibold text-[#45536B]">
+              <label htmlFor="train-pattern" className="mb-1 block text-xs font-semibold text-nav">
                 When question contains
               </label>
               <input
@@ -186,7 +186,7 @@ export function AgentTrainingModal({
               />
             </div>
             <div className="sm:col-span-5">
-              <label htmlFor="train-answer" className="mb-1 block text-[12px] font-semibold text-[#45536B]">
+              <label htmlFor="train-answer" className="mb-1 block text-xs font-semibold text-nav">
                 Answer
               </label>
               <input
@@ -210,17 +210,17 @@ export function AgentTrainingModal({
           </form>
 
           <div>
-            <div className="mb-2 flex flex-wrap items-center justify-between gap-2 text-[12.5px] font-semibold text-[#0F1B30]">
+            <div className="mb-2 flex flex-wrap items-center justify-between gap-2 text-xs font-semibold text-ink">
               <span>Saved answers ({rules.length})</span>
-              <span className="text-[11.5px] font-normal text-[#55627A]">
-                Tip: in chat type <code className="rounded bg-[#EEF2F8] px-1 py-0.5 text-[#173566]">train: sponsorship -&gt; No</code>
+              <span className="text-xs font-normal text-muted">
+                Tip: in chat type <code className="rounded bg-soft px-1 py-0.5 text-ink">train: sponsorship -&gt; No</code>
               </span>
             </div>
 
             {loading ? (
-              <p className="py-4 text-center text-[12px] text-[#55627A]">Loading saved answers…</p>
+              <p className="py-4 text-center text-xs text-muted">Loading saved answers…</p>
             ) : rules.length === 0 ? (
-              <div className="rounded-[10px] border border-dashed border-[#C6D0E0] px-4 py-6 text-center text-[12px] text-[#55627A]">
+              <div className="rounded-[16px] border border-dashed border-line-strong px-4 py-6 text-center text-xs text-muted">
                 No custom answers saved yet. Add one above or answer a paused question in the Agent.
               </div>
             ) : (
@@ -228,34 +228,34 @@ export function AgentTrainingModal({
                 {rules.map((r) => (
                   <div
                     key={r.id}
-                    className="flex items-center justify-between gap-3 rounded-[10px] border border-[#DEE5F0] bg-white px-3.5 py-2.5"
+                    className="flex items-center justify-between gap-3 rounded-[16px] border border-line bg-white px-3.5 py-2.5"
                   >
                     <div className="min-w-0 flex-1">
                       <div className="flex flex-wrap items-center gap-2">
-                        <span className="truncate text-[12.5px] font-semibold text-[#0F1B30]">
+                        <span className="truncate text-xs font-semibold text-ink">
                           &ldquo;{r.questionPattern}&rdquo;
                         </span>
                         <span
-                          className={`rounded-[6px] px-1.5 py-0.5 text-[11px] font-semibold capitalize ${
+                          className={`rounded-full px-1.5 py-0.5 text-xs font-semibold capitalize ${
                             r.category === 'learned'
-                              ? 'bg-[#DCE8FF] text-[#173566]'
-                              : 'bg-[#EEF2F8] text-[#55627A]'
+                              ? 'bg-ok text-ok-ink'
+                              : 'bg-soft text-muted'
                           }`}
                         >
                           {r.category}
                         </span>
                         {r.hitCount > 0 && (
-                          <span className="text-[11px] text-[#55627A]">Used {r.hitCount}×</span>
+                          <span className="text-xs text-muted">Used {r.hitCount}×</span>
                         )}
                       </div>
-                      <p className="mt-0.5 truncate text-[12px] font-medium text-[#204887]">
+                      <p className="mt-0.5 truncate text-xs font-medium text-link">
                         → {r.answer}
                       </p>
                     </div>
                     <button
                       type="button"
                       onClick={() => void handleDelete(r.id)}
-                      className="rounded-[7px] p-1.5 text-[#55627A] hover:bg-[#FEF3F2] hover:text-[#B42318]"
+                      className="rounded-full p-2.5 text-muted hover:bg-bad hover:text-bad-ink"
                       aria-label={`Delete rule ${r.questionPattern}`}
                     >
                       <Trash2 className="h-3.5 w-3.5" />

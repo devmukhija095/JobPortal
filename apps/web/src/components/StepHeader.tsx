@@ -1,15 +1,6 @@
-import {
-  Bot,
-  Compass,
-  LayoutDashboard,
-  ListChecks,
-  LogOut,
-  Mail,
-  Settings2,
-  UserCircle2,
-} from 'lucide-react';
-import type { ReactNode } from 'react';
-import { NavLink } from 'react-router-dom';
+import { Bell, Compass, Home, ListChecks, LogOut, Mail, MoreHorizontal, Navigation, Settings2, UserRound } from 'lucide-react';
+import { useState, type ReactNode } from 'react';
+import { Link, NavLink } from 'react-router-dom';
 import type { PlatformName } from '../types';
 import { BrandLockup } from './BrandMark';
 
@@ -37,6 +28,18 @@ interface AppShellProps {
   children: ReactNode;
 }
 
+interface NavItem {
+  id: AppStep;
+  to: string;
+  label: string;
+  short?: string;
+  badge?: number;
+  icon: typeof Home;
+}
+
+/** Items that stay in the bar at the bottom on a phone. The rest sit under More. */
+const PHONE_BAR: AppStep[] = ['dashboard', 'agent', 'queue', 'outreach'];
+
 export function StepHeader({
   email,
   fullName,
@@ -47,34 +50,19 @@ export function StepHeader({
   onLogout,
   children,
 }: AppShellProps) {
-  const navItems: Array<{
-    id: AppStep;
-    to: string;
-    label: string;
-    badge?: number;
-    icon: typeof UserCircle2;
-    readyDot?: boolean;
-  }> = [
-    { id: 'dashboard', to: '/dashboard', label: 'Dashboard', icon: LayoutDashboard },
-    {
-      id: 'agent',
-      to: '/agent',
-      label: 'Agent',
-      badge: waitingCount > 0 ? waitingCount : undefined,
-      icon: Bot,
-    },
-    { id: 'queue', to: '/queue', label: 'Job queue', icon: ListChecks },
-    {
-      id: 'outreach',
-      to: '/outreach',
-      label: 'Outreach',
-      badge: draftsCount > 0 ? draftsCount : undefined,
-      icon: Mail,
-    },
+  const [moreOpen, setMoreOpen] = useState(false);
+
+  const items: NavItem[] = [
+    { id: 'dashboard', to: '/dashboard', label: 'Dashboard', short: 'Home', icon: Home },
+    { id: 'agent', to: '/agent', label: 'Agent', badge: waitingCount || undefined, icon: Navigation },
+    { id: 'queue', to: '/queue', label: 'Job queue', short: 'Queue', icon: ListChecks },
+    { id: 'outreach', to: '/outreach', label: 'Outreach', badge: draftsCount || undefined, icon: Mail },
     { id: 'platforms', to: '/platforms', label: 'Job sites', icon: Compass },
-    { id: 'profile', to: '/profile', label: 'Profile', icon: UserCircle2, readyDot: profileReady },
+    { id: 'profile', to: '/profile', label: 'Profile', icon: UserRound },
     { id: 'settings', to: '/settings', label: 'Settings', icon: Settings2 },
   ];
+  const isActive = (id: AppStep) => activeStep === id || (id === 'agent' && activeStep === 'workspace');
+  const moreItems = items.filter((item) => !PHONE_BAR.includes(item.id));
 
   const displayName = fullName?.trim() || email.split('@')[0] || 'Account';
   const initials = displayName
@@ -84,98 +72,116 @@ export function StepHeader({
     .map((part) => part[0]?.toUpperCase() ?? '')
     .join('');
 
+  const waitingLabel = waitingCount > 0 ? `${waitingCount} waiting for you` : 'Nothing is waiting for you';
+  const bell = (
+    <Link to="/dashboard" className="ap-round ap-round-coral" aria-label={waitingLabel} title={waitingLabel}>
+      <Bell className="h-[19px] w-[19px]" strokeWidth={1.8} />
+      {waitingCount > 0 && <span className="ap-round-count">{waitingCount}</span>}
+    </Link>
+  );
+
   return (
-    <div className="flex min-h-screen flex-col bg-[#F7F9FD] text-[#0F1B30] min-[861px]:flex-row">
+    <div className="ap-shell">
       <a
         href="#main-content"
-        className="sr-only focus:not-sr-only focus:fixed focus:left-3 focus:top-3 focus:z-50 focus:rounded-[9px] focus:bg-[#204887] focus:px-3 focus:py-2 focus:text-[13px] focus:font-semibold focus:text-white"
+        className="ap-btn ap-btn-primary sr-only focus:not-sr-only focus:fixed focus:left-6 focus:top-6 focus:z-50"
       >
         Skip to content
       </a>
 
-      {/* Persistent Left Sidebar (desktop >= 861px) / Scrollable Top Bar (mobile < 861px) */}
-      <aside className="flex shrink-0 flex-col gap-3 border-b border-[#DEE5F0] bg-white px-3.5 py-3 min-[861px]:sticky min-[861px]:top-0 min-[861px]:h-screen min-[861px]:w-[196px] min-[861px]:gap-5 min-[861px]:overflow-y-auto min-[861px]:border-b-0 min-[861px]:border-r min-[861px]:px-3 min-[861px]:py-4 min-[1181px]:w-[212px]">
-        <div className="flex items-center justify-between gap-2 px-1 min-[861px]:px-2">
-          <NavLink
-            to="/dashboard"
-            data-app-header-logo
-            className="inline-flex shrink-0 items-center transition-opacity hover:opacity-85"
-          >
-            <BrandLockup tone="light" size="sm" />
-          </NavLink>
-          <button
-            type="button"
-            onClick={onLogout}
-            className="inline-flex items-center gap-1 rounded-[8px] px-2 py-1 text-[12px] font-medium text-[#204887] hover:bg-[#F1F5FC] min-[861px]:hidden"
-          >
-            <LogOut className="h-3.5 w-3.5" />
-            Sign out
-          </button>
-        </div>
+      <aside className="ap-aside">
+        <NavLink to="/dashboard" className="px-2" aria-label="ApplyPilot, go to the dashboard">
+          <BrandLockup />
+        </NavLink>
 
-        <nav
-          aria-label="Main"
-          className="flex gap-1 overflow-x-auto [scrollbar-width:none] min-[861px]:flex-col min-[861px]:gap-0.5"
-        >
-          {navItems.map((item) => {
+        <nav aria-label="Main" className="ap-nav">
+          {items.map((item) => {
             const Icon = item.icon;
-            const isActive =
-              activeStep === item.id ||
-              (item.id === 'agent' && activeStep === 'workspace');
             return (
-              <NavLink
-                key={item.id}
-                to={item.to}
-                className={`flex min-h-[36px] shrink-0 items-center gap-2.5 whitespace-nowrap rounded-[9px] px-2.5 text-[13px] transition-colors ${
-                  isActive
-                    ? 'bg-[#EAF1FF] font-semibold text-[#204887]'
-                    : 'font-medium text-[#45536B] hover:bg-[#F1F5FC] hover:text-[#0F1B30]'
-                }`}
-              >
-                <Icon className="h-[17px] w-[17px] shrink-0" strokeWidth={1.8} />
+              <NavLink key={item.id} to={item.to} className={isActive(item.id) ? 'on' : ''}>
+                <span className="ap-nav-i">
+                  <Icon className="h-[19px] w-[19px]" strokeWidth={1.8} />
+                </span>
                 <span>{item.label}</span>
-                {item.badge !== undefined && (
-                  <span className="ml-auto min-w-[20px] rounded-full bg-[#204887] px-1.5 py-0.5 text-center text-[11px] font-semibold leading-none text-white tabular-nums">
-                    {item.badge}
-                  </span>
-                )}
-                {item.readyDot !== undefined && item.badge === undefined && (
-                  <span
-                    title={item.readyDot ? 'Profile ready' : 'Finish profile setup'}
-                    className={`ml-auto h-2 w-2 shrink-0 rounded-full ${
-                      item.readyDot ? 'bg-[#204887]' : 'bg-[#7D8AA1]'
-                    }`}
-                  />
+                {item.badge !== undefined && <span className="ap-count ml-auto">{item.badge}</span>}
+                {item.id === 'profile' && !profileReady && (
+                  <span className="ap-chip ml-auto bg-need text-need-ink">Finish</span>
                 )}
               </NavLink>
             );
           })}
         </nav>
 
-        <div className="mt-auto hidden items-center gap-2.5 border-t border-[#DEE5F0] px-2 pt-3 min-[861px]:flex">
-          <span
-            aria-hidden="true"
-            className="grid h-8 w-8 shrink-0 place-items-center rounded-full bg-[#DCE8FF] text-[11.5px] font-semibold text-[#173566]"
-          >
+        <div className="mt-auto flex min-w-0 items-center gap-[11px] px-2">
+          <span aria-hidden="true" className="ap-avatar">
             {initials || 'AP'}
           </span>
-          <div className="min-w-0 flex-1 leading-tight">
-            <div className="truncate text-[12.5px] font-semibold text-[#0F1B30]">{displayName}</div>
-            <button
-              type="button"
-              onClick={onLogout}
-              className="mt-0.5 text-[11.5px] font-semibold text-[#204887] underline underline-offset-2 hover:text-[#173566]"
-            >
-              Sign out
-            </button>
-          </div>
+          <span className="min-w-0 truncate font-semibold" title={displayName}>
+            {displayName}
+          </span>
+        </div>
+        <div className="flex gap-2.5 px-2">
+          {bell}
+          <Link to="/profile" className="ap-round ap-round-sky" aria-label="Your profile" title="Your profile">
+            <UserRound className="h-[19px] w-[19px]" strokeWidth={1.8} />
+          </Link>
+          <button type="button" onClick={onLogout} className="ap-round" aria-label="Sign out" title="Sign out">
+            <LogOut className="h-[18px] w-[18px]" strokeWidth={1.8} />
+          </button>
         </div>
       </aside>
 
-      {/* Main Content */}
-      <main id="main-content" className="min-w-0 flex-1 px-4 py-4 min-[861px]:px-6 min-[861px]:py-5">
-        <div className="mx-auto w-full max-w-[1200px]">{children}</div>
+      <div className="ap-mtop">
+        <NavLink to="/dashboard" aria-label="ApplyPilot, go to the dashboard">
+          <BrandLockup size={32} />
+        </NavLink>
+        {bell}
+      </div>
+
+      <main id="main-content" tabIndex={-1} className="ap-main focus:outline-none">
+        <div>{children}</div>
       </main>
+
+      <nav aria-label="Main, phone" className="ap-dock">
+        {items
+          .filter((item) => PHONE_BAR.includes(item.id))
+          .map((item) => {
+            const Icon = item.icon;
+            return (
+              <NavLink
+                key={item.id}
+                to={item.to}
+                onClick={() => setMoreOpen(false)}
+                className={isActive(item.id) ? 'on' : ''}
+              >
+                <Icon className="h-5 w-5" strokeWidth={1.8} />
+                <span>{item.short ?? item.label}</span>
+                {item.badge !== undefined && <span className="ap-count">{item.badge}</span>}
+              </NavLink>
+            );
+          })}
+        <button
+          type="button"
+          aria-expanded={moreOpen}
+          onClick={() => setMoreOpen((open) => !open)}
+          className={moreItems.some((item) => isActive(item.id)) ? 'on' : ''}
+        >
+          <MoreHorizontal className="h-5 w-5" strokeWidth={1.8} />
+          <span>More</span>
+        </button>
+        {moreOpen && (
+          <div className="ap-menu absolute bottom-[78px] right-0 w-[210px]">
+            {moreItems.map((item) => (
+              <NavLink key={item.id} to={item.to} onClick={() => setMoreOpen(false)} className="ap-menu-item">
+                {item.label}
+              </NavLink>
+            ))}
+            <button type="button" onClick={onLogout} className="ap-menu-item">
+              Sign out
+            </button>
+          </div>
+        )}
+      </nav>
     </div>
   );
 }

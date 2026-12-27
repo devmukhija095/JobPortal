@@ -19,6 +19,7 @@ import { PlatformBadge } from '../components/PlatformBadge';
 import type {
   CandidateProfile,
   JobOpening,
+  JobStatus,
   PlatformName,
   PlatformSummary,
   RunnerStateSnapshot,
@@ -60,6 +61,14 @@ function playAttentionTone() {
   }
 }
 
+const BOARD_COLUMNS: Array<{ title: string; statuses: JobStatus[] }> = [
+  { title: 'Queued', statuses: ['saved', 'queued'] },
+  { title: 'Applying', statuses: ['applying'] },
+  { title: 'Needs you', statuses: ['waiting_captcha', 'waiting_login', 'waiting_review', 'needs_confirmation'] },
+  { title: 'Applied', statuses: ['applied'] },
+  { title: 'Not sent', statuses: ['skipped', 'failed'] },
+];
+
 export function WorkspacePage({
   platform,
   filterSite = 'all',
@@ -96,6 +105,7 @@ export function WorkspacePage({
   const [jobs, setJobs] = useState<JobOpening[]>([]);
   const [selectedIds, setSelectedIds] = useState<Set<string>>(new Set());
   const [filter, setFilter] = useState<'all' | 'queued' | 'human' | 'applied' | 'other'>('all');
+  const [view, setView] = useState<'list' | 'board'>('list');
   const [tableSearch, setTableSearch] = useState('');
   const [addTab, setAddTab] = useState<'search' | 'manual' | 'csv'>(
     supportsSearch ? 'search' : 'manual',
@@ -372,12 +382,12 @@ export function WorkspacePage({
   return (
     <div className="gp-animate-fade-up space-y-3.5">
       {/* Header */}
-      <header className="flex flex-wrap items-center justify-between gap-2.5">
+      <header className="ap-page-head">
         <div>
-          <h1 className="text-[21px] font-semibold tracking-tight text-[#0F1B30] sm:text-[22px]">
+          <h1>
             Job queue
           </h1>
-          <p className="mt-0.5 text-[12.5px] text-[#55627A]">
+          <p>
             {counts.queued} queued · {counts.human} waiting · {counts.applied} applied
           </p>
         </div>
@@ -392,7 +402,7 @@ export function WorkspacePage({
               if (onChangeFilterSite) onChangeFilterSite(val);
               if (val !== 'all') onChangePlatform(val);
             }}
-            className="ap-field w-auto min-w-[150px] text-[12.5px] font-medium"
+            className="ap-field w-auto min-w-[150px] text-xs font-medium"
           >
             <option value="all">All job sites</option>
             {platforms.map((p) => (
@@ -422,19 +432,19 @@ export function WorkspacePage({
       </header>
 
       {error && (
-        <div role="alert" className="rounded-[10px] border border-[#B42318]/20 bg-[#FEF3F2] px-3.5 py-2.5 text-[12.5px] font-medium text-[#B42318]">
+        <div role="alert" className="rounded-[16px] border border-bad-ink/20 bg-bad px-3.5 py-2.5 text-xs font-medium text-bad-ink">
           {error}
         </div>
       )}
       {notice && (
-        <div className="rounded-[10px] border border-[#DCE8FF] bg-[#EAF1FF] px-3.5 py-2.5 text-[12.5px] font-medium text-[#173566]">
+        <div className="rounded-[16px] border border-line bg-peach px-3.5 py-2.5 text-xs font-medium text-link">
           {notice}
         </div>
       )}
 
       {multiSiteChoice && (
-        <div className="rounded-[12px] border border-[#204887]/35 bg-[#EAF1FF] p-3.5 text-[12.5px]">
-          <div className="font-semibold text-[#0F1B30]">
+        <div className="rounded-[18px] border border-pri-line bg-peach p-3.5 text-xs">
+          <div className="font-semibold text-ink">
             Selected jobs span multiple sites. Pick which site to start with:
           </div>
           <div className="mt-2.5 flex flex-wrap gap-2">
@@ -443,7 +453,7 @@ export function WorkspacePage({
                 key={site}
                 type="button"
                 onClick={() => void launchSiteJobs(site, ids)}
-                className="ap-btn ap-btn-primary min-h-[30px] text-[12px] capitalize"
+                className="ap-btn ap-btn-primary ap-btn-sm capitalize"
               >
                 {site.replace(/_/g, ' ')} ({ids.length})
               </button>
@@ -451,7 +461,7 @@ export function WorkspacePage({
             <button
               type="button"
               onClick={() => setMultiSiteChoice(null)}
-              className="ap-btn ap-btn-secondary min-h-[30px] text-[12px]"
+              className="ap-btn ap-btn-secondary ap-btn-sm"
             >
               Cancel
             </button>
@@ -460,27 +470,27 @@ export function WorkspacePage({
       )}
 
       {runnerState.pauseReason && (
-        <div className="rounded-[12px] border border-[#204887]/35 bg-[#EAF1FF] p-4">
+        <div className="ap-gate p-4">
           <div className="flex flex-wrap items-start justify-between gap-3">
             <div className="flex items-start gap-2.5">
-              <div className="flex h-8 w-8 shrink-0 items-center justify-center rounded-[8px] bg-[#DCE8FF] text-[#204887]">
+              <div className="flex h-8 w-8 shrink-0 items-center justify-center rounded-full bg-white/80 text-link">
                 <AlertTriangle className="h-4 w-4" />
               </div>
               <div>
-                <h2 className="text-[13.5px] font-semibold text-[#0F1B30]">
+                <h2 className="text-sm font-semibold text-ink">
                   {runnerState.pauseReason === 'captcha'
                     ? 'Solve the CAPTCHA to continue'
                     : runnerState.pauseReason === 'login'
                       ? 'Sign in required in browser'
                       : 'Ready to check before sending'}
                 </h2>
-                <p className="mt-0.5 text-[12px] text-[#45536B]">{runnerState.pauseMessage}</p>
+                <p className="mt-0.5 text-xs text-nav">{runnerState.pauseMessage}</p>
                 {runnerState.currentJob && (
                   <a
                     href={runnerState.currentJob.jobUrl}
                     target="_blank"
                     rel="noreferrer"
-                    className="mt-1 inline-flex items-center gap-1 text-[12px] font-semibold text-[#204887] underline"
+                    className="mt-1 inline-flex items-center gap-1 text-xs font-semibold text-link underline"
                   >
                     <span>{runnerState.currentJob.title}</span>
                     <ExternalLink className="h-3 w-3" />
@@ -517,19 +527,66 @@ export function WorkspacePage({
         </div>
       )}
 
-      <div className="grid items-start gap-3.5 lg:grid-cols-12">
+      <div className="ap-tabs" role="group" aria-label="Show the queue as">
+        <button type="button" aria-pressed={view === 'list'} onClick={() => setView('list')} className="ap-tab">
+          List
+        </button>
+        <button type="button" aria-pressed={view === 'board'} onClick={() => setView('board')} className="ap-tab">
+          Board
+        </button>
+      </div>
+
+      {view === 'board' && (
+        <div className="ap-scroll overflow-x-auto pb-2">
+          <div className="grid min-w-[1000px] grid-cols-5 items-start gap-3">
+            {BOARD_COLUMNS.map((column) => {
+              const inColumn = jobs.filter((j) => column.statuses.includes(j.status));
+              return (
+                <section key={column.title} className="ap-card space-y-2.5 p-3" aria-label={column.title}>
+                  <h2 className="flex items-center justify-between gap-2 px-1 font-semibold">
+                    {column.title}
+                    <span className="ap-count">{inColumn.length}</span>
+                  </h2>
+                  {inColumn.map((job) => (
+                    <button
+                      key={job.id}
+                      type="button"
+                      onClick={() => navigate(`/platform/${job.platform}`)}
+                      className={`w-full space-y-2.5 rounded-[14px] border bg-white/80 p-3 text-left hover:bg-white ${
+                        column.title === 'Needs you' ? 'border-pri' : 'border-transparent'
+                      }`}
+                    >
+                      <span className="flex items-center gap-2.5">
+                        <PlatformBadge platform={job.platform} size="sm" />
+                        <span className="min-w-0">
+                          <b className="block truncate font-semibold">{job.company || 'Company'}</b>
+                          <span className="line-clamp-2 text-xs text-muted">{job.title}</span>
+                        </span>
+                      </span>
+                      <StatusChip status={job.status} />
+                    </button>
+                  ))}
+                  {inColumn.length === 0 && <p className="px-1 pb-1 text-xs text-muted">None</p>}
+                </section>
+              );
+            })}
+          </div>
+        </div>
+      )}
+
+      <div className={view === 'list' ? 'grid items-start gap-3.5 xl:grid-cols-12' : 'hidden'}>
         {/* Left Add & Run panel */}
-        <div className="space-y-3.5 lg:col-span-4">
+        <div className="grid items-start gap-3.5 md:grid-cols-2 xl:col-span-4 xl:grid-cols-1">
           <div className="ap-card space-y-3 p-4">
             <div>
-              <label htmlFor="queue-add-site" className="mb-1 block text-[12px] font-semibold text-[#45536B]">
+              <label htmlFor="queue-add-site" className="mb-1 block text-xs font-semibold text-nav">
                 Add jobs for site
               </label>
               <select
                 id="queue-add-site"
                 value={targetPlatform}
                 onChange={(e) => setTargetPlatform(e.target.value as PlatformName)}
-                className="ap-field text-[12.5px]"
+                className="ap-field text-xs"
               >
                 {platforms.map((p) => (
                   <option key={p.platform} value={p.platform}>
@@ -539,7 +596,7 @@ export function WorkspacePage({
               </select>
             </div>
 
-            <div className="flex gap-1 rounded-[9px] bg-[#F1F5FC] p-0.5 text-[12px] font-semibold">
+            <div className="ap-tabs !flex">
               {(
                 [
                   { id: 'search', label: 'Search' },
@@ -553,9 +610,8 @@ export function WorkspacePage({
                     key={tab.id}
                     type="button"
                     onClick={() => setAddTab(tab.id)}
-                    className={`flex-1 rounded-[7px] py-1.5 transition-colors ${
-                      active ? 'bg-white text-[#204887] shadow-2xs' : 'text-[#55627A] hover:text-[#0F1B30]'
-                    }`}
+                    aria-pressed={active}
+                    className="ap-tab ap-tab-sm flex-1 justify-center"
                   >
                     {tab.label}
                   </button>
@@ -564,15 +620,15 @@ export function WorkspacePage({
             </div>
 
             {addTab === 'search' && !supportsSearch && (
-              <div className="space-y-2.5 rounded-[10px] border border-[#DEE5F0] bg-[#F7F9FD] p-3 text-[12px] text-[#45536B]">
+              <div className="space-y-2.5 rounded-[16px] border border-line bg-well p-3 text-xs text-nav">
                 <p>
-                  <strong className="text-[#0F1B30]">{platformLabel}</strong> uses direct links or CSV rows.
+                  <strong className="text-ink">{platformLabel}</strong> uses direct links or CSV rows.
                 </p>
                 <div className="flex gap-2">
-                  <button type="button" onClick={() => setAddTab('manual')} className="ap-btn ap-btn-primary min-h-[30px] text-[12px]">
+                  <button type="button" onClick={() => setAddTab('manual')} className="ap-btn ap-btn-primary ap-btn-sm">
                     Add link
                   </button>
-                  <button type="button" onClick={() => setAddTab('csv')} className="ap-btn ap-btn-secondary min-h-[30px] text-[12px]">
+                  <button type="button" onClick={() => setAddTab('csv')} className="ap-btn ap-btn-secondary ap-btn-sm">
                     CSV import
                   </button>
                 </div>
@@ -582,7 +638,7 @@ export function WorkspacePage({
             {addTab === 'search' && supportsSearch && (
               <form onSubmit={handleSearchJobs} className="space-y-2.5">
                 <div>
-                  <label htmlFor="q-search-role" className="mb-1 block text-[12px] font-medium text-[#45536B]">
+                  <label htmlFor="q-search-role" className="mb-1 block text-xs font-medium text-nav">
                     Role or keywords
                   </label>
                   <input
@@ -596,7 +652,7 @@ export function WorkspacePage({
                   />
                 </div>
                 <div>
-                  <label htmlFor="q-search-loc" className="mb-1 block text-[12px] font-medium text-[#45536B]">
+                  <label htmlFor="q-search-loc" className="mb-1 block text-xs font-medium text-nav">
                     Location
                   </label>
                   <input
@@ -631,12 +687,12 @@ export function WorkspacePage({
 
             {addTab === 'csv' && (
               <form onSubmit={handleImportCsv} className="space-y-2.5">
-                <label className="ap-btn ap-btn-secondary w-fit cursor-pointer min-h-[30px] text-[12px]">
-                  <FileSpreadsheet className="h-3.5 w-3.5 text-[#204887]" />
+                <label className="ap-btn ap-btn-secondary w-fit cursor-pointer ap-btn-sm">
+                  <FileSpreadsheet className="h-3.5 w-3.5 text-nav" />
                   <span>Load .csv file</span>
                   <input type="file" accept=".csv,text/csv" onChange={handleCsvFilePick} className="hidden" />
                 </label>
-                <textarea rows={5} required value={csvText} onChange={(e) => setCsvText(e.target.value)} aria-label="CSV rows" className="ap-field font-mono text-[11.5px]" />
+                <textarea rows={5} required value={csvText} onChange={(e) => setCsvText(e.target.value)} aria-label="CSV rows" className="ap-field font-mono text-xs" />
                 <button type="submit" className="ap-btn ap-btn-primary w-full">
                   <FileSpreadsheet className="h-3.5 w-3.5" />
                   <span>Import CSV</span>
@@ -647,28 +703,28 @@ export function WorkspacePage({
 
           <div className="ap-card space-y-3 p-4">
             <div className="flex items-center justify-between gap-2">
-              <h2 className="text-[14px] font-semibold text-[#0F1B30]">Run queued jobs</h2>
+              <h2 className="text-base font-semibold text-ink">Run queued jobs</h2>
               {runnerState.run && <StatusChip status={runnerState.run.status} />}
             </div>
-            <p className="text-[12px] text-[#55627A]">
-              Up to <strong className="text-[#0F1B30]">{maxParallelJobs}</strong> job{maxParallelJobs === 1 ? '' : 's'} at the same time. Always stops before final submit for your review.
+            <p className="text-xs text-muted">
+              Up to <strong className="text-ink">{maxParallelJobs}</strong> job{maxParallelJobs === 1 ? '' : 's'} at the same time. Always stops before final submit for your review.
             </p>
 
             {runnerState.run && runnerState.run.totalJobs > 0 && (
               <div>
-                <div className="flex justify-between text-[11.5px] font-semibold text-[#45536B] tabular-nums">
+                <div className="flex justify-between text-xs font-semibold text-nav tabular-nums">
                   <span>
                     {runnerState.run.completedJobs}/{runnerState.run.totalJobs}
                   </span>
-                  <span className="text-[#204887]">{runPct}%</span>
+                  <span className="text-link">{runPct}%</span>
                 </div>
-                <div className="mt-1 h-1.5 w-full overflow-hidden rounded-full bg-[#EEF2F8]">
-                  <div className="h-full rounded-full bg-[#204887] transition-all" style={{ width: `${runPct}%` }} />
+                <div className="mt-1 h-1.5 w-full overflow-hidden rounded-full bg-soft">
+                  <div className="h-full rounded-full bg-pri transition-all" style={{ width: `${runPct}%` }} />
                 </div>
               </div>
             )}
 
-            <label className="flex items-center justify-between gap-2 text-[12px] font-medium text-[#45536B]">
+            <label className="flex items-center justify-between gap-2 text-xs font-medium text-nav">
               <span>Delay between waves (sec)</span>
               <input
                 type="number"
@@ -676,12 +732,12 @@ export function WorkspacePage({
                 max={120}
                 value={delaySeconds}
                 onChange={(e) => setDelaySeconds(Number(e.target.value) || 10)}
-                className="ap-field w-20 text-right text-[12px]"
+                className="ap-field w-20 text-right text-xs"
               />
             </label>
 
             {isRunActive ? (
-              <button type="button" onClick={() => void api.stopRun()} className="ap-btn ap-btn-secondary w-full border-[#B42318]/30 text-[#B42318]">
+              <button type="button" onClick={() => void api.stopRun()} className="ap-btn ap-btn-secondary w-full border-bad-ink/30 text-bad-ink">
                 <Square className="h-3.5 w-3.5" />
                 <span>Stop active run</span>
               </button>
@@ -704,12 +760,12 @@ export function WorkspacePage({
             )}
 
             {runnerState.events.length > 0 && (
-              <div className="ap-scroll max-h-44 space-y-1 overflow-y-auto rounded-[10px] bg-[#183462] p-3 font-mono text-[11px] text-[#EAF1FF]">
+              <div className="ap-scroll max-h-44 space-y-1 overflow-y-auto rounded-[16px] bg-well p-3 text-xs text-muted">
                 {runnerState.events
                   .slice()
                   .reverse()
                   .map((evt) => (
-                    <div key={evt.id} className={evt.level === 'error' ? 'text-[#FECACA]' : 'text-[#D3E1FA]'}>
+                    <div key={evt.id} className={evt.level === 'error' ? 'text-bad-ink' : 'text-muted'}>
                       [{new Date(evt.createdAt).toLocaleTimeString()}] {evt.message}
                     </div>
                   ))}
@@ -719,9 +775,9 @@ export function WorkspacePage({
         </div>
 
         {/* Right Job Queue Table */}
-        <div className="ap-card p-4 lg:col-span-8">
+        <div className="ap-card p-4 xl:col-span-8">
           <div className="mb-3 flex flex-wrap items-center justify-between gap-2.5">
-            <div className="flex flex-wrap gap-1" role="tablist" aria-label="Job status filter">
+            <div className="ap-tabs" role="tablist" aria-label="Job status filter">
               {(
                 [
                   { id: 'all', label: `All (${jobs.length})` },
@@ -739,11 +795,7 @@ export function WorkspacePage({
                     role="tab"
                     aria-selected={active}
                     onClick={() => setFilter(tab.id)}
-                    className={`rounded-[8px] px-2.5 py-1 text-[12px] font-semibold transition-colors ${
-                      active
-                        ? 'border border-[#204887] bg-[#EAF1FF] text-[#173566]'
-                        : 'border border-transparent bg-[#F1F5FC] text-[#45536B] hover:border-[#C6D0E0]'
-                    }`}
+                    className="ap-tab ap-tab-sm"
                   >
                     {tab.label}
                   </button>
@@ -752,21 +804,21 @@ export function WorkspacePage({
             </div>
 
             <div className="relative">
-              <Search className="pointer-events-none absolute left-2.5 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-[#55627A]" />
+              <Search className="pointer-events-none absolute left-2.5 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-muted" />
               <input
                 type="text"
                 value={tableSearch}
                 onChange={(e) => setTableSearch(e.target.value)}
                 placeholder="Search queue..."
                 aria-label="Search queue"
-                className="ap-field w-48 pl-8 text-[12.5px]"
+                className="ap-field w-48 pl-8 text-xs"
               />
             </div>
           </div>
 
           {selectedIds.size > 0 && (
-            <div className="mb-3 flex flex-wrap items-center justify-between gap-2 rounded-[10px] border border-[#DCE8FF] bg-[#EAF1FF] px-3.5 py-2 text-[12px]">
-              <span className="font-semibold text-[#173566]">
+            <div className="mb-3 flex flex-wrap items-center justify-between gap-2 rounded-[16px] border border-line bg-peach px-3.5 py-2 text-xs">
+              <span className="font-semibold text-ink">
                 {selectedIds.size} selected
               </span>
               <div className="flex flex-wrap items-center gap-1.5">
@@ -774,7 +826,7 @@ export function WorkspacePage({
                   type="button"
                   disabled={launchingAgent}
                   onClick={() => void runJobsInAgentStudio(Array.from(selectedIds))}
-                  className="ap-btn ap-btn-primary min-h-[28px] px-2.5 text-[11.5px]"
+                  className="ap-btn ap-btn-primary ap-btn-sm.5"
                 >
                   <Play className="h-3 w-3" />
                   <span>{launchingAgent ? 'Starting...' : 'Apply selected'}</span>
@@ -782,14 +834,14 @@ export function WorkspacePage({
                 <button
                   type="button"
                   onClick={() => void handleBulkMarkApplied()}
-                  className="ap-btn ap-btn-secondary min-h-[28px] px-2.5 text-[11.5px]"
+                  className="ap-btn ap-btn-secondary ap-btn-sm.5"
                 >
                   Mark applied
                 </button>
                 <button
                   type="button"
                   onClick={() => void handleBulkDelete()}
-                  className="ap-btn ap-btn-secondary min-h-[28px] border-[#B42318]/25 px-2.5 text-[11.5px] text-[#B42318]"
+                  className="ap-btn ap-btn-secondary ap-btn-sm border-bad-ink/25.5 text-bad-ink"
                 >
                   Delete
                 </button>
@@ -798,17 +850,17 @@ export function WorkspacePage({
           )}
 
           {filteredJobs.length === 0 ? (
-            <div className="rounded-[10px] border border-[#DEE5F0] bg-[#F7F9FD] py-12 text-center">
-              <p className="text-[13px] font-semibold text-[#0F1B30]">No jobs in this view yet.</p>
-              <p className="mt-1 text-[12px] text-[#55627A]">
+            <div className="rounded-[16px] border border-line bg-well py-12 text-center">
+              <p className="text-sm font-semibold text-ink">No jobs in this view yet.</p>
+              <p className="mt-1 text-xs text-muted">
                 Add jobs by search, link, or CSV on the left.
               </p>
             </div>
           ) : (
             <div className="ap-scroll overflow-x-auto">
-              <table className="w-full text-left text-[12.5px]">
+              <table className="w-full text-left text-xs">
                 <thead>
-                  <tr className="border-b border-[#DEE5F0] text-[11.5px] font-semibold text-[#55627A]">
+                  <tr className="border-b border-line text-xs font-semibold text-muted">
                     <th className="py-2 pr-2.5">
                       <input
                         type="checkbox"
@@ -818,7 +870,7 @@ export function WorkspacePage({
                           filteredJobs.every((j) => selectedIds.has(j.id))
                         }
                         onChange={toggleAllVisible}
-                        className="h-3.5 w-3.5 rounded accent-[#204887]"
+                        className="h-3.5 w-3.5 rounded accent-link"
                       />
                     </th>
                     <th className="py-2 pr-2.5">Job &amp; site</th>
@@ -826,16 +878,16 @@ export function WorkspacePage({
                     <th className="py-2 text-right">Actions</th>
                   </tr>
                 </thead>
-                <tbody className="divide-y divide-[#DEE5F0]">
+                <tbody className="divide-y divide-line">
                   {filteredJobs.map((job) => (
-                    <tr key={job.id} className="transition-colors hover:bg-[#F7F9FD]">
+                    <tr key={job.id} className="transition-colors hover:bg-well">
                       <td className="py-2.5 pr-2.5 align-top">
                         <input
                           type="checkbox"
                           aria-label={`Select ${job.title}`}
                           checked={selectedIds.has(job.id)}
                           onChange={() => toggleOne(job.id)}
-                          className="mt-1 h-3.5 w-3.5 rounded accent-[#204887]"
+                          className="mt-1 h-3.5 w-3.5 rounded accent-link"
                         />
                       </td>
                       <td className="py-2.5 pr-2.5 align-top">
@@ -846,22 +898,22 @@ export function WorkspacePage({
                               href={job.jobUrl}
                               target="_blank"
                               rel="noreferrer"
-                              className="inline-flex items-center gap-1 font-semibold text-[#0F1B30] hover:text-[#204887]"
+                              className="inline-flex items-center gap-1 font-semibold text-ink hover:text-link"
                             >
                               <span className="truncate">{job.title}</span>
-                              <ExternalLink className="h-3 w-3 shrink-0 text-[#55627A]" />
+                              <ExternalLink className="h-3 w-3 shrink-0 text-muted" />
                             </a>
-                            <div className="mt-0.5 text-[12px] text-[#55627A]">
+                            <div className="mt-0.5 text-xs text-muted">
                               {[job.company, job.location, job.salary].filter(Boolean).join(' · ') ||
                                 'Direct link'}
                             </div>
                             {job.recruiterContact && (
-                              <div className="mt-1 inline-flex items-center gap-1 rounded-[6px] bg-[#EAF1FF] px-2 py-0.5 text-[11px] font-medium text-[#173566]">
+                              <div className="mt-1 inline-flex items-center gap-1 rounded-full bg-peach px-2 py-0.5 text-xs font-medium text-link">
                                 <UserCheck className="h-3 w-3" />
                                 <span>{job.recruiterContact}</span>
                               </div>
                             )}
-                            {job.notes && <p className="mt-1 text-[11.5px] text-[#55627A]">{job.notes}</p>}
+                            {job.notes && <p className="mt-1 text-xs text-muted">{job.notes}</p>}
                           </div>
                         </div>
                       </td>
@@ -876,7 +928,7 @@ export function WorkspacePage({
                                 type="button"
                                 disabled={launchingAgent}
                                 onClick={() => void runJobsInAgentStudio([job.id])}
-                                className="ap-btn ap-btn-primary min-h-[28px] px-2.5 text-[11.5px]"
+                                className="ap-btn ap-btn-secondary ap-btn-sm.5"
                               >
                                 <Play className="h-3 w-3" />
                                 <span>Apply</span>
@@ -886,7 +938,7 @@ export function WorkspacePage({
                                 onClick={() =>
                                   void api.updateJob(job.id, { status: 'applied' }).then(refreshJobs)
                                 }
-                                className="ap-btn ap-btn-secondary min-h-[28px] px-2.5 text-[11.5px]"
+                                className="ap-btn ap-btn-secondary ap-btn-sm.5"
                               >
                                 Mark applied
                               </button>
@@ -897,7 +949,7 @@ export function WorkspacePage({
                               onClick={() =>
                                 void api.updateJob(job.id, { status: 'queued' }).then(refreshJobs)
                               }
-                              className="ap-btn ap-btn-secondary min-h-[28px] px-2.5 text-[11.5px]"
+                              className="ap-btn ap-btn-secondary ap-btn-sm.5"
                             >
                               Re-queue
                             </button>
@@ -906,7 +958,7 @@ export function WorkspacePage({
                             type="button"
                             aria-label="Delete job"
                             onClick={() => void api.deleteJob(job.id).then(refreshJobs)}
-                            className="rounded-[7px] p-1.5 text-[#55627A] hover:bg-[#FEF3F2] hover:text-[#B42318]"
+                            className="rounded-full p-2.5 text-muted hover:bg-bad hover:text-bad-ink"
                           >
                             <Trash2 className="h-3.5 w-3.5" />
                           </button>

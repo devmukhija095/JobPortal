@@ -3,16 +3,12 @@ import {
   CheckCircle2,
   ChevronDown,
   ChevronUp,
-  FileText,
-  FolderGit2,
   Loader2,
-  Mail,
   Plus,
   Save,
   ShieldCheck,
   SlidersHorizontal,
   Sparkles,
-  Users,
   X,
 } from 'lucide-react';
 import { useCallback, useEffect, useMemo, useState, type FormEvent } from 'react';
@@ -56,26 +52,19 @@ function ToggleRow({
   onChange: (next: boolean) => void;
 }) {
   return (
-    <div className="flex items-center justify-between gap-3 rounded-xl border border-[#DEE5F0]/80 bg-[#F7F9FD] px-3.5 py-2.5">
+    <div className="flex items-center justify-between gap-3 rounded-[16px] border border-line bg-well px-3.5 py-2.5">
       <div className="min-w-0">
-        <div className="text-xs font-semibold text-[#0F1B30]">{label}</div>
-        {hint && <div className="text-[11px] text-[#55627A]">{hint}</div>}
+        <div className="text-xs font-semibold text-ink">{label}</div>
+        {hint && <div className="text-xs text-muted">{hint}</div>}
       </div>
       <button
         type="button"
         role="switch"
         aria-checked={checked}
         onClick={() => onChange(!checked)}
-        className={`relative inline-flex h-5 w-9 shrink-0 items-center rounded-full transition-colors ${
-          checked ? 'bg-[#204887]' : 'bg-[#DEE5F0]'
-        }`}
-      >
-        <span
-          className={`inline-block h-3.5 w-3.5 rounded-full bg-white shadow transition-transform ${
-            checked ? 'translate-x-[19px]' : 'translate-x-0.5'
-          }`}
-        />
-      </button>
+        aria-label={label}
+        className="ap-switch"
+      />
     </div>
   );
 }
@@ -90,7 +79,8 @@ export function SettingsPage({ platforms, profile }: SettingsPageProps) {
   const [searchParams, setSearchParams] = useSearchParams();
   const initialTab = searchParams.get('tab');
   const [section, setSection] = useState<SettingsSection>(
-    initialTab === 'autopilot' ||
+    initialTab === 'email' ||
+      initialTab === 'autopilot' ||
       initialTab === 'template' ||
       initialTab === 'resumes' ||
       initialTab === 'referrals'
@@ -480,138 +470,102 @@ export function SettingsPage({ platforms, profile }: SettingsPageProps) {
   return (
     <div className="gp-animate-fade-up space-y-3.5">
       {/* Compact Header */}
-      <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
-        <h1 className="text-[21px] font-semibold tracking-tight text-[#0F1B30] sm:text-[22px]">
-          Settings
-        </h1>
+      <header className="ap-page-head">
+        <div>
+          <h1>Settings</h1>
+          <p>Your keys and passwords are stored encrypted. {readyCount} of 3 ready.</p>
+        </div>
 
-        <div className="flex flex-wrap items-center gap-2 text-[11px] font-bold">
-          <span
-            className={`inline-flex items-center gap-1.5 rounded-full px-3 py-1 ring-1 ${
-              settings?.isConfigured
-                ? 'bg-[#DCE8FF] text-[#204887] ring-[#204887]/20'
-                : 'bg-[#EAF1FF] text-[#173566] ring-[#173566]/20'
-            }`}
-          >
-            <span className={`h-1.5 w-1.5 rounded-full ${settings?.isConfigured ? 'bg-[#204887]' : 'bg-[#173566]'}`} />
-            {settings?.isConfigured ? 'Email: Connected' : 'Email: Setup needed'}
-          </span>
-          <span className="rounded-full bg-[#EAF1FF] px-3 py-1 text-[#204887] tabular-nums">
-            {readyCount} of 3 ready
-          </span>
+        <div className="flex flex-wrap items-center gap-2">
+          <span className={`ap-chip ${settings?.isConfigured ? 'bg-ok text-ok-ink' : 'bg-need text-need-ink'}`}>
+              {settings?.isConfigured ? 'Email connected' : 'Email not connected'}
+            </span>
           <button
             type="button"
             onClick={() => navigate('/profile')}
-            className="rounded-full border border-[#DEE5F0] bg-white px-3 py-1 text-[#0F1B30] hover:bg-[#F1F5FC] tabular-nums"
+            className="ap-btn ap-btn-sm ap-btn-secondary"
           >
-            Resume Vault: {resumeCount}
+            Resumes ({resumeCount})
           </button>
         </div>
-      </div>
+      </header>
 
       {notice && (
         <div
-          className={`flex items-start justify-between gap-3 rounded-[14px] px-4 py-3 text-xs font-medium ring-1 ${
+          className={`flex items-start justify-between gap-3 rounded-[24px] px-4 py-3 text-xs font-medium ring-1 ${
             notice.kind === 'success'
-              ? 'bg-[#DCE8FF] text-[#173566] ring-[#204887]/20'
+              ? 'bg-ok text-ok-ink ring-transparent'
               : notice.kind === 'warning'
-                ? 'bg-[#EAF1FF] text-[#0F1B30] ring-[#173566]/20'
-                : 'bg-[#FEF3F2] text-[#B42318] ring-[#B42318]/20'
+                ? 'bg-peach text-ink ring-pri-line'
+                : 'bg-bad text-bad-ink ring-bad-ink/20'
           }`}
         >
           <div className="flex items-start gap-2">
             {notice.kind === 'success' ? (
-              <CheckCircle2 className="mt-0.5 h-4 w-4 shrink-0 text-[#204887]" />
+              <CheckCircle2 className="mt-0.5 h-4 w-4 shrink-0 text-nav" />
             ) : (
               <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0" />
             )}
             <span>{notice.text}</span>
           </div>
-          <button type="button" onClick={() => setNotice(null)} className="text-[11px] font-bold opacity-75 hover:opacity-100">
+          <button type="button" onClick={() => setNotice(null)} className="text-xs font-semibold opacity-75 hover:opacity-100">
             Dismiss
           </button>
         </div>
       )}
 
       {/* Balanced 2-Column Settings Workspace */}
-      <div className="grid gap-4 lg:grid-cols-[264px_minmax(0,1fr)]">
+      <div className="grid gap-4 min-[1181px]:grid-cols-[230px_minmax(0,1fr)]">
         {/* Left Navigation + Pinned Trust & Safety Card */}
         <div className="flex flex-col gap-4">
-          <nav className="ap-card flex gap-1.5 overflow-x-auto p-2.5 lg:block lg:space-y-1">
+          <nav className="ap-side" aria-label="Settings sections">
             {[
               {
                 id: 'email' as const,
-                label: 'Email & Replies',
+                label: 'Email and replies',
                 badge: settings?.isConfigured ? 'Verified' : 'Setup',
                 badgeTone: settings?.isConfigured ? 'green' : 'amber',
-                icon: Mail,
               },
               {
                 id: 'autopilot' as const,
-                label: 'Targeting & Safety',
+                label: 'Targeting and safety',
                 badge: `${automationPlatforms.length} portal${automationPlatforms.length === 1 ? '' : 's'}`,
                 badgeTone: 'blue',
-                icon: SlidersHorizontal,
               },
               {
                 id: 'template' as const,
-                label: 'Message Template',
+                label: 'Message templates',
                 badge: sendMode === 'auto' ? 'Auto' : 'Review',
                 badgeTone: 'slate',
-                icon: Sparkles,
               },
               {
                 id: 'resumes' as const,
-                label: 'Resumes & Projects',
+                label: 'Resumes and projects',
                 badge: `${resumeCount} PDF${resumeCount === 1 ? '' : 's'}`,
                 badgeTone: 'slate',
-                icon: FolderGit2,
               },
               {
                 id: 'referrals' as const,
-                label: 'Referrals & Q&A',
+                label: 'Referrals and answers',
                 badge: referralsCount > 0 ? `${referralsCount} refs` : 'Q&A',
                 badgeTone: 'slate',
-                icon: Users,
               },
             ].map((item) => {
-              const Icon = item.icon;
               const active = section === item.id;
               return (
                 <button
                   key={item.id}
                   type="button"
                   onClick={() => changeSection(item.id)}
-                  className={`flex shrink-0 items-center justify-between gap-2 rounded-xl border px-3 py-2.5 text-left transition lg:w-full ${
-                    active
-                      ? 'border-[#204887]/30 border-l-[3px] border-l-[#204887] bg-[#EAF1FF]/70'
-                      : 'border-transparent hover:bg-[#F1F5FC]'
-                  }`}
+                  aria-selected={active}
+                  role="tab"
+                  className="ap-side-item"
                 >
-                  <span className="flex min-w-0 items-center gap-2.5">
-                    <span
-                      className={`flex h-7 w-7 shrink-0 items-center justify-center rounded-lg ${
-                        active ? 'bg-[#204887] text-white' : 'bg-[#F1F5FC] text-[#45536B]'
-                      }`}
-                    >
-                      <Icon className="h-3.5 w-3.5" />
-                    </span>
-                    <span className={`whitespace-nowrap text-xs font-bold lg:truncate ${active ? 'text-[#204887]' : 'text-[#0F1B30]'}`}>
-                      {item.label}
-                    </span>
-                  </span>
-                  <span
-                    className={`shrink-0 rounded-full px-2 py-0.5 text-[10px] font-bold tabular-nums ${
-                      item.badgeTone === 'green'
-                        ? 'bg-[#DCE8FF] text-[#204887]'
-                        : item.badgeTone === 'amber'
-                          ? 'bg-[#EAF1FF] text-[#173566]'
-                          : item.badgeTone === 'blue'
-                            ? 'bg-[#EAF1FF] text-[#204887]'
-                            : 'bg-[#F1F5FC] text-[#45536B]'
-                    }`}
-                  >
-                    {item.badge}
+                  <span className="flex items-center justify-between gap-2.5">
+                    <span>{item.label}</span>
+                    {item.id === 'email' && (
+                      <span className={`text-xs font-medium ${item.badgeTone === 'amber' ? 'text-link' : 'text-muted'}`}>{item.badge}</span>
+                    )}
                   </span>
                 </button>
               );
@@ -619,14 +573,14 @@ export function SettingsPage({ platforms, profile }: SettingsPageProps) {
           </nav>
 
           {/* Pinned Trust & Safety Card */}
-          <div className="ap-card hidden space-y-2 p-4 lg:block">
-            <div className="flex items-center gap-2 text-xs font-bold text-[#0F1B30]">
-              <span className="flex h-6 w-6 items-center justify-center rounded-lg bg-[#DCE8FF] text-[#204887]">
+          <div className="ap-card hidden space-y-2 p-4 min-[1181px]:block">
+            <div className="flex items-center gap-2 text-xs font-semibold text-ink">
+              <span className="flex h-6 w-6 items-center justify-center rounded-full bg-ok text-ok-ink">
                 <ShieldCheck className="h-3.5 w-3.5" />
               </span>
               <span>Trust &amp; Safety</span>
             </div>
-            <p className="text-[11px] leading-relaxed text-[#45536B]">
+            <p className="text-xs leading-relaxed text-nav">
               Read-only inbox access · Never bypasses CAPTCHAs. Every outreach batch respects your daily warm-up cap and human-in-the-loop pause rules.
             </p>
           </div>
@@ -639,13 +593,13 @@ export function SettingsPage({ platforms, profile }: SettingsPageProps) {
             <form onSubmit={handleSaveAndVerifyEmail} className="ap-card space-y-5 p-6">
               <div className="flex items-start justify-between gap-2">
                 <div>
-                  <h2 className="text-base font-bold text-[#0F1B30]">Connect Your Email</h2>
-                  <p className="mt-0.5 text-xs text-[#45536B]">
+                  <h2 className="text-base font-semibold text-ink">Connect Your Email</h2>
+                  <p className="mt-0.5 text-xs text-nav">
                     Pick your provider, enter your email and App Password — SMTP and read-only reply sync configure automatically.
                   </p>
                 </div>
                 {settings?.isConfigured && (
-                  <span className="shrink-0 rounded-full bg-[#DCE8FF] px-2.5 py-1 text-[10px] font-bold text-[#204887] ring-1 ring-[#204887]/20">
+                  <span className="shrink-0 rounded-full bg-ok px-2.5 py-1 text-xs font-semibold text-ok-ink ">
                     Connected
                   </span>
                 )}
@@ -660,10 +614,10 @@ export function SettingsPage({ platforms, profile }: SettingsPageProps) {
                       key={preset.id}
                       type="button"
                       onClick={() => applyPreset(preset)}
-                      className={`rounded-xl px-3 py-2.5 text-xs font-bold ring-1 transition ${
+                      className={`rounded-[16px] px-3 py-2.5 text-xs font-semibold ring-1 transition ${
                         active
-                          ? 'bg-[#EAF1FF] text-[#204887] ring-[#204887]'
-                          : 'bg-white text-[#45536B] ring-[#DEE5F0] hover:bg-[#F1F5FC]'
+                          ? 'bg-peach text-link ring-pri-line'
+                          : 'bg-white text-nav ring-line hover:bg-soft'
                       }`}
                     >
                       {shortLabel}
@@ -673,14 +627,14 @@ export function SettingsPage({ platforms, profile }: SettingsPageProps) {
               </div>
 
               {activePreset?.note && (
-                <p className="rounded-xl border border-[#204887]/15 bg-[#EAF1FF]/55 px-3.5 py-2.5 text-[11px] text-[#45536B]">
+                <p className="rounded-[16px] border border-pri-line bg-peach/55 px-3.5 py-2.5 text-xs text-nav">
                   {activePreset.note}
                 </p>
               )}
 
               <div className="grid gap-4 sm:grid-cols-2">
                 <div>
-                  <label className="mb-1 block text-xs font-semibold text-[#0F1B30]">Your Email Address</label>
+                  <label className="mb-1 block text-xs font-semibold text-ink">Your Email Address</label>
                   <input
                     type="email"
                     required
@@ -694,8 +648,8 @@ export function SettingsPage({ platforms, profile }: SettingsPageProps) {
                   />
                 </div>
                 <div>
-                  <label className="mb-1 block text-xs font-semibold text-[#0F1B30]">
-                    App Password {settings?.hasSmtpPassword && <span className="font-normal text-[#204887]">(saved)</span>}
+                  <label className="mb-1 block text-xs font-semibold text-ink">
+                    App Password {settings?.hasSmtpPassword && <span className="font-normal text-link">(saved)</span>}
                   </label>
                   <input
                     type="password"
@@ -707,45 +661,45 @@ export function SettingsPage({ platforms, profile }: SettingsPageProps) {
                 </div>
               </div>
 
-              <div className="rounded-xl border border-[#DEE5F0] bg-[#F7F9FD]">
+              <div className="rounded-[16px] border border-line bg-well">
                 <button
                   type="button"
                   onClick={() => setShowAdvancedEmail((v) => !v)}
-                  className="flex w-full items-center justify-between px-4 py-3 text-xs font-semibold text-[#0F1B30]"
+                  className="flex w-full items-center justify-between px-4 py-3 text-xs font-semibold text-ink"
                 >
                   <span>Advanced Server Settings (SMTP / IMAP / Sender Name)</span>
-                  {showAdvancedEmail ? <ChevronUp className="h-4 w-4 text-[#55627A]" /> : <ChevronDown className="h-4 w-4 text-[#55627A]" />}
+                  {showAdvancedEmail ? <ChevronUp className="h-4 w-4 text-muted" /> : <ChevronDown className="h-4 w-4 text-muted" />}
                 </button>
                 {showAdvancedEmail && (
-                  <div className="grid gap-3 border-t border-[#DEE5F0] p-4 sm:grid-cols-2">
+                  <div className="grid gap-3 border-t border-line p-4 sm:grid-cols-2">
                     <div>
-                      <label className="mb-1 block text-[11px] font-semibold text-[#45536B]">Sender Name</label>
+                      <label className="mb-1 block text-xs font-semibold text-nav">Sender Name</label>
                       <input type="text" value={fromName} onChange={(e) => setFromName(e.target.value)} className="ap-field bg-white" />
                     </div>
                     <div>
-                      <label className="mb-1 block text-[11px] font-semibold text-[#45536B]">From / Reply-To Email</label>
+                      <label className="mb-1 block text-xs font-semibold text-nav">From / Reply-To Email</label>
                       <input type="email" value={fromEmail} onChange={(e) => setFromEmail(e.target.value)} className="ap-field bg-white" />
                     </div>
                     <div>
-                      <label className="mb-1 block text-[11px] font-semibold text-[#45536B]">SMTP Host</label>
+                      <label className="mb-1 block text-xs font-semibold text-nav">SMTP Host</label>
                       <input type="text" value={smtpHost} onChange={(e) => setSmtpHost(e.target.value)} className="ap-field bg-white" />
                     </div>
                     <div className="grid grid-cols-2 gap-2">
                       <div>
-                        <label className="mb-1 block text-[11px] font-semibold text-[#45536B]">SMTP Port</label>
+                        <label className="mb-1 block text-xs font-semibold text-nav">SMTP Port</label>
                         <input type="number" value={smtpPort} onChange={(e) => setSmtpPort(Number(e.target.value))} className="ap-field bg-white" />
                       </div>
-                      <label className="mt-6 inline-flex items-center gap-2 text-xs text-[#45536B]">
-                        <input type="checkbox" checked={smtpSecure} onChange={(e) => setSmtpSecure(e.target.checked)} className="rounded accent-[#204887]" />
+                      <label className="mt-6 inline-flex items-center gap-2 text-xs text-nav">
+                        <input type="checkbox" checked={smtpSecure} onChange={(e) => setSmtpSecure(e.target.checked)} className="rounded accent-link" />
                         SSL/TLS
                       </label>
                     </div>
                     <div>
-                      <label className="mb-1 block text-[11px] font-semibold text-[#45536B]">IMAP Host (Replies)</label>
+                      <label className="mb-1 block text-xs font-semibold text-nav">IMAP Host (Replies)</label>
                       <input type="text" value={imapHost} onChange={(e) => setImapHost(e.target.value)} placeholder="imap.gmail.com" className="ap-field bg-white" />
                     </div>
                     <div>
-                      <label className="mb-1 block text-[11px] font-semibold text-[#45536B]">IMAP Port</label>
+                      <label className="mb-1 block text-xs font-semibold text-nav">IMAP Port</label>
                       <input type="number" value={imapPort} onChange={(e) => setImapPort(Number(e.target.value))} className="ap-field bg-white" />
                     </div>
                   </div>
@@ -753,7 +707,7 @@ export function SettingsPage({ platforms, profile }: SettingsPageProps) {
               </div>
 
               <div className="flex flex-wrap items-center justify-between gap-2 pt-1">
-                <span className="text-[11px] text-[#55627A]">
+                <span className="text-xs text-muted">
                   Encrypted at rest with AES-256-GCM.
                 </span>
                 <div className="flex flex-wrap gap-2">
@@ -761,7 +715,7 @@ export function SettingsPage({ platforms, profile }: SettingsPageProps) {
                     type="button"
                     disabled={testingDigest || !settings?.isConfigured}
                     onClick={() => void handleTestDigest()}
-                    className="ap-press inline-flex items-center gap-1.5 rounded-full border border-[#DEE5F0] bg-white px-4 py-2 text-xs font-semibold text-[#0F1B30] hover:bg-[#F1F5FC] disabled:cursor-not-allowed disabled:bg-[#F1F5FC] disabled:text-[#55627A]"
+                    className="ap-btn ap-btn-sm ap-btn-secondary"
                   >
                     {testingDigest && <Loader2 className="h-3.5 w-3.5 animate-spin" />}
                     <span>Send Test Digest</span>
@@ -769,7 +723,7 @@ export function SettingsPage({ platforms, profile }: SettingsPageProps) {
                   <button
                     type="submit"
                     disabled={saving}
-                    className="ap-press inline-flex items-center gap-1.5 rounded-full bg-[#204887] px-5 py-2 text-xs font-bold text-white hover:bg-[#173566] disabled:opacity-50"
+                    className="ap-btn ap-btn-sm ap-btn-primary"
                   >
                     {saving ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <Save className="h-3.5 w-3.5" />}
                     <span>Save &amp; Verify</span>
@@ -786,13 +740,13 @@ export function SettingsPage({ platforms, profile }: SettingsPageProps) {
               <div className="ap-card space-y-4 p-5">
                 <div className="flex flex-wrap items-center justify-between gap-3">
                   <div className="flex items-center gap-2.5">
-                    <span className="flex h-8 w-8 items-center justify-center rounded-lg bg-[#EAF1FF] text-[#204887]">
+                    <span className="flex h-8 w-8 shrink-0 items-center justify-center rounded-full bg-peach text-link">
                       <Sparkles className="h-4 w-4" />
                     </span>
                     <div>
-                      <h2 className="text-sm font-bold text-[#0F1B30]">Search Keywords &amp; Digest</h2>
-                      <p className="text-[11px] text-[#55627A]">
-                        Runs only when you click <span className="font-semibold text-[#0F1B30]">Scan Jobs</span> or <span className="font-semibold text-[#0F1B30]">Run &amp; Apply</span> on the Dashboard.
+                      <h2 className="text-sm font-semibold text-ink">Search Keywords &amp; Digest</h2>
+                      <p className="text-xs text-muted">
+                        Runs only when you click <span className="font-semibold text-ink">Scan Jobs</span> or <span className="font-semibold text-ink">Run &amp; Apply</span> on the Dashboard.
                       </p>
                     </div>
                   </div>
@@ -801,18 +755,18 @@ export function SettingsPage({ platforms, profile }: SettingsPageProps) {
                 {/* Removable Role Keyword Chips */}
                 <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
                   <div className="flex min-w-0 flex-1 flex-wrap items-center gap-1.5">
-                    <span className="text-xs font-semibold text-[#45536B]">Role Keywords:</span>
+                    <span className="text-xs font-semibold text-nav">Role Keywords:</span>
                     {keywordChips.map((kw) => (
                       <span
                         key={kw}
-                        className="inline-flex items-center gap-1 rounded-full bg-[#EAF1FF] px-2.5 py-0.5 text-[11px] font-semibold text-[#204887]"
+                        className="inline-flex items-center gap-1 rounded-full bg-peach px-2.5 py-0.5 text-xs font-semibold text-link"
                       >
                         <span>{kw}</span>
                         <button
                           type="button"
                           onClick={() => setKeywordChips((prev) => prev.filter((x) => x !== kw))}
                           aria-label={`Remove ${kw}`}
-                          className="text-[#204887]/70 hover:text-[#204887]"
+                          className="text-link/70 hover:text-link"
                         >
                           <X className="h-3 w-3" />
                         </button>
@@ -830,10 +784,10 @@ export function SettingsPage({ platforms, profile }: SettingsPageProps) {
                           }
                         }}
                         placeholder="+ Add keyword"
-                        className="w-28 rounded-full border border-dashed border-[#C6D0E0] bg-white px-2.5 py-0.5 text-[11px] outline-none focus:border-[#204887]"
+                        className="w-36 rounded-full border border-dashed border-line-strong bg-white px-3 py-1.5 text-xs outline-none focus:border-pri-line"
                       />
                       {keywordDraft.trim() && (
-                        <button type="button" onClick={() => addKeyword(keywordDraft)} className="rounded-full bg-[#204887] p-1 text-white">
+                        <button type="button" onClick={() => addKeyword(keywordDraft)} className="rounded-full bg-pri p-1 text-on-pri">
                           <Plus className="h-2.5 w-2.5" />
                         </button>
                       )}
@@ -841,22 +795,15 @@ export function SettingsPage({ platforms, profile }: SettingsPageProps) {
                   </div>
 
                   <div className="flex shrink-0 items-center gap-2">
-                    <span className="text-xs font-medium text-[#45536B]">Run Summary Digest</span>
+                    <span className="text-xs font-medium text-nav">Run Summary Digest</span>
                     <button
                       type="button"
                       role="switch"
                       aria-checked={digestEmailEnabled}
                       onClick={() => setDigestEmailEnabled((v) => !v)}
-                      className={`relative inline-flex h-5 w-9 shrink-0 items-center rounded-full transition-colors ${
-                        digestEmailEnabled ? 'bg-[#204887]' : 'bg-[#DEE5F0]'
-                      }`}
-                    >
-                      <span
-                        className={`inline-block h-3.5 w-3.5 rounded-full bg-white shadow transition-transform ${
-                          digestEmailEnabled ? 'translate-x-[19px]' : 'translate-x-0.5'
-                        }`}
-                      />
-                    </button>
+                      aria-label="Run summary digest"
+                      className="ap-switch"
+                    />
                   </div>
                 </div>
               </div>
@@ -864,18 +811,18 @@ export function SettingsPage({ platforms, profile }: SettingsPageProps) {
               {/* Card 2: Deliverability & Safety + Warm-Up Ramp Chart */}
               <div className="ap-card space-y-4 p-5">
                 <div className="flex items-center gap-2.5">
-                  <span className="flex h-8 w-8 items-center justify-center rounded-lg bg-[#DCE8FF] text-[#204887]">
+                  <span className="flex h-8 w-8 shrink-0 items-center justify-center rounded-full bg-ok text-ok-ink">
                     <ShieldCheck className="h-4 w-4" />
                   </span>
-                  <h2 className="text-sm font-bold text-[#0F1B30]">Deliverability &amp; Safety</h2>
+                  <h2 className="text-sm font-semibold text-ink">Deliverability &amp; Safety</h2>
                 </div>
 
                 <div className="grid gap-3 lg:grid-cols-12">
                   {/* Warm-Up Cap Ramp Bar Chart */}
-                  <div className="rounded-xl border border-[#DEE5F0] bg-[#F7F9FD] p-3.5 lg:col-span-8">
-                    <div className="mb-2.5 flex items-center justify-between text-[11px]">
-                      <span className="font-semibold text-[#45536B]">Warm-Up Daily Cap Ramp</span>
-                      <span className="font-bold text-[#204887] tabular-nums">
+                  <div className="rounded-[16px] border border-line bg-well p-3.5 lg:col-span-8">
+                    <div className="mb-2.5 flex items-center justify-between text-xs">
+                      <span className="font-semibold text-nav">Warm-Up Daily Cap Ramp</span>
+                      <span className="font-semibold text-link tabular-nums">
                         {warmupStartCap} → {dailyLimit} / day
                       </span>
                     </div>
@@ -886,11 +833,11 @@ export function SettingsPage({ platforms, profile }: SettingsPageProps) {
                           <div key={d.label} className="flex flex-col items-center gap-1">
                             <div
                               className={`w-full rounded-t-md transition-all ${
-                                d.isPeak ? 'bg-[#204887]' : d.cap < dailyLimit ? 'bg-[#173566]/55' : 'bg-[#DEE5F0]'
+                                d.isPeak ? 'bg-pri' : d.cap < dailyLimit ? 'bg-pri-hover/55' : 'bg-track'
                               }`}
                               style={{ height: `${h}px` }}
                             />
-                            <span className="text-[9px] font-semibold text-[#55627A] tabular-nums">
+                            <span className="text-xs font-semibold text-muted tabular-nums">
                               {d.label}: {d.cap}
                             </span>
                           </div>
@@ -899,16 +846,16 @@ export function SettingsPage({ platforms, profile }: SettingsPageProps) {
                     </div>
                   </div>
 
-                  <div className="rounded-xl border border-[#DEE5F0] bg-[#F7F9FD] p-3.5 lg:col-span-4">
-                    <div className="text-[11px] font-semibold text-[#45536B]">Follow-Up Cadence</div>
-                    <div className="mt-1 text-sm font-bold text-[#0F1B30] tabular-nums">
+                  <div className="rounded-[16px] border border-line bg-well p-3.5 lg:col-span-4">
+                    <div className="text-xs font-semibold text-nav">Follow-Up Cadence</div>
+                    <div className="mt-1 text-sm font-semibold text-ink tabular-nums">
                       {maxFollowUps}× after {followUpDays} days
                     </div>
-                    <div className="mt-0.5 text-[10px] text-[#55627A]">Auto-cancels on reply</div>
+                    <div className="mt-0.5 text-xs text-muted">Auto-cancels on reply</div>
                     <div className="mt-2 flex items-center gap-1.5">
-                      <input type="number" min={1} max={3} value={maxFollowUps} onChange={(e) => setMaxFollowUps(Number(e.target.value))} className="w-12 rounded-lg border border-[#DEE5F0] bg-white px-2 py-1 text-[10px] tabular-nums" title="Max follow-ups" />
-                      <input type="number" min={1} max={30} value={followUpDays} onChange={(e) => setFollowUpDays(Number(e.target.value))} className="w-14 rounded-lg border border-[#DEE5F0] bg-white px-2 py-1 text-[10px] tabular-nums" title="Days delay" />
-                      <span className="text-[10px] text-[#55627A]">days</span>
+                      <input type="number" min={1} max={3} value={maxFollowUps} onChange={(e) => setMaxFollowUps(Number(e.target.value))} className="w-12 rounded-[14px] border border-line bg-white px-2 py-1 text-xs tabular-nums" title="Max follow-ups" />
+                      <input type="number" min={1} max={30} value={followUpDays} onChange={(e) => setFollowUpDays(Number(e.target.value))} className="w-14 rounded-[14px] border border-line bg-white px-2 py-1 text-xs tabular-nums" title="Days delay" />
+                      <span className="text-xs text-muted">days</span>
                     </div>
                   </div>
                 </div>
@@ -944,17 +891,17 @@ export function SettingsPage({ platforms, profile }: SettingsPageProps) {
               {/* Card 3: Smart Targeting & Alerts */}
               <div className="ap-card space-y-4 p-5">
                 <div className="flex items-center gap-2.5">
-                  <span className="flex h-8 w-8 items-center justify-center rounded-lg bg-[#EAF1FF] text-[#204887]">
+                  <span className="flex h-8 w-8 shrink-0 items-center justify-center rounded-full bg-peach text-link">
                     <SlidersHorizontal className="h-4 w-4" />
                   </span>
-                  <h2 className="text-sm font-bold text-[#0F1B30]">Smart Targeting &amp; Alerts</h2>
+                  <h2 className="text-sm font-semibold text-ink">Smart Targeting &amp; Alerts</h2>
                 </div>
 
                 <div className="grid gap-3 lg:grid-cols-12">
-                  <div className="rounded-xl border border-[#DEE5F0] bg-[#F7F9FD] p-3.5 lg:col-span-5">
+                  <div className="rounded-[16px] border border-line bg-well p-3.5 lg:col-span-5">
                     <div className="flex items-center justify-between text-xs">
-                      <span className="font-semibold text-[#45536B]">Minimum Match Score</span>
-                      <span className="rounded-full bg-[#204887] px-2 py-0.5 text-[10px] font-bold text-white tabular-nums">
+                      <span className="font-semibold text-nav">Minimum Match Score</span>
+                      <span className="rounded-full bg-pri px-2 py-0.5 text-xs font-semibold text-on-pri tabular-nums">
                         {minMatchScore}%
                       </span>
                     </div>
@@ -964,19 +911,19 @@ export function SettingsPage({ platforms, profile }: SettingsPageProps) {
                       max={100}
                       value={minMatchScore}
                       onChange={(e) => setMinMatchScore(Number(e.target.value))}
-                      className="mt-2.5 w-full accent-[#204887]"
+                      className="mt-2.5 w-full accent-link"
                     />
                   </div>
-                  <div className="rounded-xl border border-[#DEE5F0] bg-[#F7F9FD] p-3.5 lg:col-span-4">
-                    <div className="text-[11px] font-semibold text-[#45536B]">Min Salary Filter</div>
+                  <div className="rounded-[16px] border border-line bg-well p-3.5 lg:col-span-4">
+                    <div className="text-xs font-semibold text-nav">Min Salary Filter</div>
                     <div className="mt-1.5 flex items-center gap-2">
-                      <input type="number" min={0} max={200} value={minExpectedInrLpa} onChange={(e) => setMinExpectedInrLpa(Number(e.target.value))} className="w-full rounded-lg border border-[#DEE5F0] bg-white px-2 py-1 text-xs font-bold tabular-nums" placeholder="LPA" title="INR LPA" />
-                      <input type="number" min={0} max={1000000} value={minExpectedUsdAnnual} onChange={(e) => setMinExpectedUsdAnnual(Number(e.target.value))} className="w-full rounded-lg border border-[#DEE5F0] bg-white px-2 py-1 text-xs font-bold tabular-nums" placeholder="USD" title="USD annual" />
+                      <input type="number" min={0} max={200} value={minExpectedInrLpa} onChange={(e) => setMinExpectedInrLpa(Number(e.target.value))} className="w-full rounded-[14px] border border-line bg-white px-2 py-1 text-xs font-semibold tabular-nums" placeholder="LPA" title="INR LPA" />
+                      <input type="number" min={0} max={1000000} value={minExpectedUsdAnnual} onChange={(e) => setMinExpectedUsdAnnual(Number(e.target.value))} className="w-full rounded-[14px] border border-line bg-white px-2 py-1 text-xs font-semibold tabular-nums" placeholder="USD" title="USD annual" />
                     </div>
                   </div>
-                  <div className="rounded-xl border border-[#DEE5F0] bg-[#F7F9FD] p-3.5 lg:col-span-3">
-                    <div className="text-[11px] font-semibold text-[#45536B]">Max Job Age (days)</div>
-                    <input type="number" min={1} max={180} value={maxJobAgeDays} onChange={(e) => setMaxJobAgeDays(Number(e.target.value))} className="mt-1.5 w-full rounded-lg border border-[#DEE5F0] bg-white px-2.5 py-1 text-xs font-bold tabular-nums" />
+                  <div className="rounded-[16px] border border-line bg-well p-3.5 lg:col-span-3">
+                    <div className="text-xs font-semibold text-nav">Max Job Age (days)</div>
+                    <input type="number" min={1} max={180} value={maxJobAgeDays} onChange={(e) => setMaxJobAgeDays(Number(e.target.value))} className="mt-1.5 w-full rounded-[14px] border border-line bg-white px-2.5 py-1 text-xs font-semibold tabular-nums" />
                   </div>
                 </div>
 
@@ -989,15 +936,15 @@ export function SettingsPage({ platforms, profile }: SettingsPageProps) {
                 </div>
 
                 {/* Live Alert Status Chips + Expandable Advanced Controls */}
-                <div className="flex flex-wrap items-center justify-between gap-2 border-t border-[#DEE5F0]/80 pt-3">
-                  <div className="flex flex-wrap items-center gap-2 text-[11px] font-semibold text-[#45536B]">
+                <div className="flex flex-wrap items-center justify-between gap-2 border-t border-line pt-3">
+                  <div className="flex flex-wrap items-center gap-2 text-xs font-semibold text-nav">
                     <span>Instant Alerts:</span>
-                    <span className={`inline-flex items-center gap-1 rounded-full px-2.5 py-0.5 ${hasTelegram ? 'bg-[#DCE8FF] text-[#204887]' : 'bg-[#F1F5FC] text-[#55627A]'}`}>
-                      <span className={`h-1.5 w-1.5 rounded-full ${hasTelegram ? 'bg-[#204887]' : 'bg-[#C6D0E0]'}`} />
+                    <span className={`inline-flex items-center gap-1 rounded-full px-2.5 py-0.5 ${hasTelegram ? 'bg-ok text-ok-ink' : 'bg-well text-muted'}`}>
+                      <span className={`h-1.5 w-1.5 rounded-full ${hasTelegram ? 'bg-pri' : 'bg-off'}`} />
                       Telegram
                     </span>
-                    <span className={`inline-flex items-center gap-1 rounded-full px-2.5 py-0.5 ${hasWebhook ? 'bg-[#DCE8FF] text-[#204887]' : 'bg-[#F1F5FC] text-[#55627A]'}`}>
-                      <span className={`h-1.5 w-1.5 rounded-full ${hasWebhook ? 'bg-[#204887]' : 'bg-[#C6D0E0]'}`} />
+                    <span className={`inline-flex items-center gap-1 rounded-full px-2.5 py-0.5 ${hasWebhook ? 'bg-ok text-ok-ink' : 'bg-well text-muted'}`}>
+                      <span className={`h-1.5 w-1.5 rounded-full ${hasWebhook ? 'bg-pri' : 'bg-off'}`} />
                       Webhook
                     </span>
                   </div>
@@ -1005,7 +952,7 @@ export function SettingsPage({ platforms, profile }: SettingsPageProps) {
                   <button
                     type="button"
                     onClick={() => setShowAdvancedAutopilot((v) => !v)}
-                    className="inline-flex items-center gap-1 text-xs font-semibold text-[#204887] hover:underline"
+                    className="inline-flex items-center gap-1 text-xs font-semibold text-link hover:underline"
                   >
                     <span>{showAdvancedAutopilot ? 'Hide' : 'Configure'} Platforms, Boards &amp; Alerts</span>
                     {showAdvancedAutopilot ? <ChevronUp className="h-3.5 w-3.5" /> : <ChevronDown className="h-3.5 w-3.5" />}
@@ -1013,9 +960,9 @@ export function SettingsPage({ platforms, profile }: SettingsPageProps) {
                 </div>
 
                 {showAdvancedAutopilot && (
-                  <div className="space-y-4 rounded-xl border border-[#DEE5F0] bg-[#F7F9FD] p-4">
+                  <div className="space-y-4 rounded-[16px] border border-line bg-well p-4">
                     <div>
-                      <label className="mb-1.5 block text-[11px] font-semibold text-[#45536B]">Platforms to Scan</label>
+                      <label className="mb-1.5 block text-xs font-semibold text-nav">Platforms to Scan</label>
                       <div className="flex flex-wrap gap-1.5">
                         {platforms.map((p) => {
                           const selected = automationPlatforms.includes(p.platform);
@@ -1024,10 +971,10 @@ export function SettingsPage({ platforms, profile }: SettingsPageProps) {
                               key={p.platform}
                               type="button"
                               onClick={() => togglePlatform(p.platform)}
-                              className={`rounded-full px-2.5 py-1 text-[11px] font-semibold ring-1 transition ${
+                              className={`rounded-full px-2.5 py-1 text-xs font-semibold ring-1 transition ${
                                 selected
-                                  ? 'bg-[#204887] text-white ring-[#204887]'
-                                  : 'bg-white text-[#45536B] ring-[#DEE5F0] hover:bg-[#F1F5FC]'
+                                  ? 'bg-pri text-on-pri ring-pri-line'
+                                  : 'bg-white text-nav ring-line hover:bg-soft'
                               }`}
                             >
                               {p.meta.name}
@@ -1039,35 +986,35 @@ export function SettingsPage({ platforms, profile }: SettingsPageProps) {
 
                     <div className="grid gap-3 sm:grid-cols-3">
                       <div>
-                        <label className="mb-1 block text-[11px] font-semibold text-[#45536B]">Daily Email Cap</label>
+                        <label className="mb-1 block text-xs font-semibold text-nav">Daily Email Cap</label>
                         <input type="number" min={1} max={200} value={dailyLimit} onChange={(e) => setDailyLimit(Number(e.target.value))} className="ap-field bg-white" />
                       </div>
                       <div>
-                        <label className="mb-1 block text-[11px] font-semibold text-[#45536B]">Delay Between Emails (sec)</label>
+                        <label className="mb-1 block text-xs font-semibold text-nav">Delay Between Emails (sec)</label>
                         <input type="number" min={0} max={300} value={minDelaySeconds} onChange={(e) => setMinDelaySeconds(Number(e.target.value))} className="ap-field bg-white" />
                       </div>
                       <div>
-                        <label className="mb-1 block text-[11px] font-semibold text-[#45536B]">Scroll Depth (0–6)</label>
+                        <label className="mb-1 block text-xs font-semibold text-nav">Scroll Depth (0–6)</label>
                         <input type="number" min={0} max={6} value={maxScrolls} onChange={(e) => setMaxScrolls(Number(e.target.value))} className="ap-field bg-white" />
                       </div>
                       <div>
-                        <label className="mb-1 block text-[11px] font-semibold text-[#45536B]">Warm-Up Start Cap</label>
+                        <label className="mb-1 block text-xs font-semibold text-nav">Warm-Up Start Cap</label>
                         <input type="number" min={1} max={100} value={warmupStartCap} onChange={(e) => setWarmupStartCap(Number(e.target.value))} className="ap-field bg-white" />
                       </div>
                       <div>
-                        <label className="mb-1 block text-[11px] font-semibold text-[#45536B]">Warm-Up Step / Day</label>
+                        <label className="mb-1 block text-xs font-semibold text-nav">Warm-Up Step / Day</label>
                         <input type="number" min={1} max={50} value={warmupStepPerDay} onChange={(e) => setWarmupStepPerDay(Number(e.target.value))} className="ap-field bg-white" />
                       </div>
                       <div>
-                        <label className="mb-1 block text-[11px] font-semibold text-[#45536B]">Digest Alert Email</label>
+                        <label className="mb-1 block text-xs font-semibold text-nav">Digest Alert Email</label>
                         <input type="email" value={digestRecipientEmail} onChange={(e) => setDigestRecipientEmail(e.target.value)} placeholder="Same as SMTP" className="ap-field bg-white" />
                       </div>
                       <div className="sm:col-span-3">
-                        <label className="mb-1 block text-[11px] font-semibold text-[#45536B]">ATS Board Targets (greenhouse:stripe, lever:postman, ashby:linear)</label>
+                        <label className="mb-1 block text-xs font-semibold text-nav">ATS Board Targets (greenhouse:stripe, lever:postman, ashby:linear)</label>
                         <input type="text" value={atsTargetsText} onChange={(e) => setAtsTargetsText(e.target.value)} placeholder="greenhouse:stripe, ashby:linear" className="ap-field bg-white" />
                       </div>
                       <div className="sm:col-span-3">
-                        <div className="mb-1 text-[11px] font-semibold text-[#45536B]">Scheduled Public Job Feeds</div>
+                        <div className="mb-1 text-xs font-semibold text-nav">Scheduled Public Job Feeds</div>
                         <div className="flex flex-wrap gap-1.5">
                           {(['hn_hiring', 'arbeitnow', 'remotive', 'remoteok'] as const).map((feed) => {
                             const active = publicFeedsEnabled.includes(feed);
@@ -1076,8 +1023,8 @@ export function SettingsPage({ platforms, profile }: SettingsPageProps) {
                                 key={feed}
                                 type="button"
                                 onClick={() => togglePublicFeed(feed)}
-                                className={`rounded-full px-3 py-1 text-[11px] font-semibold ring-1 ${
-                                  active ? 'bg-[#204887] text-white ring-[#204887]' : 'bg-white text-[#45536B] ring-[#DEE5F0]'
+                                className={`rounded-full px-3 py-1 text-xs font-semibold ring-1 ${
+                                  active ? 'bg-pri text-on-pri ring-pri-line' : 'bg-white text-nav ring-line'
                                 }`}
                               >
                                 {feed}
@@ -1087,21 +1034,21 @@ export function SettingsPage({ platforms, profile }: SettingsPageProps) {
                         </div>
                       </div>
                       <div className="sm:col-span-3">
-                        <label className="mb-1 block text-[11px] font-semibold text-[#45536B]">Follow-Up Template (optional)</label>
+                        <label className="mb-1 block text-xs font-semibold text-nav">Follow-Up Template (optional)</label>
                         <textarea rows={2} value={followUpTemplate} onChange={(e) => setFollowUpTemplate(e.target.value)} placeholder="Hi {{greeting}}, gently following up on my application..." className="ap-field bg-white" />
                       </div>
                       <div>
-                        <label className="mb-1 block text-[11px] font-semibold text-[#45536B]">
-                          Telegram Bot Token {settings?.hasTelegramBotToken && <span className="font-normal text-[#204887]">(saved)</span>}
+                        <label className="mb-1 block text-xs font-semibold text-nav">
+                          Telegram Bot Token {settings?.hasTelegramBotToken && <span className="font-normal text-link">(saved)</span>}
                         </label>
                         <input type="password" value={telegramBotToken} onChange={(e) => setTelegramBotToken(e.target.value)} placeholder={settings?.hasTelegramBotToken ? 'Keep saved' : '123456:ABC...'} className="ap-field bg-white" />
                       </div>
                       <div>
-                        <label className="mb-1 block text-[11px] font-semibold text-[#45536B]">Telegram Chat ID</label>
+                        <label className="mb-1 block text-xs font-semibold text-nav">Telegram Chat ID</label>
                         <input type="text" value={telegramChatId} onChange={(e) => setTelegramChatId(e.target.value)} placeholder="987654321" className="ap-field bg-white" />
                       </div>
                       <div>
-                        <label className="mb-1 block text-[11px] font-semibold text-[#45536B]">Alert Webhook URL</label>
+                        <label className="mb-1 block text-xs font-semibold text-nav">Alert Webhook URL</label>
                         <input type="url" value={alertWebhookUrl} onChange={(e) => setAlertWebhookUrl(e.target.value)} placeholder="https://ntfy.sh/your-topic" className="ap-field bg-white" />
                       </div>
                     </div>
@@ -1113,7 +1060,7 @@ export function SettingsPage({ platforms, profile }: SettingsPageProps) {
                     type="button"
                     disabled={testingAlerts}
                     onClick={() => void handleTestPushAlerts()}
-                    className="ap-press inline-flex items-center gap-1.5 rounded-full border border-[#DEE5F0] bg-white px-4 py-2 text-xs font-semibold text-[#0F1B30] hover:bg-[#F1F5FC] disabled:opacity-50"
+                    className="ap-btn ap-btn-sm ap-btn-secondary"
                   >
                     {testingAlerts && <Loader2 className="h-3.5 w-3.5 animate-spin" />}
                     <span>Test Push Alerts</span>
@@ -1122,7 +1069,7 @@ export function SettingsPage({ platforms, profile }: SettingsPageProps) {
                     type="button"
                     disabled={saving}
                     onClick={() => void handleSaveAutopilot()}
-                    className="ap-press inline-flex items-center gap-1.5 rounded-full bg-[#204887] px-5 py-2 text-xs font-bold text-white shadow-sm hover:bg-[#173566] disabled:opacity-50"
+                    className="ap-btn ap-btn-sm ap-btn-primary"
                   >
                     {saving ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <Save className="h-3.5 w-3.5" />}
                     <span>Save Settings</span>
@@ -1136,20 +1083,20 @@ export function SettingsPage({ platforms, profile }: SettingsPageProps) {
           {section === 'template' && (
             <form onSubmit={handleSaveTemplate} className="ap-card space-y-4 p-6">
               <div>
-                <h2 className="text-base font-bold text-[#0F1B30]">Sample Outreach Message</h2>
-                <p className="mt-0.5 text-xs text-[#45536B]">
+                <h2 className="text-base font-semibold text-ink">Sample Outreach Message</h2>
+                <p className="mt-0.5 text-xs text-nav">
                   Write once — ApplyPilot automatically fills in each job’s role, company, matching skills, and linked projects.
                 </p>
               </div>
 
               <div>
-                <label className="mb-1 block text-xs font-semibold text-[#0F1B30]">Email Subject</label>
+                <label className="mb-1 block text-xs font-semibold text-ink">Email Subject</label>
                 <input type="text" value={templateSubject} onChange={(e) => setTemplateSubject(e.target.value)} className="ap-field" />
               </div>
 
               <div>
                 <div className="mb-1.5 flex flex-wrap items-center justify-between gap-2">
-                  <label className="text-xs font-semibold text-[#0F1B30]">Message Body</label>
+                  <label className="text-xs font-semibold text-ink">Message Body</label>
                   <div className="flex flex-wrap gap-1">
                     {TEMPLATE_CHIPS.map((chip) => (
                       <button
@@ -1162,7 +1109,7 @@ export function SettingsPage({ platforms, profile }: SettingsPageProps) {
                               : `${prev} ${chip.token}`,
                           )
                         }
-                        className="rounded-full bg-[#EAF1FF] px-2.5 py-0.5 text-[10px] font-semibold text-[#204887] hover:bg-[#DCE8FF]"
+                        className="rounded-full bg-peach px-2.5 py-0.5 text-xs font-semibold text-link hover:bg-peach"
                       >
                         + {chip.label}
                       </button>
@@ -1174,13 +1121,13 @@ export function SettingsPage({ platforms, profile }: SettingsPageProps) {
 
               <div className="flex flex-wrap items-center justify-between gap-3">
                 <div className="flex items-center gap-2 text-xs">
-                  <span className="font-semibold text-[#45536B]">Manual send mode:</span>
+                  <span className="font-semibold text-nav">Manual send mode:</span>
                   <select value={sendMode} onChange={(e) => setSendMode(e.target.value as EmailSendMode)} className="ap-field w-auto py-1.5">
                     <option value="review">Review before sending (recommended)</option>
                     <option value="auto">Auto-send when scanning</option>
                   </select>
                 </div>
-                <button type="submit" disabled={saving} className="ap-press inline-flex items-center gap-1.5 rounded-full bg-[#204887] px-5 py-2 text-xs font-bold text-white hover:bg-[#173566] disabled:opacity-50">
+                <button type="submit" disabled={saving} className="ap-btn ap-btn-sm ap-btn-primary">
                   {saving ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <Save className="h-3.5 w-3.5" />}
                   <span>Save Template</span>
                 </button>

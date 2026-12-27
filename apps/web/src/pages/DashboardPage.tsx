@@ -1,18 +1,15 @@
 import {
   AlertTriangle,
-  BarChart3,
-  Calendar,
+  ArrowUpRight,
   Check,
   ChevronRight,
   Copy,
   Download,
   ExternalLink,
-  FileBarChart2,
   FileText,
   Loader2,
   Mail,
   MessageCircle,
-  MoreHorizontal,
   Phone,
   Play,
   Plus,
@@ -25,10 +22,12 @@ import {
   XCircle,
 } from 'lucide-react';
 import { useCallback, useEffect, useMemo, useState, type FormEvent } from 'react';
-import { useNavigate, useSearchParams } from 'react-router-dom';
+import { Link, useNavigate, useSearchParams } from 'react-router-dom';
 import { api } from '../api/client';
 import { ApplicationDetailDrawer } from '../components/ApplicationDetailDrawer';
 import { ActionSheetTab, AnalyticsRecallTab } from '../components/DashboardPowerTabs';
+import { GlassIcon, type GlassIconHue, type GlassIconKind } from '../components/GlassIcon';
+import { StepList, StepRing } from '../components/RunProgress';
 import { SetupChecklistBanner } from '../components/SetupChecklistBanner';
 import { cleanCompanyDisplay, cleanRoleDisplay, formatWhatsAppHref } from '../lib/ui-format';
 import type {
@@ -37,17 +36,54 @@ import type {
   DashboardDateBucket,
   DashboardSummaryResponse,
   JobOpening,
+  JobStatus,
   PhoneLeadStatus,
   PhoneOutreachLead,
   PlatformName,
   PlatformSummary,
 } from '../types';
+import { getStatusMeta } from '../lib/status';
+import { currentRunStep } from '../lib/run-steps';
 import { StatusChip } from '../ui/StatusChip';
 
-type DashboardTab = 'dates' | 'action' | 'analytics' | 'phones' | 'reports';
+type DashboardTab = 'overview' | 'dates' | 'action' | 'analytics' | 'phones' | 'reports';
+/** A job in one of these states has stopped until the person does something. */
+const WAITING: JobStatus[] = ['waiting_captcha', 'waiting_login', 'waiting_review', 'needs_confirmation'];
+
 type DateDetailFilter = 'all' | 'email' | 'portal' | 'replied' | 'bounced' | 'queued' | 'failed';
 
-const VALID_TABS: DashboardTab[] = ['dates', 'action', 'analytics', 'phones', 'reports'];
+const VALID_TABS: DashboardTab[] = ['overview', 'dates', 'action', 'analytics', 'phones', 'reports'];
+
+interface DashboardTile {
+  icon: GlassIconKind;
+  hue: GlassIconHue;
+  tone: string;
+  value: number;
+  label: string;
+  note: string;
+  onClick: () => void;
+}
+
+/** Short words beside the step a job is on. */
+const RUN_NOTE: Partial<Record<JobStatus, string>> = {
+  queued: 'Next',
+  waiting_login: 'Sign in first',
+  applying: 'Now',
+  waiting_captcha: 'CAPTCHA',
+  waiting_review: 'Your turn',
+  needs_confirmation: 'Did it send?',
+};
+
+function monogram(company: string): string {
+  return (cleanCompanyDisplay(company).trim()[0] || 'C').toUpperCase();
+}
+
+function greeting(timeZone: string): string {
+  const hour = Number(
+    new Intl.DateTimeFormat('en-GB', { timeZone, hour: '2-digit', hourCycle: 'h23' }).format(new Date()),
+  );
+  return hour < 12 ? 'Good morning' : hour < 17 ? 'Good afternoon' : 'Good evening';
+}
 
 function formatShortDate(dateKey: string): string {
   const [y, m, d] = dateKey.split('-').map(Number);
@@ -105,12 +141,14 @@ function getDateKeyInTz(date: Date, timeZone: string): string {
 }
 
 interface DashboardPageProps {
+  firstName?: string;
   platforms: PlatformSummary[];
   onNavigateProfile: () => void;
   onNavigatePlatform: (platform: PlatformName) => void;
 }
 
 export function DashboardPage({
+  firstName,
   platforms,
   onNavigateProfile,
   onNavigatePlatform,
@@ -118,12 +156,12 @@ export function DashboardPage({
   const navigate = useNavigate();
   const [searchParams, setSearchParams] = useSearchParams();
   const tabParam = searchParams.get('tab') as DashboardTab | null;
-  const initialTab: DashboardTab = tabParam && VALID_TABS.includes(tabParam) ? tabParam : 'dates';
+  const activeTab: DashboardTab = tabParam && VALID_TABS.includes(tabParam) ? tabParam : 'overview';
 
   const [summary, setSummary] = useState<DashboardSummaryResponse | null>(null);
-  const [waitingJobs, setWaitingJobs] = useState<JobOpening[]>([]);
+  const [jobs, setJobs] = useState<JobOpening[]>([]);
+  const [runJobId, setRunJobId] = useState<string | null>(null);
   const [loading, setLoading] = useState(true);
-  const [activeTab, setActiveTabState] = useState<DashboardTab>(initialTab);
   const [selectedDate, setSelectedDate] = useState('');
   const [dateFilter, setDateFilter] = useState<DateDetailFilter>('all');
   const [drawerEntry, setDrawerEntry] = useState<DashboardApplicationEntry | null>(null);
@@ -153,8 +191,7 @@ export function DashboardPage({
 
   const setActiveTab = useCallback(
     (tab: DashboardTab) => {
-      setActiveTabState(tab);
-      if (tab === 'dates') {
+      if (tab === 'overview') {
         const next = new URLSearchParams(searchParams);
         next.delete('tab');
         setSearchParams(next, { replace: true });
@@ -165,12 +202,6 @@ export function DashboardPage({
     [searchParams, setSearchParams],
   );
 
-  useEffect(() => {
-    if (tabParam && VALID_TABS.includes(tabParam) && tabParam !== activeTab) {
-      setActiveTabState(tabParam);
-    }
-  }, [tabParam, activeTab]);
-
   const loadSummary = useCallback(async (silent = false) => {
     if (!silent) setLoading(true);
     try {
@@ -179,15 +210,7 @@ export function DashboardPage({
         api.listJobs().catch(() => null),
       ]);
       setSummary(res);
-      if (jobsRes) {
-        setWaitingJobs(
-          jobsRes.jobs.filter((j) =>
-            ['waiting_captcha', 'waiting_login', 'waiting_review', 'needs_confirmation'].includes(
-              j.status,
-            ),
-          ),
-        );
-      }
+      if (jobsRes) setJobs(jobsRes.jobs);
       setSelectedDate((prev) =>
         prev && res.byDate.some((b) => b.date === prev) ? prev : (res.byDate[0]?.date ?? ''),
       );
@@ -406,6 +429,18 @@ export function DashboardPage({
     }
   };
 
+  const waitingJobs = useMemo(() => jobs.filter((j) => WAITING.includes(j.status)), [jobs]);
+  /** Jobs the ring can show: what needs you first, then what is running, then what is next. */
+  const runJobs = useMemo(
+    () =>
+      [
+        ...waitingJobs,
+        ...jobs.filter((j) => j.status === 'applying'),
+        ...jobs.filter((j) => j.status === 'queued'),
+      ].slice(0, 4),
+    [jobs, waitingJobs],
+  );
+
   const auto = summary?.automation;
   const kpis = summary?.kpis;
   const tz = auto?.automationTimezone || 'Asia/Kolkata';
@@ -496,6 +531,11 @@ export function DashboardPage({
     });
   }, [summary?.phoneLeads, phoneFilter, phoneSearch]);
 
+  const siteName = useCallback(
+    (id: string) => platforms.find((p) => p.platform === id)?.meta.name ?? id.replace(/_/g, ' '),
+    [platforms],
+  );
+
   const waitingItems = useMemo(() => {
     const items: Array<{
       id: string;
@@ -516,7 +556,7 @@ export function DashboardPage({
       items.push({
         id: `job-${job.id}`,
         title: `${cleanCompanyDisplay(job.company)} · ${cleanRoleDisplay(job.title)}`,
-        detail: `${label} on ${job.platform}`,
+        detail: `${label} on ${siteName(job.platform)}`,
         cta: 'Open',
         onClick: () => onNavigatePlatform(job.platform),
       });
@@ -542,20 +582,31 @@ export function DashboardPage({
       });
     }
     return items.slice(0, 4);
-  }, [waitingJobs, kpis?.emailQueued, summary?.reports, navigate, onNavigatePlatform, setActiveTab]);
+  }, [waitingJobs, kpis?.emailQueued, summary?.reports, navigate, onNavigatePlatform, setActiveTab, siteName]);
+
+  const interviews = useMemo(
+    () => (summary?.byDate ?? []).flatMap((b) => b.applications).filter((a) => a.replyCategory === 'interview_invite'),
+    [summary?.byDate],
+  );
+  const upcoming = useMemo(() => {
+    const now = Date.now();
+    return interviews
+      .filter((a) => a.interviewAt && new Date(a.interviewAt).getTime() >= now)
+      .sort((a, b) => (a.interviewAt ?? '').localeCompare(b.interviewAt ?? ''))
+      .slice(0, 3);
+  }, [interviews]);
 
   if (loading && !summary) {
     return (
-      <div className="space-y-3.5" aria-label="Loading dashboard">
-        <div className="gp-skeleton h-9 w-48" />
-        <div className="grid gap-3.5 lg:grid-cols-[minmax(0,1.45fr)_minmax(0,1fr)]">
-          <div className="gp-skeleton h-52" />
-          <div className="gp-skeleton h-52" />
-        </div>
-        <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
-          {[1, 2, 3, 4].map((n) => (
-            <div key={n} className="gp-skeleton h-20" />
-          ))}
+      <div className="space-y-4" aria-label="Loading dashboard">
+        <div className="gp-skeleton h-11 w-64" />
+        <div className="grid gap-4 lg:grid-cols-[minmax(0,1.38fr)_minmax(0,1fr)]">
+          <div className="gp-skeleton h-96" />
+          <div className="grid grid-cols-2 gap-3">
+            {[1, 2, 3, 4, 5, 6].map((n) => (
+              <div key={n} className="gp-skeleton h-[120px]" />
+            ))}
+          </div>
         </div>
       </div>
     );
@@ -568,17 +619,81 @@ export function DashboardPage({
   const repliedCount = kpis?.repliedCount ?? 0;
   const replyRate = totalApplied > 0 ? Math.round((repliedCount / totalApplied) * 100) : 0;
   const emailQueued = kpis?.emailQueued ?? 0;
-  const segmentsTotal = Math.min(12, Math.max(1, dailyLimit));
-  const segmentsFilled = Math.round((Math.min(sentToday, dailyLimit) / dailyLimit) * segmentsTotal);
+  const runJob = runJobs.find((j) => j.id === runJobId) ?? runJobs[0] ?? null;
+  const nextInterview = upcoming[0]?.interviewAt;
+  const tiles: DashboardTile[] = [
+    {
+      icon: 'plane',
+      hue: 'sky',
+      tone: 'ap-tile-sky',
+      value: totalApplied,
+      label: 'Applied',
+      note: `${last7Total} in 7 days`,
+      onClick: () => {
+        setDateFilter('all');
+        setActiveTab('dates');
+      },
+    },
+    {
+      icon: 'chat',
+      hue: 'sky',
+      tone: 'ap-tile-sky',
+      value: repliedCount,
+      label: 'Replies',
+      note: `${replyRate}% reply rate`,
+      onClick: () => setActiveTab('action'),
+    },
+    {
+      icon: 'calendar',
+      hue: 'mint',
+      tone: 'ap-tile-mint',
+      value: interviews.length,
+      label: 'Interviews',
+      note: nextInterview ? `Next: ${formatShortDate(getDateKeyInTz(new Date(nextInterview), tz))}` : 'None booked',
+      onClick: () => setActiveTab('action'),
+    },
+    {
+      icon: 'phone',
+      hue: 'mint',
+      tone: 'ap-tile-mint',
+      value: kpis?.phoneLeadsCount ?? 0,
+      label: 'Phone leads',
+      note: `${kpis?.phoneLeadsNew ?? 0} new`,
+      onClick: () => setActiveTab('phones'),
+    },
+    {
+      icon: 'mail',
+      hue: 'coral',
+      tone: 'ap-tile-coral',
+      value: emailQueued,
+      label: 'Emails to read',
+      note: 'Drafted for you',
+      onClick: () => navigate('/outreach'),
+    },
+    {
+      icon: 'check',
+      hue: 'sun',
+      tone: '',
+      value: sentToday,
+      label: 'Sent today',
+      note: `Of ${dailyLimit} allowed`,
+      onClick: () => setActiveTab('reports'),
+    },
+  ];
+  const waitingCount = waitingItems.length;
 
   return (
-    <div className="gp-animate-fade-up space-y-3.5">
-      {/* Compact Header */}
-      <header className="flex flex-wrap items-center justify-between gap-2.5">
+    <div className="gp-animate-fade-up space-y-4">
+      <header className="ap-page-head">
         <div>
-          <h1 className="text-[21px] font-semibold tracking-tight text-[#0F1B30] sm:text-[22px]">
-            Dashboard
+          <h1>
+            {greeting(tz)}
+            {firstName ? `, ${firstName}` : ''}
           </h1>
+          <p>
+            {sentToday} sent today
+            {waitingCount > 0 ? `, ${waitingCount} waiting for you.` : '. Nothing is waiting for you.'}
+          </p>
         </div>
 
         <div className="relative flex flex-wrap items-center gap-2">
@@ -589,9 +704,9 @@ export function DashboardPage({
             className="ap-btn ap-btn-secondary"
           >
             {runningAction === 'scan' ? (
-              <Loader2 className="h-3.5 w-3.5 animate-spin text-[#204887]" />
+              <Loader2 className="h-3.5 w-3.5 animate-spin text-nav" />
             ) : (
-              <Search className="h-3.5 w-3.5 text-[#204887]" />
+              <Search className="h-3.5 w-3.5 text-nav" />
             )}
             <span>{runningAction === 'scan' ? 'Scanning...' : 'Scan jobs'}</span>
           </button>
@@ -615,50 +730,51 @@ export function DashboardPage({
               type="button"
               onClick={() => setShowMoreMenu((v) => !v)}
               aria-label="More actions"
-              className="ap-btn ap-btn-secondary px-2.5"
+              aria-expanded={showMoreMenu}
+              className="ap-btn ap-btn-secondary"
             >
-              <MoreHorizontal className="h-4 w-4" />
+              More
             </button>
             {showMoreMenu && (
               <>
                 <div className="fixed inset-0 z-20" onClick={() => setShowMoreMenu(false)} />
-                <div className="absolute right-0 top-10 z-30 w-48 rounded-[12px] border border-[#DEE5F0] bg-white p-1 shadow-lg">
+                <div className="ap-menu absolute right-0 top-[46px] z-30 w-[210px] max-[860px]:left-0 max-[860px]:right-auto">
                   <button
                     type="button"
                     disabled={syncingReplies}
                     onClick={() => void handleSyncReplies()}
-                    className="flex w-full items-center gap-2 rounded-[8px] px-2.5 py-2 text-left text-[12.5px] font-medium text-[#0F1B30] hover:bg-[#F1F5FC] disabled:opacity-50"
+                    className="ap-menu-item"
                   >
-                    <RefreshCw className={`h-3.5 w-3.5 text-[#55627A] ${syncingReplies ? 'animate-spin' : ''}`} />
+                    <RefreshCw className={`h-3.5 w-3.5 text-muted ${syncingReplies ? 'animate-spin' : ''}`} />
                     Sync replies
                   </button>
                   <button
                     type="button"
                     onClick={() => void handleRun('apply')}
-                    className="flex w-full items-center gap-2 rounded-[8px] px-2.5 py-2 text-left text-[12.5px] font-medium text-[#0F1B30] hover:bg-[#F1F5FC]"
+                    className="ap-menu-item"
                   >
-                    <Send className="h-3.5 w-3.5 text-[#55627A]" /> Apply queued
+                    <Send className="h-3.5 w-3.5 text-muted" /> Apply queued
                   </button>
                   <button
                     type="button"
                     onClick={() => void handleRunFollowUps()}
-                    className="flex w-full items-center gap-2 rounded-[8px] px-2.5 py-2 text-left text-[12.5px] font-medium text-[#0F1B30] hover:bg-[#F1F5FC]"
+                    className="ap-menu-item"
                   >
-                    <Mail className="h-3.5 w-3.5 text-[#55627A]" /> Send follow-ups
+                    <Mail className="h-3.5 w-3.5 text-muted" /> Send follow-ups
                   </button>
                   <button
                     type="button"
                     onClick={() => void handleTestDigest()}
-                    className="flex w-full items-center gap-2 rounded-[8px] px-2.5 py-2 text-left text-[12.5px] font-medium text-[#0F1B30] hover:bg-[#F1F5FC]"
+                    className="ap-menu-item"
                   >
-                    <Mail className="h-3.5 w-3.5 text-[#55627A]" /> Test digest
+                    <Mail className="h-3.5 w-3.5 text-muted" /> Test digest
                   </button>
                   <button
                     type="button"
                     onClick={() => void handleTestPushAlerts()}
-                    className="flex w-full items-center gap-2 rounded-[8px] px-2.5 py-2 text-left text-[12.5px] font-medium text-[#0F1B30] hover:bg-[#F1F5FC]"
+                    className="ap-menu-item"
                   >
-                    <Sparkles className="h-3.5 w-3.5 text-[#55627A]" /> Test alerts
+                    <Sparkles className="h-3.5 w-3.5 text-muted" /> Test alerts
                   </button>
                   <button
                     type="button"
@@ -666,9 +782,9 @@ export function DashboardPage({
                       setShowMoreMenu(false);
                       void loadSummary(true);
                     }}
-                    className="flex w-full items-center gap-2 rounded-[8px] px-2.5 py-2 text-left text-[12.5px] font-medium text-[#0F1B30] hover:bg-[#F1F5FC]"
+                    className="ap-menu-item"
                   >
-                    <RefreshCw className="h-3.5 w-3.5 text-[#55627A]" /> Refresh data
+                    <RefreshCw className="h-3.5 w-3.5 text-muted" /> Refresh data
                   </button>
                 </div>
               </>
@@ -680,19 +796,19 @@ export function DashboardPage({
       {/* Run and apply confirmation */}
       {confirmRunOpen && (
         <div className="fixed inset-0 z-50 flex items-center justify-center p-4">
-          <div className="absolute inset-0 bg-[#0F1B30]/35" onClick={() => setConfirmRunOpen(false)} />
+          <div className="absolute inset-0 ap-veil" onClick={() => setConfirmRunOpen(false)} />
           <div
             role="dialog"
             aria-modal="true"
             aria-labelledby="run-apply-title"
-            className="relative z-10 w-full max-w-md rounded-[14px] border border-[#DEE5F0] bg-white p-5 shadow-xl"
+            className="ap-sheet relative z-10 w-full max-w-md p-6"
           >
-            <h2 id="run-apply-title" className="text-[15px] font-semibold text-[#0F1B30]">
+            <h2 id="run-apply-title" className="text-lg font-semibold text-ink">
               Scan and send real emails?
             </h2>
-            <p className="mt-1.5 text-[12.5px] leading-relaxed text-[#45536B]">
+            <p className="mt-1.5 text-xs leading-relaxed text-nav">
               This scans your connected job sites and sends approved outreach emails (daily cap:{' '}
-              <strong className="text-[#0F1B30]">
+              <strong className="text-ink">
                 {sentToday}/{dailyLimit}
               </strong>
               {emailQueued > 0 ? `, ${emailQueued} currently queued/draft` : ''}). Portal applications still pause before final submit.
@@ -720,24 +836,24 @@ export function DashboardPage({
       {notice && (
         <div
           role={notice.kind === 'error' ? 'alert' : 'status'}
-          className={`flex items-start justify-between gap-3 rounded-[10px] border px-3.5 py-2.5 text-[12.5px] font-medium ${
+          className={`flex items-start justify-between gap-3 rounded-[16px] border px-3.5 py-2.5 text-xs font-medium ${
             notice.kind === 'error'
-              ? 'border-[#B42318]/20 bg-[#FEF3F2] text-[#B42318]'
-              : 'border-[#DCE8FF] bg-[#EAF1FF] text-[#173566]'
+              ? 'border-bad-ink/20 bg-bad text-bad-ink'
+              : 'border-line bg-peach text-link'
           }`}
         >
           <div className="flex items-start gap-2">
             {notice.kind === 'error' ? (
               <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0" />
             ) : (
-              <Check className="mt-0.5 h-4 w-4 shrink-0 text-[#204887]" />
+              <Check className="mt-0.5 h-4 w-4 shrink-0 text-nav" />
             )}
             <span>{notice.text}</span>
           </div>
           <button
             type="button"
             onClick={() => setNotice(null)}
-            className="shrink-0 text-[11.5px] font-semibold opacity-80 hover:opacity-100"
+            className="shrink-0 text-xs font-semibold opacity-80 hover:opacity-100"
           >
             Dismiss
           </button>
@@ -757,242 +873,260 @@ export function DashboardPage({
         />
       )}
 
-      {/* Version 1 Hero Row: Single blue chart card + Waiting for you card */}
-      <section className="grid gap-3.5 lg:grid-cols-[minmax(0,1.45fr)_minmax(0,1fr)]">
-        <div className="ap-hero-card flex flex-col justify-between p-4 sm:p-5">
-          <div className="flex flex-wrap items-start justify-between gap-2">
-            <div>
-              <div className="text-[12px] font-medium text-[#D3E1FA]">Applications</div>
-              <div className="mt-1 flex items-baseline gap-2.5">
-                <span className="text-[38px] font-semibold leading-none tracking-tight text-white tabular-nums sm:text-[42px]">
-                  {totalApplied}
-                </span>
-                <span className="text-[12px] text-[#D3E1FA] tabular-nums">
-                  {kpis?.emailSent ?? 0} email · {kpis?.portalApplied ?? 0} job sites
+      <div className="ap-tabs" role="tablist" aria-label="Dashboard sections">
+        {(
+          [
+            ['overview', 'Overview'],
+            ['dates', 'By date'],
+            ['action', 'To do today'],
+            ['analytics', 'Analytics and recall'],
+            ['phones', 'Phone leads'],
+            ['reports', 'Daily reports'],
+          ] as const
+        ).map(([id, label]) => (
+          <button
+            key={id}
+            type="button"
+            role="tab"
+            aria-selected={activeTab === id}
+            onClick={() => setActiveTab(id)}
+            className="ap-tab"
+          >
+            {label}
+          </button>
+        ))}
+      </div>
+
+      {activeTab === 'overview' && (
+        <>
+          <div className="grid gap-4 min-[1181px]:grid-cols-[minmax(0,1.38fr)_minmax(0,1fr)]">
+            {/* The application the agent is on */}
+            <section className="ap-card flex flex-col gap-4 px-5 py-[18px]" aria-label="Current application">
+              {runJob ? (
+                <>
+                  <div className="flex flex-wrap items-center gap-3">
+                    <span className="ap-mono" aria-hidden="true">
+                      {monogram(runJob.company)}
+                    </span>
+                    <div className="min-w-0 flex-1">
+                      <h2 className="truncate text-lg font-semibold">{cleanCompanyDisplay(runJob.company)}</h2>
+                      <p className="truncate text-xs text-muted">
+                        {[cleanRoleDisplay(runJob.title), runJob.location, runJob.salary].filter(Boolean).join(', ')}
+                      </p>
+                    </div>
+                    {runJobs.length > 1 && (
+                      <div className="ap-tabs">
+                        {runJobs.map((job) => {
+                          const on = job.id === runJob.id;
+                          const name = `${cleanCompanyDisplay(job.company)}, ${getStatusMeta(job.status).label}`;
+                          return (
+                            <button
+                              key={job.id}
+                              type="button"
+                              aria-pressed={on}
+                              aria-label={name}
+                              title={name}
+                              onClick={() => setRunJobId(job.id)}
+                              className={`grid h-[34px] w-[34px] flex-none place-items-center rounded-full text-xs font-semibold ${
+                                on ? 'bg-pri text-on-pri' : 'hover:bg-soft'
+                              }`}
+                            >
+                              {monogram(job.company)}
+                            </button>
+                          );
+                        })}
+                      </div>
+                    )}
+                  </div>
+
+                  <div className="grid flex-1 items-center gap-6 sm:grid-cols-[auto_minmax(0,1fr)]">
+                    <div className="flex flex-col items-center gap-3">
+                      <StepRing current={currentRunStep(runJob.status)} />
+                      <StatusChip
+                        status={runJob.status}
+                        label={
+                          runJob.status === 'queued'
+                            ? 'Waiting to start'
+                            : runJob.status === 'applying'
+                              ? 'Filling it in'
+                              : undefined
+                        }
+                      />
+                    </div>
+                    <StepList current={currentRunStep(runJob.status)} currentNote={RUN_NOTE[runJob.status]} />
+                  </div>
+
+                  <div className="flex flex-wrap items-center justify-between gap-2 border-t border-line pt-3.5">
+                    <Link to="/queue" className="ap-link">
+                      Job queue
+                    </Link>
+                    <button
+                      type="button"
+                      onClick={() => onNavigatePlatform(runJob.platform)}
+                      className="ap-btn ap-btn-primary"
+                    >
+                      Open the agent
+                    </button>
+                  </div>
+                </>
+              ) : (
+                <div className="grid flex-1 items-center gap-6 sm:grid-cols-[auto_minmax(0,1fr)]">
+                  <div className="mx-auto">
+                    <StepRing current={0} caption="No job running" />
+                  </div>
+                  <div className="space-y-3">
+                    <h2 className="text-lg font-semibold">No application is running</h2>
+                    <p className="text-muted">
+                      Pick a job site and find jobs. The agent fills in each form and stops for you before it sends.
+                    </p>
+                    <Link to="/platforms" className="ap-btn ap-btn-secondary">
+                      Choose a job site
+                    </Link>
+                  </div>
+                </div>
+              )}
+            </section>
+
+            <div className="grid grid-cols-2 gap-3 sm:max-[1180px]:grid-cols-3">
+              {tiles.map((tile) => (
+                <button
+                  key={tile.label}
+                  type="button"
+                  onClick={tile.onClick}
+                  className={`ap-tile ${tile.tone}`}
+                >
+                  <GlassIcon kind={tile.icon} hue={tile.hue} />
+                  <ArrowUpRight className="ap-tile-go h-[18px] w-[18px]" strokeWidth={1.8} aria-hidden="true" />
+                  <b className="ap-tile-n">{tile.value}</b>
+                  <b>{tile.label}</b>
+                  <span>{tile.note}</span>
+                </button>
+              ))}
+            </div>
+          </div>
+
+          <div className="grid gap-4 min-[1181px]:grid-cols-[minmax(0,1.38fr)_minmax(0,1fr)]">
+            <section className="ap-card flex flex-col gap-3 px-5 py-[18px]">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <h2 className="text-lg font-semibold">Applications sent</h2>
+                <span className="text-muted">
+                  {formatShortDate(timeline14[0]?.date ?? '')} to{' '}
+                  {formatShortDate(timeline14[timeline14.length - 1]?.date ?? '')}
                 </span>
               </div>
-            </div>
-            <span className="text-[11.5px] text-[#D3E1FA] tabular-nums">
-              {formatShortDate(timeline14[0]?.date ?? '')} – {formatShortDate(timeline14[timeline14.length - 1]?.date ?? '')}
-            </span>
-          </div>
-
-          <div
-            className="mt-4 grid h-[86px] items-end gap-1.5"
-            style={{ gridTemplateColumns: 'repeat(14, minmax(0, 1fr))' }}
-            role="list"
-            aria-label="14-day applications chart"
-          >
-            {timeline14.map((day) => {
-              const isSelected = activeBucket?.date === day.date && day.hasBucket;
-              const pct = day.total > 0 ? Math.max(16, Math.round((day.total / timelineMax) * 100)) : 8;
-              return (
-                <button
-                  key={day.date}
-                  type="button"
-                  disabled={!day.hasBucket}
-                  onClick={() => {
-                    if (day.hasBucket) {
-                      setSelectedDate(day.date);
-                      setActiveTab('dates');
-                    }
-                  }}
-                  title={`${formatFullDate(day.date)}: ${day.total} applied`}
-                  className={`group flex h-full flex-col items-center justify-end gap-1 ${
-                    day.hasBucket ? 'cursor-pointer' : 'cursor-default'
-                  }`}
-                >
-                  <div className="flex w-full flex-1 items-end justify-center">
-                    <div
-                      className={`w-full max-w-[20px] rounded-t-[4px] transition-colors ${
-                        day.total === 0
-                          ? 'bg-white/15'
-                          : isSelected
-                            ? 'bg-white'
-                            : 'bg-[#85B2F9] group-hover:bg-white/90'
-                      }`}
-                      style={{ height: `${pct}%` }}
-                    />
-                  </div>
-                  <span
-                    className={`text-[11px] leading-none tabular-nums ${
-                      isSelected ? 'font-semibold text-white' : 'text-[#D3E1FA]'
-                    }`}
-                  >
-                    {formatDayNumber(day.date)}
-                  </span>
-                </button>
-              );
-            })}
-          </div>
-        </div>
-
-        {/* Waiting for you */}
-        <div className="ap-card flex flex-col p-4">
-          <div className="flex items-center justify-between gap-2">
-            <h2 className="text-[14.5px] font-semibold text-[#0F1B30]">Waiting for you</h2>
-            {waitingItems.length > 0 && (
-              <span className="rounded-[7px] bg-[#DCE8FF] px-2 py-0.5 text-[11.5px] font-semibold tabular-nums text-[#173566]">
-                {waitingItems.length}
-              </span>
-            )}
-          </div>
-
-          {waitingItems.length === 0 ? (
-            <div className="flex flex-1 flex-col items-center justify-center py-6 text-center">
-              <p className="text-[13px] font-medium text-[#0F1B30]">Nothing waiting right now</p>
-              <p className="mt-1 text-[12px] text-[#55627A]">
-                CAPTCHAs, sign-ins, reviews, and email drafts appear here.
-              </p>
-            </div>
-          ) : (
-            <ul className="mt-3 divide-y divide-[#DEE5F0]">
-              {waitingItems.map((item, idx) => (
-                <li key={item.id} className="flex items-center justify-between gap-3 py-2.5 first:pt-0 last:pb-0">
-                  <div className="min-w-0">
-                    <div className="truncate text-[12.5px] font-semibold text-[#0F1B30]">
-                      {item.title}
-                    </div>
-                    <div className="truncate text-[11.5px] text-[#55627A]">{item.detail}</div>
-                  </div>
-                  <button
-                    type="button"
-                    onClick={item.onClick}
-                    className={`ap-btn min-h-[30px] shrink-0 px-3 text-[12px] ${
-                      idx === 0 ? 'ap-btn-primary' : 'ap-btn-secondary'
-                    }`}
-                  >
-                    {item.cta}
-                  </button>
-                </li>
-              ))}
-            </ul>
-          )}
-        </div>
-      </section>
-
-      {/* Compact 4 KPI Row */}
-      <section className="grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
-        <div className="ap-card p-3.5">
-          <div className="text-[12px] font-medium text-[#55627A]">Last 7 days</div>
-          <div className="mt-1 flex items-baseline gap-2">
-            <span className="text-[22px] font-semibold leading-tight text-[#0F1B30] tabular-nums">
-              {last7Total}
-            </span>
-            <span className="text-[11.5px] text-[#55627A]">applications</span>
-          </div>
-        </div>
-
-        <button
-          type="button"
-          onClick={() => {
-            setActiveTab('dates');
-            setDateFilter('replied');
-          }}
-          className="ap-card-interactive p-3.5 text-left"
-        >
-          <div className="text-[12px] font-medium text-[#55627A]">Replies &amp; bounces</div>
-          <div className="mt-1 flex items-baseline gap-2">
-            <span className="text-[22px] font-semibold leading-tight text-[#0F1B30] tabular-nums">
-              {repliedCount}
-            </span>
-            <span className="text-[11.5px] text-[#55627A] tabular-nums">
-              {replyRate}% rate
-              {kpis?.bouncedCount ? ` · ${kpis.bouncedCount} bounced` : ''}
-            </span>
-          </div>
-        </button>
-
-        <button
-          type="button"
-          onClick={() => setActiveTab('phones')}
-          className="ap-card-interactive p-3.5 text-left"
-        >
-          <div className="text-[12px] font-medium text-[#55627A]">Phone leads</div>
-          <div className="mt-1 flex items-baseline gap-2">
-            <span className="text-[22px] font-semibold leading-tight text-[#0F1B30] tabular-nums">
-              {kpis?.phoneLeadsCount ?? 0}
-            </span>
-            <span className="text-[11.5px] text-[#55627A] tabular-nums">
-              {kpis?.phoneLeadsNew ?? 0} new
-            </span>
-          </div>
-        </button>
-
-        <div className="ap-card p-3.5">
-          <div className="text-[12px] font-medium text-[#55627A]">Sent today</div>
-          <div className="mt-1 flex items-baseline gap-1.5">
-            <span className="text-[22px] font-semibold leading-tight text-[#0F1B30] tabular-nums">
-              {sentToday}
-            </span>
-            <span className="text-[12px] text-[#55627A] tabular-nums">/ {dailyLimit} limit</span>
-          </div>
-          <div className="mt-2 flex gap-1" aria-label={`Sent ${sentToday} of ${dailyLimit}`}>
-            {Array.from({ length: segmentsTotal }).map((_, idx) => (
-              <span
-                key={idx}
-                className={`h-1.5 flex-1 rounded-full ${
-                  idx < segmentsFilled ? 'bg-[#204887]' : 'bg-[#EEF2F8]'
-                }`}
-              />
-            ))}
-          </div>
-        </div>
-      </section>
-
-      {/* Solid Blue Page Tabs */}
-      <div className="flex flex-wrap items-center gap-1" role="tablist" aria-label="Dashboard sections">
-        {[
-          { id: 'dates' as const, label: 'By date', icon: Calendar, count: summary?.byDate.length ?? 0 },
-          {
-            id: 'action' as const,
-            label: 'To do today',
-            icon: Sparkles,
-            count: (kpis?.repliedCount ?? 0) + (kpis?.phoneLeadsNew ?? 0),
-          },
-          { id: 'analytics' as const, label: 'Analytics & recall', icon: BarChart3, count: 0 },
-          { id: 'phones' as const, label: 'Phone leads', icon: Phone, count: summary?.phoneLeads.length ?? 0 },
-          { id: 'reports' as const, label: 'Daily reports', icon: FileBarChart2, count: summary?.reports.length ?? 0 },
-        ].map((tab) => {
-          const Icon = tab.icon;
-          const active = activeTab === tab.id;
-          return (
-            <button
-              key={tab.id}
-              type="button"
-              role="tab"
-              aria-selected={active}
-              onClick={() => setActiveTab(tab.id)}
-              className={`inline-flex items-center gap-1.5 rounded-[9px] px-3 py-1.5 text-[12.5px] font-semibold transition-colors ${
-                active
-                  ? 'bg-[#204887] text-white'
-                  : 'border border-transparent text-[#45536B] hover:border-[#DEE5F0] hover:bg-white hover:text-[#0F1B30]'
-              }`}
-            >
-              <Icon className="h-3.5 w-3.5" />
-              <span>{tab.label}</span>
-              {tab.count > 0 && (
-                <span
-                  className={`rounded-full px-1.5 py-0.5 text-[11px] font-semibold leading-none tabular-nums ${
-                    active ? 'bg-white/20 text-white' : 'bg-[#EAF1FF] text-[#173566]'
-                  }`}
-                >
-                  {tab.count}
+              <div className="flex flex-wrap items-end gap-x-3 gap-y-1">
+                <span className="text-[44px] font-semibold leading-[0.95] tracking-[-0.05em] tabular-nums">
+                  {totalApplied}
                 </span>
-              )}
-            </button>
-          );
-        })}
-      </div>
+                <span className="pb-[3px] text-muted">
+                  {last7Total} in the last 7 days, {kpis?.emailSent ?? 0} by email and {kpis?.portalApplied ?? 0} on job
+                  sites
+                </span>
+              </div>
+              <div
+                className="mt-2 grid min-h-[170px] flex-1 grid-cols-[repeat(14,minmax(0,1fr))] gap-[7px] max-sm:gap-1"
+                role="list"
+                aria-label="Applications sent per day, last 14 days"
+              >
+                {timeline14.map((day, index) => (
+                  <div key={day.date} role="listitem" className="flex">
+                    <button
+                      type="button"
+                      disabled={!day.hasBucket}
+                      onClick={() => {
+                        setSelectedDate(day.date);
+                        setActiveTab('dates');
+                      }}
+                      title={`${formatFullDate(day.date)}: ${day.total} sent`}
+                      aria-label={`${formatFullDate(day.date)}: ${day.total} sent`}
+                      className="group flex w-full cursor-pointer flex-col items-center justify-end gap-[5px] text-xs tabular-nums disabled:cursor-default"
+                    >
+                      <span>{day.total}</span>
+                      <span className="flex w-full flex-1 items-end">
+                        <span
+                          className={`w-full rounded-[7px] ${
+                            index === timeline14.length - 1 ? 'bg-pri' : 'bg-sky group-enabled:group-hover:bg-brand-2'
+                          }`}
+                          style={{ height: `${Math.max(3, Math.round((day.total / timelineMax) * 100))}%` }}
+                        />
+                      </span>
+                      <span className="text-muted">{formatDayNumber(day.date)}</span>
+                    </button>
+                  </div>
+                ))}
+              </div>
+            </section>
+
+            <div className="flex flex-col gap-4">
+              <section className="ap-card flex flex-col gap-2 px-5 py-[18px]">
+                <div className="flex items-center justify-between gap-2">
+                  <h2 className="text-lg font-semibold">Waiting for you</h2>
+                  <span className="ap-count">{waitingItems.length}</span>
+                </div>
+                {waitingItems.length === 0 ? (
+                  <p className="text-muted">Nothing right now. The agent asks here when it needs you.</p>
+                ) : (
+                  <ul className="-mx-3">
+                    {waitingItems.map((item, idx) => (
+                      <li key={item.id}>
+                        <button type="button" onClick={item.onClick} className="ap-row">
+                          <span className="min-w-0 flex-1">
+                            <b className="block font-semibold">{item.title}</b>
+                            <span className="line-clamp-2 text-muted">{item.detail}</span>
+                          </span>
+                          <span
+                            className={`flex-none rounded-full px-3.5 py-1.5 font-semibold ${
+                              idx === 0 ? 'bg-pri text-on-pri' : 'bg-soft'
+                            }`}
+                          >
+                            {item.cta}
+                          </span>
+                        </button>
+                      </li>
+                    ))}
+                  </ul>
+                )}
+              </section>
+
+              <section className="ap-card flex flex-1 flex-col gap-1.5 px-5 py-[18px]">
+                <h2 className="text-lg font-semibold">Coming up</h2>
+                {upcoming.length === 0 ? (
+                  <p className="text-muted">No interviews booked. They show here when a recruiter sets a time.</p>
+                ) : (
+                  <ul className="-mx-3">
+                    {upcoming.map((item) => (
+                      <li key={item.id}>
+                        <button type="button" onClick={() => setDrawerEntry(item)} className="ap-row">
+                          <span className="w-[46px] flex-none text-center text-xs leading-tight text-muted">
+                            <b className="block text-xl font-semibold text-ink">
+                              {formatDayNumber(getDateKeyInTz(new Date(item.interviewAt!), tz))}
+                            </b>
+                            {new Date(item.interviewAt!).toLocaleDateString('en-GB', { timeZone: tz, weekday: 'short' })}
+                          </span>
+                          <span className="min-w-0 flex-1">
+                            <b className="block truncate font-semibold">{cleanCompanyDisplay(item.company)}</b>
+                            <span className="text-muted">Interview at {formatTimeOnly(item.interviewAt!, tz)}</span>
+                          </span>
+                          <ChevronRight className="h-[18px] w-[18px] flex-none text-muted" aria-hidden="true" />
+                        </button>
+                      </li>
+                    ))}
+                  </ul>
+                )}
+              </section>
+            </div>
+          </div>
+        </>
+      )}
 
       {/* TAB 1: BY DATE */}
       {activeTab === 'dates' && (
         <div className="grid gap-3.5 lg:grid-cols-12">
           {/* Date list */}
           <div className="ap-card overflow-hidden lg:col-span-3">
-            <div className="flex items-center justify-between border-b border-[#DEE5F0] px-3.5 py-2.5 text-[12.5px] font-semibold text-[#0F1B30]">
+            <div className="flex items-center justify-between border-b border-line px-3.5 py-2.5 text-xs font-semibold text-ink">
               <span>Dates</span>
-              <span className="text-[11.5px] font-medium text-[#55627A] tabular-nums">
+              <span className="text-xs font-medium text-muted tabular-nums">
                 {summary?.byDate.length ?? 0}
               </span>
             </div>
@@ -1009,28 +1143,24 @@ export function DashboardPage({
                         setSelectedDate(bucket.date);
                         setPreviewEntryId(null);
                       }}
-                      className={`flex w-full items-center justify-between gap-2 rounded-[9px] px-3 py-2 text-left transition-colors ${
-                        selected
-                          ? 'border border-[#204887]/35 bg-[#EAF1FF]'
-                          : 'border border-transparent hover:bg-[#F1F5FC]'
-                      }`}
+                      className={`ap-row ${selected ? 'on' : ''}`}
                     >
                       <div className="min-w-0">
-                        <div className={`truncate text-[12.5px] font-semibold ${selected ? 'text-[#173566]' : 'text-[#0F1B30]'}`}>
+                        <div className={`truncate text-xs font-semibold ${selected ? 'text-ink' : 'text-ink'}`}>
                           {formatShortDate(bucket.date)}
                         </div>
-                        <div className="text-[11.5px] text-[#55627A] tabular-nums">
+                        <div className="text-xs text-muted tabular-nums">
                           {bucket.totalApplied} applied
                           {bucketReplied > 0 ? ` · ${bucketReplied} replied` : ''}
                         </div>
                       </div>
-                      <ChevronRight className={`h-3.5 w-3.5 shrink-0 ${selected ? 'text-[#204887]' : 'text-[#7D8AA1]'}`} />
+                      <ChevronRight className={`h-3.5 w-3.5 shrink-0 ${selected ? 'text-link' : 'text-off'}`} />
                     </button>
                   );
                 })}
               </div>
             ) : (
-              <div className="p-6 text-center text-[12px] text-[#55627A]">
+              <div className="p-6 text-center text-xs text-muted">
                 No applications yet. Click <strong>Scan jobs</strong> or open <strong>Outreach</strong>.
               </div>
             )}
@@ -1038,16 +1168,16 @@ export function DashboardPage({
 
           {/* Application list */}
           <div className="ap-card overflow-hidden lg:col-span-5">
-            <div className="flex flex-col gap-2 border-b border-[#DEE5F0] px-3.5 py-2.5">
+            <div className="flex flex-col gap-2 border-b border-line px-3.5 py-2.5">
               <div className="flex items-center justify-between gap-2">
-                <span className="text-[12.5px] font-semibold text-[#0F1B30]">
+                <span className="text-xs font-semibold text-ink">
                   {activeBucket ? formatShortDate(activeBucket.date) : 'Applications'}
                 </span>
-                <span className="text-[11.5px] font-medium text-[#55627A] tabular-nums">
+                <span className="text-xs font-medium text-muted tabular-nums">
                   {filteredApps.length} shown
                 </span>
               </div>
-              <div className="flex flex-wrap gap-1">
+              <div className="ap-tabs">
                 {(
                   [
                     { id: 'all', label: 'All' },
@@ -1063,11 +1193,8 @@ export function DashboardPage({
                     key={f.id}
                     type="button"
                     onClick={() => setDateFilter(f.id)}
-                    className={`rounded-[7px] px-2 py-0.5 text-[11.5px] font-semibold transition-colors ${
-                      dateFilter === f.id
-                        ? 'border border-[#204887] bg-[#EAF1FF] text-[#173566]'
-                        : 'border border-transparent bg-[#F1F5FC] text-[#45536B] hover:border-[#C6D0E0]'
-                    }`}
+                    aria-pressed={dateFilter === f.id}
+                    className="ap-tab ap-tab-sm"
                   >
                     {f.label}
                   </button>
@@ -1076,7 +1203,7 @@ export function DashboardPage({
             </div>
 
             {filteredApps.length === 0 ? (
-              <div className="p-8 text-center text-[12.5px] text-[#55627A]">
+              <div className="p-8 text-center text-xs text-muted">
                 No records match this filter.
               </div>
             ) : (
@@ -1097,27 +1224,23 @@ export function DashboardPage({
                         setPreviewEntryId(rowKey);
                         if (window.innerWidth < 1024) setDrawerEntry(app);
                       }}
-                      className={`flex w-full items-start gap-2.5 rounded-[10px] border p-2.5 text-left transition-colors ${
-                        isSelected
-                          ? 'border-[#204887] bg-[#EAF1FF]'
-                          : 'border-[#DEE5F0] bg-white hover:bg-[#F7F9FD]'
-                      }`}
+                      className={`ap-row !items-start ${isSelected ? 'on' : ''}`}
                     >
-                      <div className="flex h-8 w-8 shrink-0 items-center justify-center rounded-[8px] bg-[#DCE8FF] text-[12px] font-semibold text-[#173566]">
+                      <div className="ap-mono" aria-hidden="true">
                         {mono}
                       </div>
 
                       <div className="min-w-0 flex-1">
                         <div className="flex items-start justify-between gap-2">
-                          <span className="truncate text-[12.5px] font-semibold text-[#0F1B30]">
+                          <span className="truncate text-xs font-semibold text-ink">
                             {displayRole}
                           </span>
-                          <span className="shrink-0 text-[11px] text-[#55627A] tabular-nums">
+                          <span className="shrink-0 text-xs text-muted tabular-nums">
                             {formatTimeOnly(app.timestamp, tz)}
                           </span>
                         </div>
-                        <div className="mt-0.5 truncate text-[12px] text-[#45536B]">
-                          {displayCompany} · <span className="capitalize">{app.platform}</span>
+                        <div className="mt-0.5 truncate text-xs text-nav">
+                          {displayCompany} · {siteName(app.platform)}
                           {app.location ? ` · ${app.location}` : ''}
                         </div>
                         <div className="mt-1.5 flex flex-wrap items-center gap-1.5">
@@ -1134,7 +1257,7 @@ export function DashboardPage({
                           )}
                           {app.replyStatus === 'bounced' && <StatusChip status="bounced" label="Bounced" />}
                           {app.matchScore > 0 && (
-                            <span className="rounded-[7px] bg-[#EEF2F8] px-2 py-0.5 text-[11px] font-semibold tabular-nums text-[#45536B]">
+                            <span className="rounded-full bg-soft px-2 py-0.5 text-xs font-semibold tabular-nums text-nav">
                               {app.matchScore}% fit
                             </span>
                           )}
@@ -1150,7 +1273,7 @@ export function DashboardPage({
           {/* Inline Detail Preview */}
           <div className="ap-card hidden flex-col p-4 lg:col-span-4 lg:flex">
             {!previewEntry ? (
-              <div className="flex flex-1 flex-col items-center justify-center p-6 text-center text-[12.5px] text-[#55627A]">
+              <div className="flex flex-1 flex-col items-center justify-center p-6 text-center text-xs text-muted">
                 Pick an application to see contact info, match fit, and interview tools.
               </div>
             ) : (() => {
@@ -1161,14 +1284,14 @@ export function DashboardPage({
                 <div className="flex h-full flex-col gap-3">
                   <div className="flex items-start justify-between gap-2">
                     <div className="flex min-w-0 items-center gap-2.5">
-                      <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-[9px] bg-[#EAF1FF] text-[12.5px] font-semibold text-[#204887]">
+                      <div className="ap-mono" aria-hidden="true">
                         {mono}
                       </div>
                       <div className="min-w-0">
-                        <div className="truncate text-[14px] font-semibold text-[#0F1B30]">
+                        <div className="truncate text-base font-semibold text-ink">
                           {displayCompany}
                         </div>
-                        <div className="truncate text-[12px] text-[#55627A]">{displayRole}</div>
+                        <div className="truncate text-xs text-muted">{displayRole}</div>
                       </div>
                     </div>
                     <StatusChip
@@ -1182,20 +1305,20 @@ export function DashboardPage({
                     />
                   </div>
 
-                  <div className="space-y-2 rounded-[10px] border border-[#DEE5F0] bg-[#F7F9FD] p-3 text-[12px]">
+                  <div className="space-y-2 rounded-[16px] border border-line bg-well p-3 text-xs">
                     {previewEntry.recipientEmail && (
                       <div className="flex items-center justify-between gap-2">
-                        <span className="text-[#55627A]">Recruiter</span>
-                        <span className="inline-flex min-w-0 items-center gap-1.5 font-semibold text-[#0F1B30]">
+                        <span className="text-muted">Recruiter</span>
+                        <span className="inline-flex min-w-0 items-center gap-1.5 font-semibold text-ink">
                           <span className="truncate">{previewEntry.recipientEmail}</span>
                           <button
                             type="button"
                             onClick={() => void copy(previewEntry.recipientEmail, `prev-${previewEntry.id}`)}
-                            className="rounded p-0.5 text-[#55627A] hover:text-[#204887]"
+                            className="rounded p-0.5 text-muted hover:text-link"
                             aria-label="Copy recruiter email"
                           >
                             {copiedKey === `prev-${previewEntry.id}` ? (
-                              <Check className="h-3 w-3 text-[#204887]" />
+                              <Check className="h-3 w-3 text-nav" />
                             ) : (
                               <Copy className="h-3 w-3" />
                             )}
@@ -1206,10 +1329,10 @@ export function DashboardPage({
 
                     {previewEntry.contactPhone && (
                       <div className="flex items-center justify-between gap-2">
-                        <span className="text-[#55627A]">Phone</span>
+                        <span className="text-muted">Phone</span>
                         <a
                           href={`tel:${previewEntry.contactPhone}`}
-                          className="font-semibold text-[#204887] tabular-nums hover:underline"
+                          className="font-semibold text-link tabular-nums hover:underline"
                         >
                           {previewEntry.contactPhone}
                         </a>
@@ -1218,12 +1341,12 @@ export function DashboardPage({
 
                     {previewEntry.meetingUrl && (
                       <div className="flex items-center justify-between gap-2">
-                        <span className="text-[#55627A]">Meeting</span>
+                        <span className="text-muted">Meeting</span>
                         <a
                           href={previewEntry.meetingUrl}
                           target="_blank"
                           rel="noreferrer"
-                          className="inline-flex items-center gap-1 font-semibold text-[#204887] hover:underline"
+                          className="inline-flex items-center gap-1 font-semibold text-link hover:underline"
                         >
                           <ExternalLink className="h-3 w-3" /> Join meeting
                         </a>
@@ -1233,14 +1356,14 @@ export function DashboardPage({
                     {previewEntry.matchScore > 0 && (
                       <div>
                         <div className="flex items-center justify-between">
-                          <span className="text-[#55627A]">Profile match</span>
-                          <span className="font-semibold text-[#204887] tabular-nums">
+                          <span className="text-muted">Profile match</span>
+                          <span className="font-semibold text-link tabular-nums">
                             {previewEntry.matchScore}%
                           </span>
                         </div>
-                        <div className="mt-1.5 h-1.5 w-full overflow-hidden rounded-full bg-[#DEE5F0]">
+                        <div className="mt-1.5 h-1.5 w-full overflow-hidden rounded-full bg-track">
                           <div
-                            className="h-full rounded-full bg-[#204887]"
+                            className="h-full rounded-full bg-pri"
                             style={{ width: `${Math.min(100, previewEntry.matchScore)}%` }}
                           />
                         </div>
@@ -1253,36 +1376,36 @@ export function DashboardPage({
                       type="button"
                       disabled={previewEntry.channel !== 'email'}
                       onClick={() => void api.outreachDownloadCoverLetter(previewEntry.id, displayCompany)}
-                      className="ap-btn ap-btn-secondary px-2.5 text-[12px]"
+                      className="ap-btn ap-btn-sm ap-btn-secondary"
                     >
                       <Download className="h-3.5 w-3.5" /> Cover PDF
                     </button>
                     <button
                       type="button"
                       onClick={() => setDrawerEntry(previewEntry)}
-                      className="ap-btn ap-btn-primary px-2.5 text-[12px]"
+                      className="ap-btn ap-btn-sm ap-btn-primary"
                     >
                       <FileText className="h-3.5 w-3.5" /> Prep sheet
                     </button>
                   </div>
 
-                  <div className="mt-auto space-y-2 border-t border-[#DEE5F0] pt-3">
-                    <div className="text-[12px] font-semibold text-[#0F1B30]">Timeline</div>
-                    <div className="space-y-1.5 text-[12px]">
+                  <div className="mt-auto space-y-2 border-t border-line pt-3">
+                    <div className="text-xs font-semibold text-ink">Timeline</div>
+                    <div className="space-y-1.5 text-xs">
                       {previewEntry.replySnippet && (
                         <div className="flex items-center justify-between gap-2">
-                          <span className="truncate font-medium text-[#0F1B30]">Recruiter replied</span>
-                          <span className="shrink-0 text-[#55627A] tabular-nums">
+                          <span className="truncate font-medium text-ink">Recruiter replied</span>
+                          <span className="shrink-0 text-muted tabular-nums">
                             {previewEntry.repliedAt ? formatTimeOnly(previewEntry.repliedAt, tz) : ''}
                           </span>
                         </div>
                       )}
                       <div className="flex items-center justify-between gap-2">
-                        <span className="truncate text-[#45536B]">
-                          Via <span className="capitalize">{previewEntry.platform}</span>
+                        <span className="truncate text-nav">
+                          Via {siteName(previewEntry.platform)}
                           {previewEntry.attachedResumeName ? ' + resume' : ''}
                         </span>
-                        <span className="shrink-0 text-[#55627A] tabular-nums">
+                        <span className="shrink-0 text-muted tabular-nums">
                           {formatTimeOnly(previewEntry.timestamp, tz)}
                         </span>
                       </div>
@@ -1292,7 +1415,7 @@ export function DashboardPage({
                   <button
                     type="button"
                     onClick={() => setDrawerEntry(previewEntry)}
-                    className="ap-btn ap-btn-secondary w-full border-[#DCE8FF] bg-[#EAF1FF] text-[12px] text-[#173566] hover:bg-[#DCE8FF]"
+                    className="ap-btn ap-btn-secondary w-full"
                   >
                     Open full details
                   </button>
@@ -1310,17 +1433,14 @@ export function DashboardPage({
       {activeTab === 'phones' && (
         <section className="space-y-3.5">
           <div className="flex flex-col gap-2.5 sm:flex-row sm:items-center sm:justify-between">
-            <div className="flex flex-wrap items-center gap-1.5">
+            <div className="ap-tabs">
               {(['all', 'new', 'contacted', 'skipped'] as const).map((st) => (
                 <button
                   key={st}
                   type="button"
                   onClick={() => setPhoneFilter(st)}
-                  className={`rounded-[8px] px-3 py-1.5 text-[12px] font-semibold capitalize transition-colors ${
-                    phoneFilter === st
-                      ? 'border border-[#204887] bg-[#EAF1FF] text-[#173566]'
-                      : 'border border-[#DEE5F0] bg-white text-[#45536B] hover:bg-[#F1F5FC]'
-                  }`}
+                  aria-pressed={phoneFilter === st}
+                  className="ap-tab ap-tab-sm capitalize"
                 >
                   {st}
                 </button>
@@ -1328,14 +1448,14 @@ export function DashboardPage({
             </div>
             <div className="flex items-center gap-2">
               <div className="relative flex-1 sm:w-60">
-                <Search className="pointer-events-none absolute left-2.5 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-[#55627A]" />
+                <Search className="pointer-events-none absolute left-2.5 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-muted" />
                 <input
                   type="text"
                   value={phoneSearch}
                   onChange={(e) => setPhoneSearch(e.target.value)}
                   placeholder="Search phone leads..."
                   aria-label="Search phone leads"
-                  className="ap-field pl-8 text-[12.5px]"
+                  className="ap-field pl-8 text-xs"
                 />
               </div>
               <button
@@ -1375,7 +1495,7 @@ export function DashboardPage({
           )}
 
           {filteredPhones.length === 0 ? (
-            <div className="ap-card p-10 text-center text-[12.5px] text-[#55627A]">
+            <div className="ap-card p-10 text-center text-xs text-muted">
               No phone-only leads yet. Posts without an email save here for quick WhatsApp or call outreach.
             </div>
           ) : (
@@ -1390,46 +1510,46 @@ export function DashboardPage({
                   <div key={lead.id} className="ap-card flex flex-col gap-3 p-4">
                     <div className="flex items-start justify-between gap-2">
                       <div className="flex items-center gap-2.5">
-                        <div className="flex h-8 w-8 shrink-0 items-center justify-center rounded-[8px] bg-[#EAF1FF] text-[12px] font-semibold text-[#204887]">
+                        <div className="ap-mono" aria-hidden="true">
                           {mono}
                         </div>
                         <div>
                           <div className="flex flex-wrap items-center gap-2">
-                            <span className="text-[13.5px] font-semibold text-[#0F1B30]">{displayCompany}</span>
+                            <span className="text-sm font-semibold text-ink">{displayCompany}</span>
                             <StatusChip status={lead.status} />
                           </div>
-                          <div className="text-[12px] text-[#55627A]">
+                          <div className="text-xs text-muted">
                             {cleanRoleDisplay(lead.role || 'Hiring Lead')}
                             {lead.location ? ` · ${lead.location}` : ''}
                           </div>
                         </div>
                       </div>
                       {lead.contactName && (
-                        <span className="inline-flex items-center gap-1 text-[11.5px] text-[#55627A]">
+                        <span className="inline-flex items-center gap-1 text-xs text-muted">
                           <UserCheck className="h-3 w-3" /> {lead.contactName}
                         </span>
                       )}
                     </div>
 
-                    <div className="flex flex-wrap items-center gap-2 rounded-[10px] border border-[#DCE8FF] bg-[#F1F5FC] px-3 py-2">
-                      <Phone className="h-3.5 w-3.5 text-[#204887]" />
-                      <span className="text-[13px] font-semibold text-[#0F1B30] tabular-nums">
+                    <div className="flex flex-wrap items-center gap-2 rounded-[16px] border border-line bg-well px-3 py-2">
+                      <Phone className="h-3.5 w-3.5 text-nav" />
+                      <span className="text-sm font-semibold text-ink tabular-nums">
                         {lead.phoneNumber}
                       </span>
                       <div className="ml-auto flex items-center gap-1.5">
                         <button
                           type="button"
                           onClick={() => void copy(lead.phoneNumber, `p-${lead.id}`)}
-                          className="ap-btn ap-btn-secondary min-h-[26px] px-2 text-[11.5px]"
+                          className="ap-btn ap-btn-sm ap-btn-secondary"
                         >
-                          {copiedKey === `p-${lead.id}` ? <Check className="h-3 w-3 text-[#204887]" /> : <Copy className="h-3 w-3" />}
+                          {copiedKey === `p-${lead.id}` ? <Check className="h-3 w-3 text-nav" /> : <Copy className="h-3 w-3" />}
                           {copiedKey === `p-${lead.id}` ? 'Copied' : 'Copy'}
                         </button>
-                        <a href={`tel:${lead.phoneNumber}`} className="ap-btn ap-btn-secondary min-h-[26px] px-2 text-[11.5px]">
+                        <a href={`tel:${lead.phoneNumber}`} className="ap-btn ap-btn-sm ap-btn-secondary">
                           Call
                         </a>
                         {waHref && (
-                          <a href={waHref} target="_blank" rel="noreferrer" className="ap-btn ap-btn-primary min-h-[26px] px-2 text-[11.5px]">
+                          <a href={waHref} target="_blank" rel="noreferrer" className="ap-btn ap-btn-sm ap-btn-primary">
                             <MessageCircle className="h-3 w-3" /> WhatsApp
                           </a>
                         )}
@@ -1437,22 +1557,22 @@ export function DashboardPage({
                     </div>
 
                     {lead.sourceSnippet && (
-                      <p className="line-clamp-3 text-[12px] leading-relaxed text-[#45536B]">{lead.sourceSnippet}</p>
+                      <p className="line-clamp-3 text-xs leading-relaxed text-nav">{lead.sourceSnippet}</p>
                     )}
 
-                    <div className="mt-auto flex flex-wrap items-center gap-2 border-t border-[#DEE5F0] pt-2.5">
+                    <div className="mt-auto flex flex-wrap items-center gap-2 border-t border-line pt-2.5">
                       <input
                         value={draft}
                         onChange={(e) => setNoteDrafts((prev) => ({ ...prev, [lead.id]: e.target.value }))}
                         placeholder="Notes..."
                         aria-label={`Notes for ${displayCompany}`}
-                        className="ap-field min-w-0 flex-1 py-1 text-[12px]"
+                        className="ap-field min-w-0 flex-1 py-1 text-xs"
                       />
                       <button
                         type="button"
                         disabled={busy || draft === lead.notes}
                         onClick={() => void handleUpdatePhone(lead, { notes: draft })}
-                        className="ap-btn ap-btn-secondary min-h-[30px] px-2.5 text-[12px]"
+                        className="ap-btn ap-btn-sm ap-btn-secondary"
                       >
                         Save
                       </button>
@@ -1460,12 +1580,12 @@ export function DashboardPage({
                         type="button"
                         disabled={busy || lead.status === 'contacted'}
                         onClick={() => void handleUpdatePhone(lead, { status: 'contacted' })}
-                        className="rounded-[8px] bg-[#DCE8FF] px-2.5 py-1.5 text-[11.5px] font-semibold text-[#173566] disabled:opacity-45"
+                        className="ap-btn ap-btn-sm ap-btn-secondary"
                       >
                         Contacted
                       </button>
                       {lead.sourceUrl && (
-                        <a href={lead.sourceUrl} target="_blank" rel="noreferrer" className="text-[#55627A] hover:text-[#204887]" aria-label="Open original post">
+                        <a href={lead.sourceUrl} target="_blank" rel="noreferrer" className="text-muted hover:text-link" aria-label="Open original post">
                           <ExternalLink className="h-3.5 w-3.5" />
                         </a>
                       )}
@@ -1473,7 +1593,7 @@ export function DashboardPage({
                         type="button"
                         disabled={busy}
                         onClick={() => void handleDeletePhone(lead.id)}
-                        className="text-[#55627A] hover:text-[#B42318] disabled:opacity-40"
+                        className="text-muted hover:text-bad-ink disabled:opacity-40"
                         aria-label="Delete phone lead"
                       >
                         <Trash2 className="h-3.5 w-3.5" />
@@ -1491,11 +1611,11 @@ export function DashboardPage({
       {activeTab === 'reports' && (
         <section className="grid gap-3.5 lg:grid-cols-12">
           <div className="ap-card overflow-hidden lg:col-span-4">
-            <div className="border-b border-[#DEE5F0] px-4 py-2.5 text-[12.5px] font-semibold text-[#0F1B30]">
+            <div className="border-b border-line px-4 py-2.5 text-xs font-semibold text-ink">
               Run history
             </div>
             {summary?.reports.length ? (
-              <div className="ap-scroll max-h-[520px] divide-y divide-[#DEE5F0] overflow-y-auto">
+              <div className="ap-scroll max-h-[520px] space-y-1 overflow-y-auto p-2">
                 {summary.reports.map((report) => {
                   const active = selectedReport?.id === report.id;
                   return (
@@ -1503,15 +1623,15 @@ export function DashboardPage({
                       key={report.id}
                       type="button"
                       onClick={() => setSelectedReportId(report.id)}
-                      className={`w-full px-4 py-3 text-left transition-colors ${active ? 'bg-[#EAF1FF]' : 'hover:bg-[#F7F9FD]'}`}
+                      className={`ap-row !block ${active ? 'on' : ''}`}
                     >
                       <div className="flex items-center justify-between gap-2">
-                        <span className="text-[12.5px] font-semibold text-[#0F1B30]">
+                        <span className="text-xs font-semibold text-ink">
                           {formatFullDate(report.runDate)}
                         </span>
                         <StatusChip status={report.phase} />
                       </div>
-                      <div className="mt-0.5 text-[11.5px] text-[#55627A] tabular-nums">
+                      <div className="mt-0.5 text-xs text-muted tabular-nums">
                         {report.appliedCount} applied · {report.failedCount} failed · {report.phoneLeadsSaved} phone
                       </div>
                     </button>
@@ -1519,7 +1639,7 @@ export function DashboardPage({
                 })}
               </div>
             ) : (
-              <div className="p-8 text-center text-[12.5px] text-[#55627A]">
+              <div className="p-8 text-center text-xs text-muted">
                 No reports yet. Click <strong>Scan jobs</strong> or <strong>Run and apply</strong> to create one.
               </div>
             )}
@@ -1527,26 +1647,26 @@ export function DashboardPage({
 
           <div className="ap-card space-y-3.5 p-4 lg:col-span-8">
             {!selectedReport ? (
-              <div className="py-12 text-center text-[12.5px] text-[#55627A]">Select a report on the left.</div>
+              <div className="py-12 text-center text-xs text-muted">Select a report on the left.</div>
             ) : (
               <>
-                <div className="space-y-1.5 border-b border-[#DEE5F0] pb-3">
+                <div className="space-y-1.5 border-b border-line pb-3">
                   <div className="flex flex-wrap items-center gap-2">
-                    <h2 className="text-[15px] font-semibold text-[#0F1B30]">
+                    <h2 className="text-lg font-semibold text-ink">
                       Report · {formatFullDate(selectedReport.runDate)}
                     </h2>
                     <StatusChip status={selectedReport.phase} />
-                    <span className="rounded-[7px] bg-[#EEF2F8] px-2 py-0.5 text-[11.5px] font-medium text-[#55627A]">
+                    <span className="rounded-full bg-soft px-2 py-0.5 text-xs font-medium text-muted">
                       {selectedReport.triggerType.replace(/_/g, ' ')}
                     </span>
                   </div>
-                  <p className="text-[12.5px] text-[#45536B]">{selectedReport.summary}</p>
+                  <p className="text-xs text-nav">{selectedReport.summary}</p>
                 </div>
 
                 {selectedReport.gateNotes.length > 0 && (
-                  <div className="rounded-[10px] border border-[#C6D0E0] bg-[#EAF1FF] p-3 text-[12.5px] text-[#0F1B30]">
-                    <div className="font-semibold text-[#173566]">Action needed</div>
-                    <ul className="mt-1 list-disc space-y-0.5 pl-4 text-[12px] text-[#45536B]">
+                  <div className="rounded-[16px] border border-line-strong bg-peach p-3 text-xs text-ink">
+                    <div className="font-semibold text-ink">Action needed</div>
+                    <ul className="mt-1 list-disc space-y-0.5 pl-4 text-xs text-nav">
                       {selectedReport.gateNotes.map((n, i) => (
                         <li key={i}>{n}</li>
                       ))}
@@ -1555,18 +1675,18 @@ export function DashboardPage({
                 )}
 
                 <div className="grid gap-3.5 md:grid-cols-2">
-                  <div className="rounded-[12px] border border-[#DCE8FF] bg-[#F1F5FC] p-3.5">
-                    <div className="mb-2 flex items-center gap-1.5 text-[12.5px] font-semibold text-[#173566]">
-                      <Check className="h-4 w-4 text-[#204887]" /> Applied ({selectedReport.appliedCompanies.length})
+                  <div className="rounded-[18px] border border-line bg-well p-3.5">
+                    <div className="mb-2 flex items-center gap-1.5 text-xs font-semibold text-ink">
+                      <Check className="h-4 w-4 text-nav" /> Applied ({selectedReport.appliedCompanies.length})
                     </div>
                     <div className="ap-scroll max-h-80 space-y-2 overflow-y-auto">
                       {selectedReport.appliedCompanies.length === 0 ? (
-                        <p className="text-[12px] text-[#55627A]">None sent in this run.</p>
+                        <p className="text-xs text-muted">None sent in this run.</p>
                       ) : (
                         selectedReport.appliedCompanies.map((c, i) => (
-                          <div key={i} className="rounded-[9px] border border-[#DEE5F0] bg-white p-2.5 text-[12px]">
-                            <div className="font-semibold text-[#0F1B30]">{cleanCompanyDisplay(c.company)}</div>
-                            <div className="text-[#55627A]">
+                          <div key={i} className="rounded-[14px] bg-white/75 p-3 text-xs">
+                            <div className="font-semibold text-ink">{cleanCompanyDisplay(c.company)}</div>
+                            <div className="text-muted">
                               {cleanRoleDisplay(c.role || 'Role')} · {c.email}
                             </div>
                           </div>
@@ -1575,22 +1695,22 @@ export function DashboardPage({
                     </div>
                   </div>
 
-                  <div className="rounded-[12px] border border-[#DEE5F0] bg-[#F7F9FD] p-3.5">
-                    <div className="mb-2 flex items-center gap-1.5 text-[12.5px] font-semibold text-[#0F1B30]">
-                      <XCircle className="h-4 w-4 text-[#55627A]" /> Not applied ({selectedReport.notAppliedItems.length})
+                  <div className="rounded-[18px] border border-line bg-well p-3.5">
+                    <div className="mb-2 flex items-center gap-1.5 text-xs font-semibold text-ink">
+                      <XCircle className="h-4 w-4 text-muted" /> Not applied ({selectedReport.notAppliedItems.length})
                     </div>
                     <div className="ap-scroll max-h-80 space-y-2 overflow-y-auto">
                       {selectedReport.notAppliedItems.length === 0 ? (
-                        <p className="text-[12px] text-[#55627A]">Nothing skipped or failed.</p>
+                        <p className="text-xs text-muted">Nothing skipped or failed.</p>
                       ) : (
                         selectedReport.notAppliedItems.map((it, i) => (
-                          <div key={i} className="rounded-[9px] border border-[#DEE5F0] bg-white p-2.5 text-[12px]">
+                          <div key={i} className="rounded-[14px] bg-white/75 p-3 text-xs">
                             <div className="flex items-center justify-between gap-2">
-                              <span className="font-semibold text-[#0F1B30]">{cleanCompanyDisplay(it.company)}</span>
+                              <span className="font-semibold text-ink">{cleanCompanyDisplay(it.company)}</span>
                               <StatusChip status={it.status} />
                             </div>
-                            <div className="text-[#45536B]">{it.email || it.phone}</div>
-                            <div className="mt-0.5 text-[11.5px] text-[#55627A]">{it.reason}</div>
+                            <div className="text-nav">{it.email || it.phone}</div>
+                            <div className="mt-0.5 text-xs text-muted">{it.reason}</div>
                           </div>
                         ))
                       )}

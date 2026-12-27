@@ -49,12 +49,12 @@ type TabId = 'queue' | 'import';
 type ImportSource = 'linkedin' | 'page' | 'ats' | 'paste' | 'manual' | 'tools';
 
 const STATUS_BADGE: Record<EmailOutreachStatus, string> = {
-  draft: 'bg-[#F1F5FC] text-[#45536B]',
-  approved: 'bg-[#EAF1FF] text-[#204887]',
-  sending: 'bg-[#EAF1FF] text-[#173566]',
-  sent: 'bg-[#DCE8FF] text-[#204887]',
-  failed: 'bg-[#FEF3F2] text-[#B42318]',
-  skipped: 'bg-[#F1F5FC] text-[#55627A]',
+  draft: 'bg-need text-need-ink',
+  approved: 'bg-sky-soft text-sky-ink',
+  sending: 'bg-sky-soft text-sky-ink',
+  sent: 'bg-ok text-ok-ink',
+  failed: 'bg-bad text-bad-ink',
+  skipped: 'bg-soft text-muted',
 };
 
 const SOURCE_LABEL: Record<EmailOutreachItem['sourceType'], string> = {
@@ -71,7 +71,7 @@ function renderHighlightedPreview(text: string) {
     part.startsWith('{{') && part.endsWith('}}') ? (
       <span
         key={idx}
-        className="rounded bg-[#EAF1FF] px-1 py-0.5 font-mono text-[10px] font-semibold text-[#204887]"
+        className="rounded bg-peach px-1 py-0.5 font-mono text-xs font-semibold text-link"
       >
         {part}
       </span>
@@ -128,6 +128,7 @@ export function EmailOutreachPage({
   const [items, setItems] = useState<EmailOutreachItem[]>([]);
   const [phoneLeads, setPhoneLeads] = useState<PhoneOutreachLead[]>([]);
   const [statusFilter, setStatusFilter] = useState<'all' | EmailOutreachStatus>('all');
+  const [openId, setOpenId] = useState<string | null>(null);
   const [editingId, setEditingId] = useState<string | null>(null);
   const [editRole, setEditRole] = useState('');
   const [editCompany, setEditCompany] = useState('');
@@ -206,6 +207,7 @@ export function EmailOutreachPage({
     [items, statusFilter],
   );
 
+  const openItem = filteredItems.find((i) => i.id === openId) ?? filteredItems[0];
   const previewDrafts = useMemo(
     () => items.filter((i) => i.status === 'draft' || i.status === 'approved').slice(0, 2),
     [items],
@@ -516,81 +518,53 @@ export function EmailOutreachPage({
   return (
     <div className="gp-animate-fade-up space-y-3.5">
       {/* Unified Compact Header + Status Pills + Mode Switch */}
-      <header className="flex flex-col gap-3 xl:flex-row xl:items-center xl:justify-between">
-        <div className="flex flex-wrap items-center gap-2">
-          <h1 className="text-[21px] font-semibold tracking-tight text-[#0F1B30] sm:text-[22px]">
-            Outreach &amp; Discovery Studio
-          </h1>
-
-          <span
-            className={`inline-flex items-center gap-1 rounded-full px-2.5 py-1 text-[11px] font-bold ring-1 ${
-              settings?.isConfigured
-                ? 'bg-[#DCE8FF] text-[#204887] ring-[#204887]/20'
-                : 'bg-[#EAF1FF] text-[#173566] ring-[#173566]/20'
-            }`}
-          >
-            <span className={`h-1.5 w-1.5 rounded-full ${settings?.isConfigured ? 'bg-[#204887]' : 'bg-[#173566]'}`} />
-            {settings?.isConfigured ? 'Email: Connected' : 'Email: Setup needed'}
-          </span>
-
-          <span className="rounded-full border border-[#DEE5F0] bg-white px-2.5 py-1 text-[11px] font-semibold text-[#0F1B30]">
-            Resume: {hasResume ? (settings?.autoPickResume ? 'Auto-Pick' : resumeFilename) : 'Missing'}
-          </span>
-
-          <span className="rounded-full border border-[#DEE5F0] bg-white px-2.5 py-1 text-[11px] font-semibold text-[#0F1B30] tabular-nums">
-            Sent Today: {sentToday} / {effectiveLimit}
-          </span>
-
-          <span className="rounded-full bg-[#EAF1FF] px-2.5 py-1 text-[11px] font-bold text-[#204887]">
-            Mode: {sendMode === 'auto' ? 'Auto-Send' : 'Review First'}
-          </span>
+      <header className="ap-page-head">
+        <div>
+          <h1>{counts.draft > 0 ? `${counts.draft} email${counts.draft === 1 ? '' : 's'} to review` : 'Outreach'}</h1>
+          <p>
+            {sentToday} of {effectiveLimit} sent today.{' '}
+            {sendMode === 'auto' ? 'Good matches are sent for you.' : 'You approve each one before it goes.'}
+          </p>
         </div>
 
-        <div className="inline-flex shrink-0 items-center gap-1 self-start rounded-full border border-[#DEE5F0] bg-white p-1 shadow-2xs xl:self-auto">
-          <button
-            type="button"
-            onClick={() => setActiveTab('queue')}
-            className={`ap-press rounded-full px-4 py-1.5 text-xs font-semibold transition ${
-              activeTab === 'queue'
-                ? 'bg-[#204887] text-white shadow-2xs'
-                : 'text-[#45536B] hover:text-[#0F1B30]'
-            }`}
-          >
-            Queue &amp; Send ({items.length})
-          </button>
-          <button
-            type="button"
-            onClick={() => setActiveTab('import')}
-            className={`ap-press rounded-full px-4 py-1.5 text-xs font-semibold transition ${
-              activeTab === 'import'
-                ? 'bg-[#204887] text-white shadow-2xs'
-                : 'text-[#45536B] hover:text-[#0F1B30]'
-            }`}
-          >
-            Find &amp; Import
-          </button>
+        <div className="flex flex-wrap items-center gap-2">
+          <span className={`ap-chip ${settings?.isConfigured ? 'bg-ok text-ok-ink' : 'bg-need text-need-ink'}`}>
+              {settings?.isConfigured ? 'Email connected' : 'Email not connected'}
+            </span>
+          <span className={`ap-chip ${hasResume ? '' : 'bg-need text-need-ink'}`}>
+            {hasResume ? (settings?.autoPickResume ? 'Picks the best resume' : resumeFilename) : 'No resume yet'}
+          </span>
         </div>
       </header>
 
+      <div className="ap-tabs" role="tablist" aria-label="Outreach sections">
+        <button type="button" role="tab" aria-selected={activeTab === 'import'} onClick={() => setActiveTab('import')} className="ap-tab">
+          Find and import
+        </button>
+        <button type="button" role="tab" aria-selected={activeTab === 'queue'} onClick={() => setActiveTab('queue')} className="ap-tab">
+          Review and send ({items.length})
+        </button>
+      </div>
+
       {notice && (
         <div
-          className={`flex items-start justify-between gap-3 rounded-[14px] px-4 py-3 text-xs font-medium ring-1 ${
+          className={`flex items-start justify-between gap-3 rounded-[24px] px-4 py-3 text-xs font-medium ring-1 ${
             notice.kind === 'success'
-              ? 'bg-[#DCE8FF] text-[#173566] ring-[#204887]/20'
+              ? 'bg-ok text-ok-ink ring-transparent'
               : notice.kind === 'warning'
-                ? 'bg-[#EAF1FF] text-[#0F1B30] ring-[#173566]/20'
-                : 'bg-[#FEF3F2] text-[#B42318] ring-[#B42318]/20'
+                ? 'bg-peach text-ink ring-pri-line'
+                : 'bg-bad text-bad-ink ring-bad-ink/20'
           }`}
         >
           <div className="flex items-start gap-2">
             {notice.kind === 'success' ? (
-              <CheckCircle2 className="mt-0.5 h-4 w-4 shrink-0 text-[#204887]" />
+              <CheckCircle2 className="mt-0.5 h-4 w-4 shrink-0 text-nav" />
             ) : (
               <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0" />
             )}
             <span>{notice.text}</span>
           </div>
-          <button type="button" onClick={() => setNotice(null)} className="shrink-0 text-[11px] font-bold underline">
+          <button type="button" onClick={() => setNotice(null)} className="shrink-0 text-xs font-semibold underline">
             Dismiss
           </button>
         </div>
@@ -598,14 +572,10 @@ export function EmailOutreachPage({
 
       {/* VIEW 1: 3-COLUMN SPLIT DISCOVERY & LIVE PREVIEW STUDIO */}
       {activeTab === 'import' && (
-        <section className="grid gap-4 lg:grid-cols-12">
+        <section className="grid gap-4 xl:grid-cols-12">
           {/* Left Vertical Discovery Sources Rail (3 cols) */}
-          <aside className="ap-card p-3 lg:col-span-3">
-            <div className="flex items-center justify-between px-2 pb-2.5 pt-1 text-[11px] font-bold text-[#45536B]">
-              <span>Discovery Sources</span>
-              <span className="text-[#55627A] tabular-nums">{discoverySources.length} channels</span>
-            </div>
-            <div className="space-y-1">
+          <aside className="ap-card p-3 xl:col-span-3">
+            <div className="grid content-start gap-1 md:grid-cols-2 xl:grid-cols-1">
               {discoverySources.map((src) => {
                 const Icon = src.icon;
                 const active = importMode === src.id;
@@ -614,30 +584,21 @@ export function EmailOutreachPage({
                     key={src.id}
                     type="button"
                     onClick={() => setImportMode(src.id)}
-                    className={`flex w-full items-start gap-2.5 rounded-xl border px-3 py-2.5 text-left transition ${
-                      active
-                        ? 'border-[#204887]/30 border-l-[3px] border-l-[#204887] bg-[#EAF1FF]/70'
-                        : 'border-transparent hover:bg-[#F1F5FC]'
-                    }`}
+                    aria-pressed={active}
+                    className={`ap-row !items-start ${active ? 'on' : ''}`}
                   >
-                    <span
-                      className={`mt-0.5 flex h-7 w-7 shrink-0 items-center justify-center rounded-lg ${
-                        active ? 'bg-[#204887] text-white' : 'bg-[#F1F5FC] text-[#45536B]'
-                      }`}
-                    >
-                      <Icon className="h-3.5 w-3.5" />
-                    </span>
+                    <Icon className="mt-0.5 h-[18px] w-[18px] flex-none text-nav" />
                     <div className="min-w-0 flex-1">
                       <div className="flex items-center justify-between gap-1.5">
-                        <span className={`truncate text-xs font-bold ${active ? 'text-[#204887]' : 'text-[#0F1B30]'}`}>
+                        <span className="font-semibold">
                           {src.label}
                         </span>
                         {src.badge && (
                           <span
-                            className={`shrink-0 rounded-full px-1.5 py-0.5 text-[9px] font-bold ${
+                            className={`shrink-0 rounded-full px-1.5 py-0.5 text-xs font-semibold ${
                               src.badgeTone === 'green'
-                                ? 'bg-[#DCE8FF] text-[#204887]'
-                                : 'bg-[#EAF1FF] text-[#204887]'
+                                ? 'bg-ok text-ok-ink'
+                                : 'bg-peach text-link'
                             }`}
                           >
                             {src.badge}
@@ -645,7 +606,7 @@ export function EmailOutreachPage({
                         )}
                       </div>
                       {src.sublabel && (
-                        <div className="mt-0.5 text-[10px] leading-snug text-[#55627A]">
+                        <div className="mt-0.5 text-xs leading-snug text-muted">
                           {src.sublabel}
                         </div>
                       )}
@@ -657,22 +618,22 @@ export function EmailOutreachPage({
           </aside>
 
           {/* Center Source Configuration Pane (5 cols) */}
-          <div className="space-y-3 lg:col-span-5">
+          <div className="space-y-3 xl:col-span-5">
             {importMode === 'linkedin' && (
               <div className="ap-card space-y-4 p-5">
                 <div className="flex items-center gap-2.5">
-                  <span className="flex h-8 w-8 items-center justify-center rounded-lg bg-[#EAF1FF] text-[#204887]">
+                  <span className="flex h-8 w-8 shrink-0 items-center justify-center rounded-full bg-peach text-link">
                     <Globe className="h-4 w-4" />
                   </span>
                   <div>
-                    <h2 className="text-sm font-bold text-[#0F1B30]">Scan LinkedIn Hiring Posts</h2>
-                    <p className="text-[11px] text-[#55627A]">Pulls verified hiring emails &amp; phone leads from your signed-in feed</p>
+                    <h2 className="text-sm font-semibold text-ink">Scan LinkedIn Hiring Posts</h2>
+                    <p className="text-xs text-muted">Pulls verified hiring emails &amp; phone leads from your signed-in feed</p>
                   </div>
                 </div>
 
                 <div className="space-y-3">
                   <div>
-                    <label className="mb-1 block text-xs font-semibold text-[#0F1B30]">Search keywords</label>
+                    <label className="mb-1 block text-xs font-semibold text-ink">Search keywords</label>
                     <input
                       type="text"
                       value={linkedInQuery}
@@ -683,8 +644,8 @@ export function EmailOutreachPage({
                   </div>
                   <div>
                     <div className="mb-1 flex items-center justify-between">
-                      <label className="text-xs font-semibold text-[#0F1B30]">Scroll depth (0–5 passes)</label>
-                      <span className="rounded-full bg-[#EAF1FF] px-2 py-0.5 text-[11px] font-bold text-[#204887] tabular-nums">
+                      <label className="text-xs font-semibold text-ink">Scroll depth (0–5 passes)</label>
+                      <span className="rounded-full bg-peach px-2 py-0.5 text-xs font-semibold text-link tabular-nums">
                         {linkedInScrolls} pass{linkedInScrolls === 1 ? '' : 'es'}
                       </span>
                     </div>
@@ -694,7 +655,7 @@ export function EmailOutreachPage({
                       max={5}
                       value={linkedInScrolls}
                       onChange={(e) => setLinkedInScrolls(Number(e.target.value))}
-                      className="w-full accent-[#204887]"
+                      className="w-full accent-link"
                     />
                   </div>
                 </div>
@@ -703,7 +664,7 @@ export function EmailOutreachPage({
                   type="button"
                   disabled={scanning}
                   onClick={() => void handleScan('linkedin_posts')}
-                  className="ap-press flex w-full items-center justify-center gap-2 rounded-xl bg-[#204887] px-4 py-2.5 text-xs font-bold text-white shadow-sm hover:bg-[#173566] disabled:opacity-50"
+                  className="ap-btn ap-btn-primary w-full"
                 >
                   {scanning ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <Sparkles className="h-3.5 w-3.5" />}
                   <span>Discover &amp; Draft from LinkedIn</span>
@@ -714,16 +675,16 @@ export function EmailOutreachPage({
             {importMode === 'page' && (
               <div className="ap-card space-y-4 p-5">
                 <div className="flex items-center gap-2.5">
-                  <span className="flex h-8 w-8 items-center justify-center rounded-lg bg-[#DCE8FF] text-[#204887]">
+                  <span className="flex h-8 w-8 shrink-0 items-center justify-center rounded-full bg-ok text-ok-ink">
                     <Rss className="h-4 w-4" />
                   </span>
                   <div>
-                    <h2 className="text-sm font-bold text-[#0F1B30]">Scan Open Platform Page</h2>
-                    <p className="text-[11px] text-[#55627A]">Reads recruiter emails &amp; mailto links from any open Studio tab</p>
+                    <h2 className="text-sm font-semibold text-ink">Scan Open Platform Page</h2>
+                    <p className="text-xs text-muted">Reads recruiter emails &amp; mailto links from any open Studio tab</p>
                   </div>
                 </div>
                 <div>
-                  <label className="mb-1 block text-xs font-semibold text-[#0F1B30]">Platform</label>
+                  <label className="mb-1 block text-xs font-semibold text-ink">Platform</label>
                   <select
                     value={scanPlatform}
                     onChange={(e) => setScanPlatform(e.target.value as PlatformName)}
@@ -738,7 +699,7 @@ export function EmailOutreachPage({
                   type="button"
                   disabled={scanning}
                   onClick={() => void handleScan('current_page')}
-                  className="ap-press flex w-full items-center justify-center gap-2 rounded-xl bg-[#204887] px-4 py-2.5 text-xs font-bold text-white hover:bg-[#173566] disabled:opacity-50"
+                  className="ap-btn ap-btn-primary w-full"
                 >
                   {scanning ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <Globe className="h-3.5 w-3.5" />}
                   <span>Scan Open Page</span>
@@ -758,8 +719,8 @@ export function EmailOutreachPage({
 
             {importMode === 'paste' && (
               <form onSubmit={handleImportPaste} className="ap-card space-y-3 p-5">
-                <h2 className="text-sm font-bold text-[#0F1B30]">Paste Hiring Posts or Upload CSV</h2>
-                <p className="text-[11px] text-[#55627A]">
+                <h2 className="text-sm font-semibold text-ink">Paste Hiring Posts or Upload CSV</h2>
+                <p className="text-xs text-muted">
                   Separate posts with blank lines or <code>---</code>. Emails become drafts; phone-only posts save for WhatsApp outreach.
                 </p>
                 <textarea
@@ -783,12 +744,12 @@ export function EmailOutreachPage({
                   <button
                     type="submit"
                     disabled={importing || !pasteText.trim()}
-                    className="ap-press inline-flex flex-1 items-center justify-center gap-1.5 rounded-xl bg-[#204887] px-4 py-2 text-xs font-bold text-white disabled:opacity-50"
+                    className="ap-btn ap-btn-sm ap-btn-primary flex-1"
                   >
                     {importing ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <Sparkles className="h-3.5 w-3.5" />}
                     Extract &amp; Draft
                   </button>
-                  <label className="ap-press inline-flex cursor-pointer items-center gap-1.5 rounded-xl border border-[#DEE5F0] bg-white px-4 py-2 text-xs font-semibold text-[#0F1B30] hover:bg-[#F1F5FC]">
+                  <label className="ap-press inline-flex cursor-pointer items-center gap-1.5 rounded-[16px] border border-line bg-white px-4 py-2 text-xs font-semibold text-ink hover:bg-soft">
                     <Upload className="h-3.5 w-3.5" /> Import CSV
                     <input type="file" accept=".csv,text/csv" onChange={handleCsvUpload} className="hidden" />
                   </label>
@@ -798,7 +759,7 @@ export function EmailOutreachPage({
 
             {importMode === 'manual' && (
               <form onSubmit={handleAddManual} className="ap-card space-y-3 p-5">
-                <h2 className="text-sm font-bold text-[#0F1B30]">Add Single Recipient Manually</h2>
+                <h2 className="text-sm font-semibold text-ink">Add Single Recipient Manually</h2>
                 <div className="flex gap-2">
                   <input
                     type="email"
@@ -815,13 +776,13 @@ export function EmailOutreachPage({
                     type="button"
                     disabled={!manualEmail.trim()}
                     onClick={() => void handleVerifyManualEmail()}
-                    className="shrink-0 rounded-xl border border-[#DEE5F0] bg-white px-3 py-2 text-xs font-semibold text-[#0F1B30] hover:bg-[#F1F5FC] disabled:opacity-50"
+                    className="ap-btn ap-btn-sm ap-btn-secondary shrink-0"
                   >
                     Check Email
                   </button>
                 </div>
                 {manualVerifyNote && (
-                  <div className={`text-[11px] font-medium ${manualVerifyNote.ok ? 'text-[#204887]' : 'text-[#B42318]'}`}>
+                  <div className={`text-xs font-medium ${manualVerifyNote.ok ? 'text-link' : 'text-bad-ink'}`}>
                     {manualVerifyNote.reason}
                   </div>
                 )}
@@ -838,7 +799,7 @@ export function EmailOutreachPage({
                 <button
                   type="submit"
                   disabled={importing || !manualEmail.trim()}
-                  className="ap-press flex w-full items-center justify-center gap-1.5 rounded-xl bg-[#204887] px-4 py-2.5 text-xs font-bold text-white disabled:opacity-50"
+                  className="ap-btn ap-btn-primary w-full"
                 >
                   <Plus className="h-3.5 w-3.5" /> Add &amp; Draft
                 </button>
@@ -861,7 +822,7 @@ export function EmailOutreachPage({
                 type="button"
                 disabled={syncingReplies || counts.sent === 0}
                 onClick={() => void handleSyncReplies()}
-                className="ap-press inline-flex items-center justify-center gap-1.5 rounded-xl border border-[#DEE5F0] bg-white px-3 py-2 text-xs font-semibold text-[#0F1B30] hover:bg-[#F1F5FC] disabled:opacity-50"
+                className="ap-btn ap-btn-sm ap-btn-secondary"
               >
                 {syncingReplies ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <RefreshCw className="h-3.5 w-3.5" />}
                 Sync Replies
@@ -870,7 +831,7 @@ export function EmailOutreachPage({
                 type="button"
                 disabled={runningFollowUps || counts.sent === 0}
                 onClick={() => void handleRunFollowUps()}
-                className="ap-press inline-flex items-center justify-center gap-1.5 rounded-xl border border-[#DEE5F0] bg-white px-3 py-2 text-xs font-semibold text-[#0F1B30] hover:bg-[#F1F5FC] disabled:opacity-50"
+                className="ap-btn ap-btn-sm ap-btn-secondary"
               >
                 {runningFollowUps ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <Mail className="h-3.5 w-3.5" />}
                 Send Follow-Ups
@@ -879,31 +840,31 @@ export function EmailOutreachPage({
           </div>
 
           {/* Right Live Extracted Preview Pane (4 cols) */}
-          <aside className="ap-card space-y-3 p-4 lg:col-span-4">
+          <aside className="ap-card space-y-3 p-4 xl:col-span-4">
             <div className="flex items-center justify-between">
               <div className="flex items-center gap-2">
-                <span className="flex h-7 w-7 items-center justify-center rounded-lg bg-[#DCE8FF] text-[#204887]">
+                <span className="flex h-7 w-7 shrink-0 items-center justify-center rounded-full bg-ok text-ok-ink">
                   <Sparkles className="h-3.5 w-3.5" />
                 </span>
-                <span className="text-sm font-bold text-[#0F1B30]">Live Extracted Preview</span>
+                <span className="text-sm font-semibold text-ink">Live Extracted Preview</span>
               </div>
-              <span className="rounded-full bg-[#EAF1FF] px-2.5 py-0.5 text-[10px] font-bold text-[#204887] tabular-nums">
+              <span className="rounded-full bg-peach px-2.5 py-0.5 text-xs font-semibold text-link tabular-nums">
                 {previewDrafts.length + (phoneLeads[0] ? 1 : 0)} ready
               </span>
             </div>
 
             {previewDrafts.length === 0 && !phoneLeads[0] ? (
-              <div className="space-y-2.5 rounded-xl border border-dashed border-[#C6D0E0] bg-[#F7F9FD] p-5 text-xs text-[#45536B]">
-                <div className="font-bold text-[#0F1B30]">Personalization Preview</div>
+              <div className="space-y-2.5 rounded-[16px] border border-dashed border-line-strong bg-well p-5 text-xs text-nav">
+                <div className="font-semibold text-ink">Personalization Preview</div>
                 <p className="leading-relaxed">
                   {renderHighlightedPreview(
                     settings?.templateBody?.slice(0, 170) ||
                       'Hi team, applying for {{role}} at {{company}}. Strong fit in {{matchedSkills}} — {{projectsLine}}.',
                   )}
                 </p>
-                <div className="flex items-center justify-between border-t border-[#DEE5F0] pt-2 text-[10px] text-[#55627A]">
+                <div className="flex items-center justify-between border-t border-line pt-2 text-xs text-muted">
                   <span>Auto-pick: {hasResume ? resumeFilename : 'Upload resume on Profile'}</span>
-                  <span className="font-semibold text-[#204887]">Dynamic tags</span>
+                  <span className="font-semibold text-link">Dynamic tags</span>
                 </div>
               </div>
             ) : (
@@ -913,34 +874,34 @@ export function EmailOutreachPage({
                   const displayRole = cleanRoleDisplay(draft.role);
                   const mono = getCompanyMonogram(displayCompany);
                   return (
-                    <div key={draft.id} className="space-y-2 rounded-xl border border-[#DEE5F0] bg-white p-3.5 shadow-2xs">
+                    <div key={draft.id} className="space-y-2 rounded-[16px] border border-line bg-white p-3.5 shadow-2xs">
                       <div className="flex items-start justify-between gap-2">
                         <div className="flex min-w-0 items-center gap-2.5">
-                          <div className={`flex h-8 w-8 shrink-0 items-center justify-center rounded-lg text-[11px] font-bold ${mono.className}`}>
+                          <div className={`flex h-8 w-8 shrink-0 items-center justify-center rounded-[14px] text-xs font-semibold ${mono.className}`}>
                             {mono.text}
                           </div>
                           <div className="min-w-0">
-                            <div className="truncate text-xs font-bold text-[#0F1B30]">
+                            <div className="truncate text-xs font-semibold text-ink">
                               {displayRole} · {displayCompany}
                             </div>
-                            <div className="truncate text-[10px] font-semibold text-[#204887]">
+                            <div className="truncate text-xs font-semibold text-link">
                               Verified: {draft.recipientEmail}
                             </div>
                           </div>
                         </div>
                         {draft.matchScore > 0 && (
-                          <span className="shrink-0 rounded-full bg-[#DCE8FF] px-2 py-0.5 text-[10px] font-bold text-[#204887] tabular-nums">
+                          <span className="shrink-0 rounded-full bg-ok px-2 py-0.5 text-xs font-semibold text-ok-ink tabular-nums">
                             {draft.matchScore}% Match
                           </span>
                         )}
                       </div>
 
-                      <p className="line-clamp-2 text-[11px] leading-relaxed text-[#45536B]">
+                      <p className="line-clamp-2 text-xs leading-relaxed text-nav">
                         {renderHighlightedPreview(draft.body)}
                       </p>
 
-                      <div className="flex items-center justify-between gap-2 border-t border-[#DEE5F0]/70 pt-2">
-                        <span className="truncate text-[10px] text-[#55627A]">
+                      <div className="flex items-center justify-between gap-2 border-t border-line pt-2">
+                        <span className="truncate text-xs text-muted">
                           <FileText className="mr-1 inline h-3 w-3" />
                           {draft.attachedResumeName || (hasResume ? resumeFilename : 'No PDF')}
                         </span>
@@ -951,7 +912,7 @@ export function EmailOutreachPage({
                               setActiveTab('queue');
                               startEdit(draft);
                             }}
-                            className="rounded-md border border-[#DEE5F0] bg-white px-2 py-0.5 text-[10px] font-semibold text-[#0F1B30] hover:bg-[#F1F5FC]"
+                            className="ap-btn ap-btn-sm ap-btn-secondary"
                           >
                             Edit
                           </button>
@@ -959,7 +920,7 @@ export function EmailOutreachPage({
                             type="button"
                             disabled={busyItemId === draft.id || draft.status === 'approved'}
                             onClick={() => void handleQuickStatus(draft.id, 'approved')}
-                            className="rounded-md bg-[#204887] px-2 py-0.5 text-[10px] font-bold text-white disabled:opacity-50"
+                            className="rounded-[14px] bg-pri px-2 py-0.5 text-xs font-semibold text-on-pri disabled:opacity-50"
                           >
                             {draft.status === 'approved' ? 'Approved' : 'Approve'}
                           </button>
@@ -975,17 +936,17 @@ export function EmailOutreachPage({
                   const mono = getCompanyMonogram(displayCompany);
                   const waHref = lead.whatsappUrl || formatWhatsAppHref(lead.phoneNumber);
                   return (
-                    <div className="flex items-center justify-between gap-2.5 rounded-xl border border-[#204887]/25 bg-[#DCE8FF]/50 p-3">
+                    <div className="flex items-center justify-between gap-2.5 rounded-[16px] border border-pri-line bg-ok/50 p-3">
                       <div className="flex min-w-0 items-center gap-2.5">
-                        <div className={`flex h-8 w-8 shrink-0 items-center justify-center rounded-lg text-[11px] font-bold ${mono.className}`}>
+                        <div className={`flex h-8 w-8 shrink-0 items-center justify-center rounded-[14px] text-xs font-semibold ${mono.className}`}>
                           {mono.text}
                         </div>
                         <div className="min-w-0">
-                          <div className="truncate text-xs font-bold text-[#0F1B30]">
+                          <div className="truncate text-xs font-semibold text-ink">
                             {cleanRoleDisplay(lead.role)} · {displayCompany}
                           </div>
-                          <div className="flex items-center gap-1.5 text-[10px] text-[#45536B] tabular-nums">
-                            <span className="rounded bg-[#EAF1FF] px-1.5 py-0.5 font-bold text-[#173566]">
+                          <div className="flex items-center gap-1.5 text-xs text-nav tabular-nums">
+                            <span className="rounded bg-peach px-1.5 py-0.5 font-semibold text-link">
                               Phone-Only
                             </span>
                             <span className="truncate">{lead.phoneNumber}</span>
@@ -997,7 +958,7 @@ export function EmailOutreachPage({
                           href={waHref}
                           target="_blank"
                           rel="noreferrer"
-                          className="inline-flex shrink-0 items-center gap-1 rounded-lg bg-[#204887] px-2.5 py-1.5 text-[11px] font-bold text-white hover:bg-[#173566]"
+                          className="ap-btn ap-btn-sm ap-btn-primary shrink-0"
                         >
                           <MessageCircle className="h-3 w-3" /> WhatsApp
                         </a>
@@ -1015,17 +976,14 @@ export function EmailOutreachPage({
       {activeTab === 'queue' && (
         <section className="space-y-4">
           <div className="flex flex-wrap items-center justify-between gap-3">
-            <div className="flex flex-wrap items-center gap-1.5">
+            <div className="ap-tabs">
               {(['all', 'draft', 'approved', 'sent', 'failed', 'skipped'] as const).map((st) => (
                 <button
                   key={st}
                   type="button"
                   onClick={() => setStatusFilter(st)}
-                  className={`rounded-full px-3 py-1 text-[11px] font-semibold capitalize transition ${
-                    statusFilter === st
-                      ? 'bg-[#204887] text-white'
-                      : 'border border-[#DEE5F0] bg-white text-[#45536B] hover:bg-[#F1F5FC]'
-                  }`}
+                  aria-pressed={statusFilter === st}
+                  className="ap-tab ap-tab-sm capitalize"
                 >
                   {st} ({counts[st]})
                 </button>
@@ -1037,7 +995,7 @@ export function EmailOutreachPage({
                 type="button"
                 disabled={syncingReplies || counts.sent === 0}
                 onClick={() => void handleSyncReplies()}
-                className="ap-press inline-flex items-center gap-1.5 rounded-full border border-[#DEE5F0] bg-white px-3.5 py-1.5 text-xs font-semibold text-[#0F1B30] hover:bg-[#F1F5FC] disabled:opacity-50"
+                className="ap-btn ap-btn-sm ap-btn-secondary"
               >
                 {syncingReplies ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <RefreshCw className="h-3.5 w-3.5" />}
                 Sync Replies
@@ -1046,7 +1004,7 @@ export function EmailOutreachPage({
                 type="button"
                 disabled={runningFollowUps || counts.sent === 0}
                 onClick={() => void handleRunFollowUps()}
-                className="ap-press inline-flex items-center gap-1.5 rounded-full border border-[#DEE5F0] bg-white px-3.5 py-1.5 text-xs font-semibold text-[#0F1B30] hover:bg-[#F1F5FC] disabled:opacity-50"
+                className="ap-btn ap-btn-sm ap-btn-secondary"
               >
                 {runningFollowUps ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <Mail className="h-3.5 w-3.5" />}
                 Follow-Ups
@@ -1055,7 +1013,7 @@ export function EmailOutreachPage({
                 type="button"
                 disabled={sendingBatch || counts.approved === 0}
                 onClick={() => void handleSendBatch({ allowAutoDrafts: false })}
-                className="ap-press inline-flex items-center gap-1.5 rounded-full bg-[#204887] px-4 py-1.5 text-xs font-bold text-white shadow-xs disabled:opacity-50"
+                className="ap-btn ap-btn-sm ap-btn-primary"
               >
                 {sendingBatch ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <Send className="h-3.5 w-3.5" />}
                 Send Approved ({counts.approved})
@@ -1065,7 +1023,7 @@ export function EmailOutreachPage({
                   type="button"
                   disabled={sendingBatch}
                   onClick={() => void handleSendBatch({ allowAutoDrafts: true })}
-                  className="ap-press inline-flex items-center gap-1.5 rounded-full bg-[#204887] px-4 py-1.5 text-xs font-bold text-white disabled:opacity-50"
+                  className="ap-btn ap-btn-sm ap-btn-primary"
                 >
                   <Sparkles className="h-3.5 w-3.5" /> Auto-Send Drafts
                 </button>
@@ -1075,102 +1033,128 @@ export function EmailOutreachPage({
 
           {filteredItems.length === 0 ? (
             <div className="ap-card flex flex-col items-center justify-center gap-3 p-12 text-center">
-              <Mail className="h-10 w-10 text-[#C6D0E0]" />
-              <div className="text-sm font-bold text-[#0F1B30]">No outreach emails in this view</div>
-              <p className="max-w-md text-xs text-[#45536B]">
+              <Mail className="h-10 w-10 text-off" />
+              <div className="text-sm font-semibold text-ink">No outreach emails in this view</div>
+              <p className="max-w-md text-xs text-nav">
                 Switch to Find &amp; Import to crawl public ATS boards, scan LinkedIn posts, paste job listings, or upload a CSV.
               </p>
               <button
                 type="button"
                 onClick={() => setActiveTab('import')}
-                className="ap-press mt-1 inline-flex items-center gap-1.5 rounded-full bg-[#204887] px-4 py-2 text-xs font-bold text-white"
+                className="ap-btn ap-btn-sm ap-btn-primary mt-1"
               >
                 <Plus className="h-3.5 w-3.5" /> Find or Import Emails
               </button>
             </div>
           ) : (
-            <div className="space-y-3">
-              {filteredItems.map((item) => {
+            <div className="grid items-start gap-4 lg:grid-cols-[minmax(0,1fr)_minmax(0,1.5fr)]">
+              <div className="ap-card ap-scroll max-h-[260px] space-y-1 overflow-y-auto p-2.5 lg:max-h-[640px]">
+                {filteredItems.map((item) => {
+                  const active = item.id === openItem?.id;
+                  const company = cleanCompanyDisplay(item.company);
+                  return (
+                    <button
+                      key={item.id}
+                      type="button"
+                      aria-pressed={active}
+                      onClick={() => setOpenId(item.id)}
+                      className={`ap-row ${active ? 'on' : ''}`}
+                    >
+                      <span className="ap-mono ap-mono-sm" aria-hidden="true">
+                        {getCompanyMonogram(company).text[0]}
+                      </span>
+                      <span className="min-w-0 flex-1">
+                        <b className="block truncate font-semibold">{item.recipientName || item.recipientEmail}</b>
+                        <span className="block truncate text-muted">
+                          {[cleanRoleDisplay(item.role), company].filter(Boolean).join(', ')}
+                        </span>
+                      </span>
+                      <span className={`ap-chip capitalize ${STATUS_BADGE[item.status]}`}>{item.status}</span>
+                    </button>
+                  );
+                })}
+              </div>
+              {(openItem ? [openItem] : []).map((item) => {
                 const isEditing = editingId === item.id;
                 const isBusy = busyItemId === item.id;
                 const displayCompany = cleanCompanyDisplay(item.company);
                 const mono = getCompanyMonogram(displayCompany);
                 return (
                   <div key={item.id} className="ap-card space-y-3 p-5">
-                    <div className="flex flex-col gap-3 lg:flex-row lg:items-start lg:justify-between">
+                    <div className="flex flex-col gap-3">
                       <div className="flex min-w-0 items-start gap-3">
-                        <div className={`flex h-9 w-9 shrink-0 items-center justify-center rounded-lg text-xs font-bold ${mono.className}`}>
-                          {mono.text}
-                        </div>
+                        <span className="ap-mono" aria-hidden="true">
+                          {mono.text[0]}
+                        </span>
                         <div className="min-w-0 space-y-1">
                           <div className="flex flex-wrap items-center gap-1.5">
-                            <span className="truncate text-sm font-bold text-[#0F1B30]">
+                            <span className="truncate text-sm font-semibold text-ink">
                               {item.recipientEmail}
                             </span>
-                            <span className={`rounded-full px-2 py-0.5 text-[10px] font-bold uppercase ${STATUS_BADGE[item.status]}`}>
+                            <span className={`rounded-full px-2 py-0.5 text-xs font-semibold capitalize ${STATUS_BADGE[item.status]}`}>
                               {item.status}
                             </span>
-                            <span className="rounded-full bg-[#EAF1FF] px-2 py-0.5 text-[10px] font-semibold text-[#204887]">
+                            <span className="rounded-full bg-peach px-2 py-0.5 text-xs font-semibold text-link">
                               {SOURCE_LABEL[item.sourceType]}
                             </span>
                             {item.matchScore > 0 && (
                               <span
                                 title={item.matchReasons?.join(' · ') || 'Profile match score'}
-                                className={`rounded-full px-2 py-0.5 text-[10px] font-bold tabular-nums ${
+                                className={`rounded-full px-2 py-0.5 text-xs font-semibold tabular-nums ${
                                   item.matchScore >= 70
-                                    ? 'bg-[#DCE8FF] text-[#204887]'
+                                    ? 'bg-ok text-ok-ink'
                                     : item.matchScore >= 45
-                                      ? 'bg-[#EAF1FF] text-[#173566]'
-                                      : 'bg-[#F1F5FC] text-[#45536B]'
+                                      ? 'bg-peach text-link'
+                                      : 'bg-well text-nav'
                                 }`}
                               >
                                 {item.matchScore}% Match
                               </span>
                             )}
                             {item.usedLlm && (
-                              <span className="inline-flex items-center gap-1 rounded-full bg-[#EAF1FF] px-2 py-0.5 text-[10px] font-semibold text-[#204887]">
+                              <span className="inline-flex items-center gap-1 rounded-full bg-peach px-2 py-0.5 text-xs font-semibold text-link">
                                 <Sparkles className="h-2.5 w-2.5" /> AI-tailored
                               </span>
                             )}
                             {item.replyStatus === 'replied' && (
-                              <span className="rounded-full bg-[#204887] px-2 py-0.5 text-[10px] font-bold capitalize text-white">
+                              <span className="rounded-full bg-pri px-2 py-0.5 text-xs font-semibold capitalize text-on-pri">
                                 {item.replyCategory && item.replyCategory !== 'none' && item.replyCategory !== 'replied'
                                   ? item.replyCategory.replace(/_/g, ' ')
                                   : 'Replied'}
                               </span>
                             )}
                             {(item.followUpCount ?? 0) > 0 && (
-                              <span className="rounded-full bg-[#EAF1FF] px-2 py-0.5 text-[10px] font-bold text-[#204887]">
+                              <span className="rounded-full bg-peach px-2 py-0.5 text-xs font-semibold text-link">
                                 Re: ×{item.followUpCount}
                               </span>
                             )}
                             {item.coverLetterAttached && (
-                              <span className="rounded-full bg-[#F1F5FC] px-2 py-0.5 text-[10px] font-semibold text-[#45536B]">
+                              <span className="rounded-full bg-well px-2 py-0.5 text-xs font-semibold text-nav">
                                 + Cover PDF
                               </span>
                             )}
                             {item.replyStatus === 'bounced' && (
-                              <span className="rounded-full bg-[#B42318] px-2 py-0.5 text-[10px] font-bold text-white">
+                              <span className="rounded-full bg-bad px-2 py-0.5 text-xs font-semibold text-bad-ink">
                                 Bounced
                               </span>
                             )}
                           </div>
 
-                          <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-xs text-[#45536B]">
-                            {item.role && <span>Role: <strong className="text-[#0F1B30]">{cleanRoleDisplay(item.role)}</strong></span>}
-                            {item.company && <span>Company: <strong className="text-[#0F1B30]">{displayCompany}</strong></span>}
+                          <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-xs text-nav">
+                            {item.role && <span>Role: <strong className="text-ink">{cleanRoleDisplay(item.role)}</strong></span>}
+                            {item.company && <span>Company: <strong className="text-ink">{displayCompany}</strong></span>}
                             {item.recipientName && <span>Contact: {item.recipientName}</span>}
                             {item.sourceUrl && (
-                              <a href={item.sourceUrl} target="_blank" rel="noopener noreferrer" className="inline-flex items-center gap-1 font-medium text-[#204887] hover:underline">
+                              <a href={item.sourceUrl} target="_blank" rel="noopener noreferrer" className="inline-flex items-center gap-1 font-medium text-link hover:underline">
                                 Source <ExternalLink className="h-3 w-3" />
                               </a>
                             )}
                           </div>
 
-                          {item.errorMessage && <div className="text-xs font-medium text-[#B42318]">{item.errorMessage}</div>}
+                          {item.errorMessage && <div className="text-xs font-medium text-bad-ink">{item.errorMessage}</div>}
 
                           {item.sentAt && (
-                            <div className="flex flex-wrap items-center gap-2 text-[11px] text-[#204887]">
+                            <div className="flex flex-wrap items-center gap-2 text-xs text-link">
                               <span>
                                 Sent {new Date(item.sentAt).toLocaleString()}
                                 {item.attachedResumeName ? ` · ${item.attachedResumeName}` : ''}
@@ -1178,7 +1162,7 @@ export function EmailOutreachPage({
                               <button
                                 type="button"
                                 onClick={() => void api.outreachDownloadCoverLetter(item.id, displayCompany)}
-                                className="inline-flex items-center gap-1 rounded-full bg-[#F1F5FC] px-2 py-0.5 text-[10px] font-semibold text-[#0F1B30] hover:bg-[#EEF2F8]"
+                                className="inline-flex items-center gap-1 rounded-full bg-well px-2 py-0.5 text-xs font-semibold text-ink hover:bg-soft"
                               >
                                 <Download className="h-2.5 w-2.5" /> Cover PDF
                               </button>
@@ -1186,7 +1170,7 @@ export function EmailOutreachPage({
                                 <button
                                   type="button"
                                   onClick={() => void api.interviewDownloadIcs(item.id, displayCompany)}
-                                  className="inline-flex items-center gap-1 rounded-full bg-[#EAF1FF] px-2 py-0.5 text-[10px] font-semibold text-[#204887]"
+                                  className="inline-flex items-center gap-1 rounded-full bg-peach px-2 py-0.5 text-xs font-semibold text-link"
                                 >
                                   <Calendar className="h-2.5 w-2.5" /> .ics
                                 </button>
@@ -1195,20 +1179,20 @@ export function EmailOutreachPage({
                           )}
 
                           {item.suggestedReply && (
-                            <div className="rounded-xl border border-[#204887]/15 bg-[#EAF1FF]/55 px-3 py-2 text-[11px] text-[#45536B]">
-                              <span className="font-bold text-[#204887]">Suggested reply:</span> {item.suggestedReply}
+                            <div className="rounded-[16px] border border-pri-line bg-peach/55 px-3 py-2 text-xs text-nav">
+                              <span className="font-semibold text-link">Suggested reply:</span> {item.suggestedReply}
                             </div>
                           )}
                         </div>
                       </div>
 
                       {item.status !== 'sent' && (
-                        <div className="flex flex-wrap items-center gap-1.5 lg:shrink-0">
+                        <div className="flex flex-wrap items-center gap-2">
                           <button
                             type="button"
                             disabled={isBusy}
                             onClick={() => (isEditing ? setEditingId(null) : startEdit(item))}
-                            className="inline-flex items-center gap-1 rounded-lg border border-[#DEE5F0] bg-white px-2.5 py-1.5 text-[11px] font-semibold text-[#0F1B30] hover:bg-[#F1F5FC]"
+                            className="ap-btn ap-btn-sm ap-btn-secondary"
                           >
                             <Edit3 className="h-3 w-3" /> {isEditing ? 'Close' : 'Edit'}
                           </button>
@@ -1216,7 +1200,7 @@ export function EmailOutreachPage({
                             type="button"
                             disabled={isBusy}
                             onClick={() => void handleRedraft(item.id, undefined)}
-                            className="inline-flex items-center gap-1 rounded-lg border border-[#204887]/20 bg-[#EAF1FF] px-2.5 py-1.5 text-[11px] font-semibold text-[#204887] hover:bg-[#DCE8FF]"
+                            className="ap-btn ap-btn-sm ap-btn-secondary"
                           >
                             <RefreshCw className={`h-3 w-3 ${isBusy ? 'animate-spin' : ''}`} /> Re-draft
                           </button>
@@ -1225,7 +1209,7 @@ export function EmailOutreachPage({
                               type="button"
                               disabled={isBusy}
                               onClick={() => void handleQuickStatus(item.id, 'approved')}
-                              className="inline-flex items-center gap-1 rounded-lg bg-[#DCE8FF] px-2.5 py-1.5 text-[11px] font-semibold text-[#204887] hover:bg-[#DCE8FF]"
+                              className="ap-btn ap-btn-sm ap-btn-secondary"
                             >
                               <CheckCircle2 className="h-3 w-3" /> Approve
                             </button>
@@ -1234,7 +1218,7 @@ export function EmailOutreachPage({
                             type="button"
                             disabled={sendingBatch || isBusy}
                             onClick={() => void handleSendBatch({ itemIds: [item.id] })}
-                            className="inline-flex items-center gap-1 rounded-lg bg-[#204887] px-3 py-1.5 text-[11px] font-bold text-white hover:bg-[#173566] disabled:opacity-50"
+                            className="ap-btn ap-btn-sm ap-btn-primary"
                           >
                             <Send className="h-3 w-3" /> Send
                           </button>
@@ -1243,7 +1227,7 @@ export function EmailOutreachPage({
                               type="button"
                               disabled={isBusy}
                               onClick={() => void handleQuickStatus(item.id, 'skipped')}
-                              className="inline-flex items-center rounded-lg bg-[#F1F5FC] p-1.5 text-[#45536B] hover:bg-[#EEF2F8]"
+                              className="inline-flex items-center rounded-[14px] bg-well p-2.5 text-nav hover:bg-soft"
                               title="Skip"
                             >
                               <SkipForward className="h-3 w-3" />
@@ -1253,7 +1237,7 @@ export function EmailOutreachPage({
                             type="button"
                             disabled={isBusy}
                             onClick={() => void handleDelete(item.id)}
-                            className="inline-flex items-center rounded-lg bg-[#FEF3F2] p-1.5 text-[#B42318] hover:bg-[#FEF3F2]"
+                            className="inline-flex items-center rounded-[14px] bg-bad p-2.5 text-bad-ink hover:bg-bad"
                             title="Delete"
                           >
                             <Trash2 className="h-3 w-3" />
@@ -1263,27 +1247,27 @@ export function EmailOutreachPage({
                     </div>
 
                     {isEditing ? (
-                      <div className="space-y-3 rounded-xl border border-[#DEE5F0] bg-[#F7F9FD] p-4">
+                      <div className="space-y-3 rounded-[16px] border border-line bg-well p-4">
                         <div className="grid gap-3 sm:grid-cols-3">
                           <input type="text" value={editRecipientName} onChange={(e) => setEditRecipientName(e.target.value)} placeholder="Recipient name" className="ap-field bg-white" />
                           <input type="text" value={editCompany} onChange={(e) => setEditCompany(e.target.value)} placeholder="Company" className="ap-field bg-white" />
                           <input type="text" value={editRole} onChange={(e) => setEditRole(e.target.value)} placeholder="Role" className="ap-field bg-white" />
                         </div>
                         <input type="text" value={editSubject} onChange={(e) => setEditSubject(e.target.value)} placeholder="Email subject" className="ap-field bg-white font-semibold" />
-                        <textarea rows={7} value={editBody} onChange={(e) => setEditBody(e.target.value)} className="ap-field bg-white font-mono text-xs" />
+                        <textarea rows={7} value={editBody} onChange={(e) => setEditBody(e.target.value)} className="ap-field bg-white" />
                         <div className="flex flex-wrap items-center gap-2">
-                          <button type="button" disabled={isBusy} onClick={() => void handleSaveEdit(item.id)} className="rounded-full bg-[#0F1B30] px-4 py-1.5 text-xs font-semibold text-white">
+                          <button type="button" disabled={isBusy} onClick={() => void handleSaveEdit(item.id)} className="ap-btn ap-btn-sm ap-btn-secondary">
                             Save Draft
                           </button>
-                          <button type="button" disabled={isBusy} onClick={() => void handleSaveEdit(item.id, 'approved')} className="rounded-full bg-[#204887] px-4 py-1.5 text-xs font-bold text-white">
+                          <button type="button" disabled={isBusy} onClick={() => void handleSaveEdit(item.id, 'approved')} className="ap-btn ap-btn-sm ap-btn-primary">
                             Save &amp; Approve
                           </button>
                         </div>
                       </div>
                     ) : (
-                      <div className="rounded-xl border border-[#DEE5F0]/70 bg-[#F7F9FD] px-4 py-3 text-xs text-[#45536B]">
-                        <div className="font-semibold text-[#0F1B30]">Subject: {item.subject}</div>
-                        <pre className="mt-1.5 max-h-36 overflow-y-auto whitespace-pre-wrap font-sans text-xs leading-relaxed text-[#45536B]">
+                      <div className="rounded-[16px] border border-line bg-well px-4 py-3 text-xs text-nav">
+                        <div className="font-semibold text-ink">Subject: {item.subject}</div>
+                        <pre className="mt-1.5 max-h-[340px] overflow-y-auto whitespace-pre-wrap font-sans text-xs leading-relaxed text-nav">
                           {renderHighlightedPreview(item.body)}
                         </pre>
                       </div>

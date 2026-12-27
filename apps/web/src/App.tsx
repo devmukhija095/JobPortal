@@ -430,8 +430,6 @@ export function App() {
     <MotionConfig reducedMotion="user">
       {showSplash && !session && (
         <SplashScreen
-          mode="login"
-          message="Preparing your live ApplyPilot career desk…"
           beatMs={2650}
           ready={!bootstrapping}
           onComplete={handleSplashDone}
@@ -545,6 +543,7 @@ export function App() {
                 path="/dashboard"
                 element={
                   <DashboardPage
+                    firstName={profile.fullName.trim().split(/\s+/)[0]}
                     platforms={platforms}
                     onNavigateProfile={() => navigate('/profile')}
                     onNavigatePlatform={(p) => navigate(`/platform/${p}`)}

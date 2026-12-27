@@ -93,12 +93,12 @@ export function AtsFeedsCard({
   return (
     <div className="ap-card space-y-4 p-4">
       <div className="flex items-center gap-2">
-        <Radar className="h-4 w-4 text-[#204887]" />
-        <h2 className="text-[14px] font-semibold text-[#0F1B30]">Company boards, public feeds &amp; job alerts</h2>
+        <Radar className="h-4 w-4 text-nav" />
+        <h2 className="text-base font-semibold text-ink">Company boards, public feeds &amp; job alerts</h2>
       </div>
 
       <form onSubmit={handleCrawlAts} className="space-y-2">
-        <label htmlFor="ats-targets" className="block text-[12px] font-semibold text-[#45536B]">
+        <label htmlFor="ats-targets" className="block text-xs font-semibold text-nav">
           Public ATS board targets (<code>greenhouse:slug</code>, <code>lever:slug</code>, <code>ashby:slug</code>, or URL)
         </label>
         <div className="flex flex-col gap-2 sm:flex-row">
@@ -120,8 +120,8 @@ export function AtsFeedsCard({
         </div>
       </form>
 
-      <div className="space-y-2.5 border-t border-[#DEE5F0] pt-3.5">
-        <div className="text-[12px] font-semibold text-[#45536B]">Public job feeds</div>
+      <div className="space-y-2.5 border-t border-line pt-3.5">
+        <div className="text-xs font-semibold text-nav">Public job feeds</div>
         <div className="flex flex-wrap gap-1.5">
           {PUBLIC_FEEDS.map((f) => {
             const on = selectedFeeds.includes(f.id);
@@ -130,10 +130,10 @@ export function AtsFeedsCard({
                 key={f.id}
                 type="button"
                 onClick={() => toggleFeed(f.id)}
-                className={`rounded-[8px] px-2.5 py-1 text-[12px] font-semibold transition-colors ${
+                className={`rounded-[14px] px-2.5 py-1 text-xs font-semibold transition-colors ${
                   on
-                    ? 'border border-[#204887] bg-[#EAF1FF] text-[#173566]'
-                    : 'border border-[#DEE5F0] bg-white text-[#45536B] hover:bg-[#F1F5FC]'
+                    ? 'border border-pri-line bg-peach text-link'
+                    : 'border border-line bg-white text-nav hover:bg-soft'
                 }`}
               >
                 {f.label}
@@ -157,7 +157,7 @@ export function AtsFeedsCard({
             onClick={() => void handleJobAlerts()}
             className="ap-btn ap-btn-secondary"
           >
-            {busy === 'alerts' ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <Mail className="h-3.5 w-3.5 text-[#204887]" />}
+            {busy === 'alerts' ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <Mail className="h-3.5 w-3.5 text-nav" />}
             Parse IMAP job alerts
           </button>
         </div>
@@ -240,8 +240,8 @@ export function DomainAndSafetyToolsCard({
   return (
     <div className="ap-card space-y-4 p-4">
       <form onSubmit={handleFindEmails} className="space-y-2.5">
-        <div className="flex items-center gap-2 text-[13.5px] font-semibold text-[#0F1B30]">
-          <Globe className="h-4 w-4 text-[#204887]" /> Company domain email finder
+        <div className="flex items-center gap-2 text-sm font-semibold text-ink">
+          <Globe className="h-4 w-4 text-nav" /> Company domain email finder
         </div>
         <div className="grid gap-2 sm:grid-cols-2">
           <input
@@ -262,12 +262,12 @@ export function DomainAndSafetyToolsCard({
           />
         </div>
         <div className="flex flex-wrap items-center justify-between gap-2">
-          <label className="inline-flex items-center gap-1.5 text-[12px] text-[#45536B]">
+          <label className="inline-flex items-center gap-1.5 text-xs text-nav">
             <input
               type="checkbox"
               checked={draftLeads}
               onChange={(e) => setDraftLeads(e.target.checked)}
-              className="h-3.5 w-3.5 rounded accent-[#204887]"
+              className="h-3.5 w-3.5 rounded accent-link"
             />
             Auto-draft outreach emails
           </label>
@@ -283,7 +283,7 @@ export function DomainAndSafetyToolsCard({
         {foundEmails && foundEmails.length > 0 && (
           <div className="flex flex-wrap gap-1.5 pt-1">
             {foundEmails.map((em) => (
-              <span key={em} className="rounded-[7px] bg-[#DCE8FF] px-2.5 py-0.5 text-[11.5px] font-semibold text-[#173566]">
+              <span key={em} className="rounded-full bg-ok px-2.5 py-0.5 text-xs font-semibold text-ok-ink">
                 {em}
               </span>
             ))}
@@ -291,9 +291,9 @@ export function DomainAndSafetyToolsCard({
         )}
       </form>
 
-      <form onSubmit={handleCheckLink} className="space-y-2 border-t border-[#DEE5F0] pt-3.5">
-        <div className="flex items-center gap-2 text-[13px] font-semibold text-[#0F1B30]">
-          <Link2 className="h-3.5 w-3.5 text-[#204887]" /> Dead-link checker
+      <form onSubmit={handleCheckLink} className="space-y-2 border-t border-line pt-3.5">
+        <div className="flex items-center gap-2 text-sm font-semibold text-ink">
+          <Link2 className="h-3.5 w-3.5 text-nav" /> Dead-link checker
         </div>
         <div className="flex gap-2">
           <input
@@ -314,22 +314,22 @@ export function DomainAndSafetyToolsCard({
         </div>
         {linkResult && (
           <div
-            className={`inline-flex items-center gap-1.5 rounded-[8px] border px-2.5 py-1.5 text-[12px] font-medium ${
+            className={`inline-flex items-center gap-1.5 rounded-[14px] border px-2.5 py-1.5 text-xs font-medium ${
               linkResult.alive
-                ? 'border-[#DCE8FF] bg-[#EAF1FF] text-[#173566]'
-                : 'border-[#B42318]/20 bg-[#FEF3F2] text-[#B42318]'
+                ? 'border-line bg-peach text-link'
+                : 'border-bad-ink/20 bg-bad text-bad-ink'
             }`}
           >
-            {linkResult.alive ? <CheckCircle2 className="h-3.5 w-3.5 text-[#204887]" /> : <XCircle className="h-3.5 w-3.5" />}
+            {linkResult.alive ? <CheckCircle2 className="h-3.5 w-3.5 text-nav" /> : <XCircle className="h-3.5 w-3.5" />}
             {linkResult.reason}
             {linkResult.status ? ` (HTTP ${linkResult.status})` : ''}
           </div>
         )}
       </form>
 
-      <form onSubmit={handleVerifyMx} className="space-y-2 border-t border-[#DEE5F0] pt-3.5">
-        <div className="flex items-center gap-2 text-[13px] font-semibold text-[#0F1B30]">
-          <ShieldCheck className="h-3.5 w-3.5 text-[#204887]" /> Email typo &amp; MX verifier
+      <form onSubmit={handleVerifyMx} className="space-y-2 border-t border-line pt-3.5">
+        <div className="flex items-center gap-2 text-sm font-semibold text-ink">
+          <ShieldCheck className="h-3.5 w-3.5 text-nav" /> Email typo &amp; MX verifier
         </div>
         <div className="flex gap-2">
           <input
@@ -350,13 +350,13 @@ export function DomainAndSafetyToolsCard({
         </div>
         {verifyResult && (
           <div
-            className={`inline-flex items-center gap-1.5 rounded-[8px] border px-2.5 py-1.5 text-[12px] font-medium ${
+            className={`inline-flex items-center gap-1.5 rounded-[14px] border px-2.5 py-1.5 text-xs font-medium ${
               verifyResult.ok
-                ? 'border-[#DCE8FF] bg-[#EAF1FF] text-[#173566]'
-                : 'border-[#B42318]/20 bg-[#FEF3F2] text-[#B42318]'
+                ? 'border-line bg-peach text-link'
+                : 'border-bad-ink/20 bg-bad text-bad-ink'
             }`}
           >
-            {verifyResult.ok ? <CheckCircle2 className="h-3.5 w-3.5 text-[#204887]" /> : <XCircle className="h-3.5 w-3.5" />}
+            {verifyResult.ok ? <CheckCircle2 className="h-3.5 w-3.5 text-nav" /> : <XCircle className="h-3.5 w-3.5" />}
             {verifyResult.reason}
           </div>
         )}

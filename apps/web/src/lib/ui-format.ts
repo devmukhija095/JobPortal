@@ -102,10 +102,10 @@ export function cleanRoleDisplay(raw: string): string {
 }
 
 const MONOGRAM_PALETTE = [
-  'bg-[#EAF1FF] text-[#204887]',
-  'bg-[#DCE8FF] text-[#173566]',
-  'bg-[#204887] text-white',
-  'bg-[#183462] text-white',
+  'bg-peach text-link',
+  'bg-ok text-ok-ink',
+  'bg-sky-soft text-sky-ink',
+  'bg-need text-need-ink',
 ];
 
 export function getCompanyMonogram(company: string): { text: string; className: string } {

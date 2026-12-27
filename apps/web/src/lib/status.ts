@@ -45,13 +45,13 @@ export const EMAIL_STATUS_META: Record<string, StatusMeta> = {
 export function statusChipClasses(tone: StatusTone): string {
   switch (tone) {
     case 'needs':
-      return 'bg-[#204887] text-white';
+      return 'bg-need text-need-ink';
     case 'done':
-      return 'bg-[#DCE8FF] text-[#173566]';
+      return 'bg-ok text-ok-ink';
     case 'error':
-      return 'bg-[#FEF3F2] text-[#B42318] border border-[#B42318]/20';
+      return 'bg-bad text-bad-ink';
     default:
-      return 'bg-[#EEF2F8] text-[#55627A]';
+      return 'bg-soft text-muted';
   }
 }
 

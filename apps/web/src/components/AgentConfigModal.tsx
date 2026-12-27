@@ -169,21 +169,21 @@ export function AgentConfigModal({ open, onClose, onSaved }: AgentConfigModalPro
   };
 
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center bg-[#0F1B30]/45 p-4">
+    <div className="fixed inset-0 z-50 flex items-center justify-center ap-veil p-4">
       <div
         role="dialog"
         aria-modal="true"
         aria-label="AI engine settings"
-        className="w-full max-w-2xl overflow-hidden rounded-[14px] border border-[#DEE5F0] bg-white shadow-2xl"
+        className="ap-sheet w-full max-w-2xl overflow-hidden"
       >
-        <div className="flex items-center justify-between bg-[#183462] px-5 py-3.5 text-white">
+        <div className="flex items-center justify-between border-b border-line px-5 py-4">
           <div className="flex items-center gap-2.5">
-            <span className="flex h-8 w-8 items-center justify-center rounded-[8px] bg-white/15">
-              <KeyRound className="h-4 w-4 text-[#85B2F9]" />
+            <span className="flex h-8 w-8 shrink-0 items-center justify-center rounded-full bg-peach">
+              <KeyRound className="h-4 w-4 text-link" />
             </span>
             <div>
-              <h2 className="text-[14.5px] font-semibold">AI engine &amp; API key</h2>
-              <p className="text-[11.5px] text-[#D3E1FA]">
+              <h2 className="text-base font-semibold">AI engine &amp; API key</h2>
+              <p className="text-xs text-muted">
                 Connect Claude, Gemini, Cursor, OpenAI, or use the built-in engine.
               </p>
             </div>
@@ -192,7 +192,7 @@ export function AgentConfigModal({ open, onClose, onSaved }: AgentConfigModalPro
             type="button"
             onClick={onClose}
             aria-label="Close AI engine settings"
-            className="rounded-[8px] p-1 text-[#D3E1FA] hover:bg-white/15 hover:text-white"
+            className="ap-round"
           >
             <X className="h-4 w-4" />
           </button>
@@ -200,13 +200,13 @@ export function AgentConfigModal({ open, onClose, onSaved }: AgentConfigModalPro
 
         <div className="ap-scroll max-h-[75vh] space-y-4 overflow-y-auto p-5">
           {error && (
-            <div role="alert" className="rounded-[10px] border border-[#B42318]/20 bg-[#FEF3F2] px-3 py-2 text-[12px] text-[#B42318]">
+            <div role="alert" className="rounded-[16px] border border-bad-ink/20 bg-bad px-3 py-2 text-xs text-bad-ink">
               {error}
             </div>
           )}
 
           <div>
-            <div className="mb-2 text-[12px] font-semibold text-[#45536B]">1. Select engine</div>
+            <div className="mb-2 text-xs font-semibold text-nav">1. Select engine</div>
             <div className="grid gap-2 sm:grid-cols-2 lg:grid-cols-3">
               {providers.map((item) => {
                 const active = item.id === provider;
@@ -215,17 +215,17 @@ export function AgentConfigModal({ open, onClose, onSaved }: AgentConfigModalPro
                     key={item.id}
                     type="button"
                     onClick={() => handleSelectProvider(item.id)}
-                    className={`rounded-[10px] border p-2.5 text-left transition-colors ${
+                    className={`rounded-[16px] border p-2.5 text-left transition-colors ${
                       active
-                        ? 'border-[#204887] bg-[#EAF1FF]'
-                        : 'border-[#DEE5F0] bg-white hover:bg-[#F7F9FD]'
+                        ? 'border-pri-line bg-peach'
+                        : 'border-line bg-white hover:bg-well'
                     }`}
                   >
                     <div className="flex items-center justify-between gap-1">
-                      <span className="text-[12.5px] font-semibold text-[#0F1B30]">{item.name}</span>
-                      {active && <CheckCircle2 className="h-3.5 w-3.5 shrink-0 text-[#204887]" />}
+                      <span className="text-xs font-semibold text-ink">{item.name}</span>
+                      {active && <CheckCircle2 className="h-3.5 w-3.5 shrink-0 text-nav" />}
                     </div>
-                    <p className="mt-1 line-clamp-2 text-[11.5px] leading-snug text-[#55627A]">
+                    <p className="mt-1 line-clamp-2 text-xs leading-snug text-muted">
                       {item.description}
                     </p>
                   </button>
@@ -235,11 +235,11 @@ export function AgentConfigModal({ open, onClose, onSaved }: AgentConfigModalPro
           </div>
 
           {selectedMeta && (
-            <div className="space-y-3 rounded-[12px] border border-[#DEE5F0] bg-[#F7F9FD] p-3.5">
+            <div className="space-y-3 rounded-[18px] border border-line bg-well p-3.5">
               <div className="flex flex-wrap items-center justify-between gap-2">
-                <span className="text-[12.5px] font-semibold text-[#0F1B30]">{selectedMeta.name} settings</span>
+                <span className="text-xs font-semibold text-ink">{selectedMeta.name} settings</span>
                 {config?.hasApiKey && (
-                  <span className="inline-flex items-center gap-1 rounded-[7px] bg-[#DCE8FF] px-2 py-0.5 text-[11.5px] font-semibold text-[#173566]">
+                  <span className="inline-flex items-center gap-1 rounded-full bg-ok px-2 py-0.5 text-xs font-semibold text-ok-ink">
                     <Sparkles className="h-3 w-3" />
                     Key saved ({config.apiKeyPreview})
                   </span>
@@ -248,7 +248,7 @@ export function AgentConfigModal({ open, onClose, onSaved }: AgentConfigModalPro
 
               <div className="grid gap-3 sm:grid-cols-2">
                 <div>
-                  <label htmlFor="agent-cfg-model" className="mb-1 block text-[12px] font-semibold text-[#45536B]">
+                  <label htmlFor="agent-cfg-model" className="mb-1 block text-xs font-semibold text-nav">
                     Model ID
                   </label>
                   <input
@@ -262,7 +262,7 @@ export function AgentConfigModal({ open, onClose, onSaved }: AgentConfigModalPro
                 </div>
 
                 <div>
-                  <label htmlFor="agent-cfg-url" className="mb-1 block text-[12px] font-semibold text-[#45536B]">
+                  <label htmlFor="agent-cfg-url" className="mb-1 block text-xs font-semibold text-nav">
                     API base URL {selectedMeta.id === 'builtin' ? '(N/A)' : ''}
                   </label>
                   <input
@@ -272,14 +272,14 @@ export function AgentConfigModal({ open, onClose, onSaved }: AgentConfigModalPro
                     value={baseUrl}
                     onChange={(e) => setBaseUrl(e.target.value)}
                     placeholder={selectedMeta.defaultBaseUrl || 'Built-in'}
-                    className="ap-field disabled:bg-[#EEF2F8] disabled:text-[#55627A]"
+                    className="ap-field disabled:bg-soft disabled:text-muted"
                   />
                 </div>
               </div>
 
               {selectedMeta.requiresKey && (
                 <div>
-                  <label htmlFor="agent-cfg-key" className="mb-1 block text-[12px] font-semibold text-[#45536B]">
+                  <label htmlFor="agent-cfg-key" className="mb-1 block text-xs font-semibold text-nav">
                     API key ({selectedMeta.keyHint})
                   </label>
                   <div className="relative">
@@ -299,7 +299,7 @@ export function AgentConfigModal({ open, onClose, onSaved }: AgentConfigModalPro
                       type="button"
                       onClick={() => setShowKey((v) => !v)}
                       aria-label={showKey ? 'Hide API key' : 'Show API key'}
-                      className="absolute right-2.5 top-1/2 -translate-y-1/2 text-[#55627A] hover:text-[#204887]"
+                      className="absolute right-2.5 top-1/2 -translate-y-1/2 text-muted hover:text-link"
                     >
                       {showKey ? <EyeOff className="h-4 w-4" /> : <Eye className="h-4 w-4" />}
                     </button>
@@ -307,8 +307,8 @@ export function AgentConfigModal({ open, onClose, onSaved }: AgentConfigModalPro
                 </div>
               )}
 
-              <div className="flex items-center gap-2 text-[11.5px] text-[#55627A]">
-                <ShieldCheck className="h-3.5 w-3.5 shrink-0 text-[#204887]" />
+              <div className="flex items-center gap-2 text-xs text-muted">
+                <ShieldCheck className="h-3.5 w-3.5 shrink-0 text-nav" />
                 <span>
                   Keys are AES-256-GCM encrypted at rest and never returned in full. CAPTCHA and review pauses always stay active.
                 </span>
@@ -318,10 +318,10 @@ export function AgentConfigModal({ open, onClose, onSaved }: AgentConfigModalPro
 
           {testResult && (
             <div
-              className={`rounded-[10px] border px-3 py-2 text-[12px] font-medium ${
+              className={`rounded-[16px] border px-3 py-2 text-xs font-medium ${
                 testResult.ok
-                  ? 'border-[#DCE8FF] bg-[#EAF1FF] text-[#173566]'
-                  : 'border-[#B42318]/20 bg-[#FEF3F2] text-[#B42318]'
+                  ? 'border-line bg-peach text-link'
+                  : 'border-bad-ink/20 bg-bad text-bad-ink'
               }`}
             >
               {testResult.message}
@@ -329,14 +329,14 @@ export function AgentConfigModal({ open, onClose, onSaved }: AgentConfigModalPro
           )}
         </div>
 
-        <div className="flex flex-wrap items-center justify-between gap-2 border-t border-[#DEE5F0] bg-[#F7F9FD] px-5 py-3">
+        <div className="flex flex-wrap items-center justify-between gap-2 border-t border-line bg-well px-5 py-3">
           <div className="flex items-center gap-2">
             {config?.hasApiKey && (
               <button
                 type="button"
                 disabled={loading}
                 onClick={() => void handleSave(true)}
-                className="ap-btn ap-btn-secondary border-[#B42318]/25 text-[#B42318]"
+                className="ap-btn ap-btn-secondary border-bad-ink/25 text-bad-ink"
               >
                 <Trash2 className="h-3.5 w-3.5" />
                 Clear key

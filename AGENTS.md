@@ -53,10 +53,11 @@ Canonical project instructions for coding agents (Antigravity, Cursor, Claude Co
   - `/platforms` → `PlatformSelectPage`
   - `/platform/:platform` → `PlatformAgentStudioPage` (`mode="studio"`)
   - `/platform/:platform/queue` → `WorkspacePage` (`mode="queue"`)
-  - `/dashboard` → `DashboardPage` (results-first landing page when profile is ready: 3-step setup checklist that auto-hides, 4 KPIs, 14-day chart + scannable date rows opening `ApplicationDetailDrawer`, phone-only leads, and daily run reports)
+  - `/dashboard` → `DashboardPage` (results-first landing page when profile is ready: 3-step setup checklist that auto-hides; tabs via `?tab=`: Overview (default: current-application step ring, 6 stat tiles, 14-day chart, waiting-for-you and coming-up lists), By date rows opening `ApplicationDetailDrawer`, to-do, analytics, phone-only leads, and daily run reports)
   - `/settings` → `SettingsPage` (unified 3-tab settings hub: simple Email Connection with collapsed Advanced SMTP/IMAP, 4 AM Autopilot & alerts, and Sample Message Template)
-  - `/outreach` → `EmailOutreachPage` (review/send queue + focused 1-card-at-a-time Find & Import switcher)
-- Shared components (`components/`): `SplashScreen`, `BrandMark`, `AgentConfigModal`, `AgentTrainingModal`, `PlatformBadge`, `StepHeader`, `SetupChecklistBanner`, `ApplicationDetailDrawer`.
+  - `/outreach` → `EmailOutreachPage` (review/send list beside the open email + focused 1-card-at-a-time Find & Import switcher)
+- Shared components (`components/`): `SplashScreen`, `BrandMark`, `AgentConfigModal`, `AgentTrainingModal`, `PlatformBadge`, `StepHeader`, `SetupChecklistBanner`, `ApplicationDetailDrawer`, `GlassIcon`, `RunProgress` (`StepRing`/`StepList`, step logic in `lib/run-steps.ts`).
+- Design system: "Daylight" glass theme in `index.css` (`@theme` colour tokens + `.ap-*` classes). Reuse these instead of raw hex colours; minimum text size is 14px.
 - API client & types: `api/client.ts`, `types.ts`, `lib/motion-tokens.ts`.
 - Tests: `apps/web/src/__tests__/client.test.ts`, `apps/web/src/__tests__/smoke.test.ts`.
 

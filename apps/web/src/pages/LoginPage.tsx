@@ -1,14 +1,28 @@
-import { Eye, EyeOff } from 'lucide-react';
 import { useState, type FormEvent } from 'react';
 import { api, setStoredSession } from '../api/client';
 import { ApplyPilotStackLockup } from '../components/BrandMark';
-import { WellGridSvg } from '../components/WellGridSvg';
+import { GlassIcon } from '../components/GlassIcon';
+import { StepList, StepRing, type StepListItem } from '../components/RunProgress';
 import type { AuthSession } from '../types';
 
 interface LoginPageProps {
   onAuthenticated: (session: AuthSession) => void;
   introPlaying?: boolean;
 }
+
+const SAMPLE_RUN: StepListItem[] = [
+  { label: 'Opened the page', note: '8 questions' },
+  { label: 'Filled your details', note: '6 of 6' },
+  { label: 'Asked for your notice period', note: '30 days' },
+  { label: 'You check every answer', note: 'Now' },
+  { label: 'Sent, with proof', note: 'Next' },
+];
+
+const SETUP_STEPS: StepListItem[] = [
+  { label: 'Add your resume', note: 'Fills your profile' },
+  { label: 'Connect your email', note: 'To write to recruiters' },
+  { label: 'Sign in to LinkedIn', note: 'To read hiring posts' },
+];
 
 export function LoginPage({ onAuthenticated, introPlaying = false }: LoginPageProps) {
   const [mode, setMode] = useState<'login' | 'signup'>('login');
@@ -66,127 +80,36 @@ export function LoginPage({ onAuthenticated, introPlaying = false }: LoginPagePr
   }
 
   return (
-    <div className={`ap-lg ${introPlaying ? 'wait' : ''}`}>
-      <div className="ap-lgc">
-        {/* Flat #183462 left panel matching splash exit seamlessly */}
-        <section className="ap-feed" data-login-panel="1" aria-label="What ApplyPilot does">
-          <WellGridSvg />
-          <div className="ap-fin">
-            <div className="ap-flogo" data-login-logo="1">
-              <ApplyPilotStackLockup tone="dark" className="w-full" />
-            </div>
-
-            {isLogin ? (
-              <>
-                <h2 className="ap-feed-title">Your next job, already filled in.</h2>
-                <p className="ap-feed-sub">
-                  The agent fills in the form. You check it before it goes.
-                </p>
-                <ul className="ap-run" aria-label="Sample jobs">
-                  <li className="ap-now">
-                    <span className="ap-jm" aria-hidden="true">K</span>
-                    <span>
-                      <b>Frontend Engineer</b>
-                      Kiteline, Pune
-                    </span>
-                    <em>Ready to check</em>
-                  </li>
-                  <li>
-                    <span className="ap-jm" aria-hidden="true">N</span>
-                    <span>
-                      <b>React Developer</b>
-                      Northwind Labs, Remote
-                    </span>
-                    <em>
-                      Filling in
-                      <u>
-                        <i />
-                      </u>
-                    </em>
-                  </li>
-                  <li>
-                    <span className="ap-jm" aria-hidden="true">L</span>
-                    <span>
-                      <b>UI Engineer</b>
-                      Loomfield, Bengaluru
-                    </span>
-                    <em>Next</em>
-                  </li>
-                </ul>
-              </>
-            ) : (
-              <>
-                <h2 className="ap-feed-title">One resume. 14 job sites.</h2>
-                <p className="ap-feed-sub">Three steps after you create your account.</p>
-                <ol className="ap-run" aria-label="Setup steps">
-                  <li>
-                    <span className="ap-jm" aria-hidden="true">1</span>
-                    <span>
-                      <b>Add your resume</b>
-                      The agent fills in your profile from it
-                    </span>
-                    <em />
-                  </li>
-                  <li>
-                    <span className="ap-jm" aria-hidden="true">2</span>
-                    <span>
-                      <b>Connect your email</b>
-                      To write to recruiters and see replies
-                    </span>
-                    <em />
-                  </li>
-                  <li>
-                    <span className="ap-jm" aria-hidden="true">3</span>
-                    <span>
-                      <b>Sign in to LinkedIn</b>
-                      So the agent can read hiring posts
-                    </span>
-                    <em />
-                  </li>
-                </ol>
-              </>
-            )}
-
-            <p className="ap-fsites">
-              Works with LinkedIn, Naukri, Indeed and 11 more job sites.
-            </p>
+    <div className={`ap-login ${introPlaying ? 'wait' : ''}`}>
+      <div className="ap-login-win">
+        <section className="ap-login-form">
+          <div className="ap-login-logo" data-login-logo="1">
+            <ApplyPilotStackLockup />
           </div>
-        </section>
 
-        {/* Clean white right sign-in form */}
-        <section className="ap-lgf">
-          <form onSubmit={(e) => void handleSubmit(e)} className="flex flex-col gap-3.5" noValidate>
+          <form onSubmit={(e) => void handleSubmit(e)} noValidate>
             <div>
-              <h1 className="text-[22px] font-semibold leading-tight tracking-[-0.025em] text-[#0F1B30]">
-                {isLogin ? 'Sign in' : 'Create an account'}
-              </h1>
-              <p className="mt-1 text-[13px] text-[#55627A]">
+              <h1>{isLogin ? 'Welcome back' : 'Create your account'}</h1>
+              <p className="mt-1.5 text-muted">
                 {isLogin
-                  ? 'Welcome back. Sign in to open your workspace.'
-                  : 'Create your ApplyPilot account to get started.'}
+                  ? 'Sign in to see what your agent found.'
+                  : 'You add your resume in the next step.'}
               </p>
             </div>
 
             {error && (
-              <p
-                role="alert"
-                className="rounded-[9px] bg-[#FEF3F2] px-3 py-2.5 text-[12.5px] font-medium text-[#B42318]"
-              >
+              <p role="alert" className="rounded-[14px] bg-bad px-[15px] py-[11px] text-bad-ink">
                 {error}
               </p>
             )}
-
             {notice && (
-              <p
-                role="status"
-                className="rounded-[9px] bg-[#DCE8FF] px-3 py-2.5 text-[12.5px] font-medium text-[#173566]"
-              >
+              <p role="status" className="rounded-[14px] bg-ok px-[15px] py-[11px] text-ok-ink">
                 {notice}
               </p>
             )}
 
             <div className="flex flex-col gap-1.5">
-              <label htmlFor="auth-email" className="text-[12.5px] font-medium text-[#0F1B30]">
+              <label htmlFor="auth-email" className="font-medium">
                 Email address
               </label>
               <input
@@ -197,12 +120,12 @@ export function LoginPage({ onAuthenticated, introPlaying = false }: LoginPagePr
                 value={email}
                 onChange={(e) => setEmail(e.target.value)}
                 required
-                className="ap-field !min-h-[40px]"
+                className="ap-field"
               />
             </div>
 
             <div className="flex flex-col gap-1.5">
-              <label htmlFor="auth-password" className="text-[12.5px] font-medium text-[#0F1B30]">
+              <label htmlFor="auth-password" className="font-medium">
                 Password
               </label>
               <div className="relative">
@@ -214,38 +137,22 @@ export function LoginPage({ onAuthenticated, introPlaying = false }: LoginPagePr
                   value={password}
                   onChange={(e) => setPassword(e.target.value)}
                   required
-                  className="ap-field !min-h-[40px] pr-16"
+                  className="ap-field pr-[76px]"
                 />
                 <button
                   type="button"
                   aria-pressed={showPassword}
                   aria-controls="auth-password"
                   onClick={() => setShowPassword((v) => !v)}
-                  className="absolute right-1.5 top-1/2 inline-flex min-h-[30px] -translate-y-1/2 items-center gap-1 rounded-[7px] px-2 text-[12px] font-semibold text-[#204887] hover:bg-[#F1F5FC]"
+                  className="absolute right-[5px] top-1/2 min-h-9 -translate-y-1/2 rounded-full px-[13px] font-semibold text-link hover:bg-peach"
                 >
-                  {showPassword ? (
-                    <>
-                      <EyeOff className="h-3.5 w-3.5" aria-hidden="true" />
-                      Hide
-                    </>
-                  ) : (
-                    <>
-                      <Eye className="h-3.5 w-3.5" aria-hidden="true" />
-                      Show
-                    </>
-                  )}
+                  {showPassword ? 'Hide' : 'Show'}
                 </button>
               </div>
-              {!isLogin && (
-                <span className="text-[11.5px] text-[#55627A]">At least 6 characters</span>
-              )}
+              {!isLogin && <span className="text-xs text-muted">At least 6 characters</span>}
             </div>
 
-            <button
-              type="submit"
-              disabled={submitting}
-              className="ap-btn ap-btn-primary mt-1 w-full !min-h-[40px] text-[13px]"
-            >
+            <button type="submit" disabled={submitting} className="ap-btn ap-btn-primary">
               {submitting
                 ? isLogin
                   ? 'Signing in…'
@@ -255,32 +162,71 @@ export function LoginPage({ onAuthenticated, introPlaying = false }: LoginPagePr
                   : 'Create account'}
             </button>
 
-            <p className="text-[12.5px] text-[#55627A]">
-              {isLogin ? (
-                <>
-                  New to ApplyPilot?{' '}
-                  <button
-                    type="button"
-                    onClick={() => switchMode('signup')}
-                    className="font-semibold text-[#204887] underline underline-offset-2 hover:text-[#173566]"
-                  >
-                    Create an account
-                  </button>
-                </>
-              ) : (
-                <>
-                  Already have an account?{' '}
-                  <button
-                    type="button"
-                    onClick={() => switchMode('login')}
-                    className="font-semibold text-[#204887] underline underline-offset-2 hover:text-[#173566]"
-                  >
-                    Sign in
-                  </button>
-                </>
-              )}
+            <p className="text-muted">
+              {isLogin ? 'New to ApplyPilot? ' : 'Already have an account? '}
+              <button
+                type="button"
+                onClick={() => switchMode(isLogin ? 'signup' : 'login')}
+                className="ap-link"
+              >
+                {isLogin ? 'Create an account' : 'Sign in'}
+              </button>
             </p>
           </form>
+
+          <p className="text-muted">Works with LinkedIn, Naukri, Indeed and 11 more job sites.</p>
+        </section>
+
+        <section className="ap-login-show" aria-label="What ApplyPilot does">
+          {isLogin ? (
+            <>
+              <h2>Your next job, already filled in.</h2>
+              <p className="text-muted">The agent fills in the form. You check it before it goes.</p>
+              <div className="ap-card mt-2 flex flex-col gap-3 px-[22px] py-5" role="img" aria-label="Example: an application that is ready for you to check">
+                <div className="flex items-center gap-3">
+                  <span className="ap-mono">K</span>
+                  <span className="min-w-0 flex-1">
+                    <b className="block font-semibold">Kiteline</b>
+                    <span className="text-xs text-muted">Frontend Engineer, Pune</span>
+                  </span>
+                  <span className="ap-chip bg-need text-need-ink">Ready to check</span>
+                </div>
+                <div className="ap-login-run">
+                  <StepRing current={4} />
+                  <StepList current={4} items={SAMPLE_RUN} />
+                </div>
+              </div>
+            </>
+          ) : (
+            <>
+              <h2>One resume. 14 job sites.</h2>
+              <p className="text-muted">Three steps after you create your account.</p>
+              <div className="ap-card mt-2 px-[22px] py-5">
+                <div className="ap-login-run">
+                  <StepRing current={0} parts={3} big="3" caption="short steps" />
+                  <StepList current={1} items={SETUP_STEPS} />
+                </div>
+              </div>
+            </>
+          )}
+
+          <div className="ap-login-tiles">
+            <div className="ap-tile">
+              <GlassIcon kind="globe" hue="sky" />
+              <b>14 job sites</b>
+              <span>In one place</span>
+            </div>
+            <div className="ap-tile">
+              <GlassIcon kind="ask" hue="mint" />
+              <b>Asks, never guesses</b>
+              <span>If an answer is missing</span>
+            </div>
+            <div className="ap-tile">
+              <GlassIcon kind="check" hue="coral" />
+              <b>You approve each one</b>
+              <span>Nothing goes without you</span>
+            </div>
+          </div>
         </section>
       </div>
     </div>

@@ -138,7 +138,7 @@ export function ResumesAndProjectsTab({
 
   if (loading) {
     return (
-      <div className="ap-card flex items-center justify-center gap-2 p-10 text-xs text-slate-500">
+      <div className="ap-card flex items-center justify-center gap-2 p-10 text-xs text-muted">
         <Loader2 className="h-4 w-4 animate-spin" /> Loading resumes &amp; projects...
       </div>
     );
@@ -149,56 +149,56 @@ export function ResumesAndProjectsTab({
       {/* Multi-Resume Picker Library */}
       <div className="ap-card space-y-4 p-6">
         <div>
-          <h2 className="flex items-center gap-2 text-base font-bold text-slate-900">
-            <FileText className="h-4 w-4 text-[#204887]" /> Multi-Resume Variants
+          <h2 className="flex items-center gap-2 text-base font-semibold text-ink">
+            <FileText className="h-4 w-4 text-nav" /> Multi-Resume Variants
           </h2>
-          <p className="mt-0.5 text-xs text-slate-500">
+          <p className="mt-0.5 text-xs text-muted">
             Upload role-specific resumes (e.g., Frontend vs Backend). ApplyPilot auto-picks the closest match for every email.
           </p>
         </div>
 
-        <form onSubmit={handleUploadResume} className="grid gap-3 rounded-[14px] bg-slate-50/80 p-4 ring-1 ring-slate-200/70 sm:grid-cols-2">
+        <form onSubmit={handleUploadResume} className="grid gap-3 rounded-[24px] bg-well p-4 ring-1 ring-line sm:grid-cols-2">
           <input
             type="text"
             value={label}
             onChange={(e) => setLabel(e.target.value)}
             placeholder="Label (e.g. Frontend CV)"
-            className="rounded-xl border border-slate-200 bg-white px-3 py-2 text-xs outline-none focus:border-[#204887]"
+            className="rounded-[16px] border border-line bg-white px-3 py-2 text-xs outline-none focus:border-pri-line"
           />
           <input
             type="text"
             value={targetRole}
             onChange={(e) => setTargetRole(e.target.value)}
             placeholder="Target Role (e.g. React Engineer)"
-            className="rounded-xl border border-slate-200 bg-white px-3 py-2 text-xs outline-none focus:border-[#204887]"
+            className="rounded-[16px] border border-line bg-white px-3 py-2 text-xs outline-none focus:border-pri-line"
           />
           <input
             type="text"
             value={skills}
             onChange={(e) => setSkills(e.target.value)}
             placeholder="Matching skills (comma-separated)"
-            className="rounded-xl border border-slate-200 bg-white px-3 py-2 text-xs outline-none focus:border-[#204887] sm:col-span-2"
+            className="rounded-[16px] border border-line bg-white px-3 py-2 text-xs outline-none focus:border-pri-line sm:col-span-2"
           />
           <div className="flex flex-wrap items-center gap-3 sm:col-span-2">
             <input
               type="file"
               accept=".pdf,.doc,.docx,.txt"
               onChange={(e) => setFile(e.target.files?.[0] ?? null)}
-              className="text-xs text-slate-600 file:mr-3 file:rounded-full file:border-0 file:bg-[#EAF1FF] file:px-3 file:py-1.5 file:text-xs file:font-semibold file:text-[#204887]"
+              className="text-xs text-nav file:mr-3 file:rounded-full file:border-0 file:bg-peach file:px-3 file:py-1.5 file:text-xs file:font-semibold file:text-link"
             />
-            <label className="inline-flex items-center gap-1.5 text-xs text-slate-700">
+            <label className="inline-flex items-center gap-1.5 text-xs text-nav">
               <input
                 type="checkbox"
                 checked={isDefault}
                 onChange={(e) => setIsDefault(e.target.checked)}
-                className="rounded border-slate-300 text-[#204887]"
+                className="rounded border-line text-link"
               />
               Set as default
             </label>
             <button
               type="submit"
               disabled={uploading || !file}
-              className="ap-press ml-auto inline-flex items-center gap-1.5 rounded-full bg-[#204887] px-4 py-2 text-xs font-bold text-white disabled:opacity-50"
+              className="ap-btn ap-btn-sm ap-btn-primary ml-auto"
             >
               {uploading ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <Upload className="h-3.5 w-3.5" />}
               Upload Variant
@@ -207,22 +207,22 @@ export function ResumesAndProjectsTab({
         </form>
 
         {resumes.length === 0 ? (
-          <p className="text-xs text-slate-500">No extra resume variants uploaded yet (falls back to your Profile resume).</p>
+          <p className="text-xs text-muted">No extra resume variants uploaded yet (falls back to your Profile resume).</p>
         ) : (
-          <div className="divide-y divide-slate-100 rounded-[14px] ring-1 ring-slate-200/70">
+          <div className="divide-y divide-line rounded-[24px] ring-1 ring-line">
             {resumes.map((r) => (
               <div key={r.id} className="flex flex-wrap items-center justify-between gap-2 px-4 py-3 text-xs">
                 <div className="min-w-0">
                   <div className="flex flex-wrap items-center gap-2">
-                    <span className="font-bold text-slate-900">{r.label}</span>
+                    <span className="font-semibold text-ink">{r.label}</span>
                     {r.isDefault && (
-                      <span className="rounded-full bg-[#DCE8FF] px-2 py-0.5 text-[10px] font-bold text-[#173566] ring-1 ring-[#C6D0E0]">
+                      <span className="rounded-full bg-ok px-2 py-0.5 text-xs font-semibold text-ok-ink ring-1 ring-line-strong">
                         Default
                       </span>
                     )}
-                    <span className="text-[11px] text-slate-500">{r.filename}</span>
+                    <span className="text-xs text-muted">{r.filename}</span>
                   </div>
-                  <div className="mt-0.5 text-[11px] text-slate-500">
+                  <div className="mt-0.5 text-xs text-muted">
                     {r.targetRole || 'General'}
                     {r.skills.length > 0 ? ` · ${r.skills.join(', ')}` : ''}
                   </div>
@@ -231,14 +231,14 @@ export function ResumesAndProjectsTab({
                   <button
                     type="button"
                     onClick={() => void api.resumesDownload(r.id, r.filename)}
-                    className="inline-flex items-center gap-1 rounded-full bg-slate-100 px-3 py-1 text-[11px] font-semibold text-slate-700 hover:bg-slate-200"
+                    className="ap-btn ap-btn-sm ap-btn-secondary"
                   >
                     <Download className="h-3 w-3" /> Download
                   </button>
                   <button
                     type="button"
                     onClick={() => void handleDeleteResume(r.id)}
-                    className="rounded-full bg-[#FEF3F2] p-1.5 text-[#B42318] hover:bg-[#FEF3F2]"
+                    className="rounded-full bg-bad p-2.5 text-bad-ink hover:bg-bad"
                     title="Delete resume variant"
                   >
                     <Trash2 className="h-3.5 w-3.5" />
@@ -253,22 +253,22 @@ export function ResumesAndProjectsTab({
       {/* Dynamic Project / GitHub Proof Picker */}
       <div className="ap-card space-y-4 p-6">
         <div>
-          <h2 className="flex items-center gap-2 text-base font-bold text-slate-900">
-            <FolderGit2 className="h-4 w-4 text-[#204887]" /> Project &amp; GitHub Proof
+          <h2 className="flex items-center gap-2 text-base font-semibold text-ink">
+            <FolderGit2 className="h-4 w-4 text-nav" /> Project &amp; GitHub Proof
           </h2>
-          <p className="mt-0.5 text-xs text-slate-500">
+          <p className="mt-0.5 text-xs text-muted">
             Matching projects are automatically linked into drafted emails and cover letters based on job stack tags.
           </p>
         </div>
 
-        <form onSubmit={handleAddProject} className="grid gap-3 rounded-[14px] bg-slate-50/80 p-4 ring-1 ring-slate-200/70 sm:grid-cols-2">
+        <form onSubmit={handleAddProject} className="grid gap-3 rounded-[24px] bg-well p-4 ring-1 ring-line sm:grid-cols-2">
           <input
             type="text"
             required
             value={projName}
             onChange={(e) => setProjName(e.target.value)}
             placeholder="Project Name *"
-            className="rounded-xl border border-slate-200 bg-white px-3 py-2 text-xs outline-none focus:border-[#204887]"
+            className="rounded-[16px] border border-line bg-white px-3 py-2 text-xs outline-none focus:border-pri-line"
           />
           <input
             type="url"
@@ -276,27 +276,27 @@ export function ResumesAndProjectsTab({
             value={projUrl}
             onChange={(e) => setProjUrl(e.target.value)}
             placeholder="https://github.com/you/project *"
-            className="rounded-xl border border-slate-200 bg-white px-3 py-2 text-xs outline-none focus:border-[#204887]"
+            className="rounded-[16px] border border-line bg-white px-3 py-2 text-xs outline-none focus:border-pri-line"
           />
           <input
             type="text"
             value={projDesc}
             onChange={(e) => setProjDesc(e.target.value)}
             placeholder="1-line outcome or description"
-            className="rounded-xl border border-slate-200 bg-white px-3 py-2 text-xs outline-none focus:border-[#204887]"
+            className="rounded-[16px] border border-line bg-white px-3 py-2 text-xs outline-none focus:border-pri-line"
           />
           <input
             type="text"
             value={projTags}
             onChange={(e) => setProjTags(e.target.value)}
             placeholder="Tags (react, typescript, node.js)"
-            className="rounded-xl border border-slate-200 bg-white px-3 py-2 text-xs outline-none focus:border-[#204887]"
+            className="rounded-[16px] border border-line bg-white px-3 py-2 text-xs outline-none focus:border-pri-line"
           />
           <div className="flex justify-end sm:col-span-2">
             <button
               type="submit"
               disabled={addingProject}
-              className="ap-press inline-flex items-center gap-1.5 rounded-full bg-[#204887] px-4 py-2 text-xs font-bold text-white disabled:opacity-50"
+              className="ap-btn ap-btn-sm ap-btn-primary"
             >
               {addingProject ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <Plus className="h-3.5 w-3.5" />}
               Add Project
@@ -305,28 +305,28 @@ export function ResumesAndProjectsTab({
         </form>
 
         {projects.length === 0 ? (
-          <p className="text-xs text-slate-500">No projects saved yet.</p>
+          <p className="text-xs text-muted">No projects saved yet.</p>
         ) : (
-          <div className="divide-y divide-slate-100 rounded-[14px] ring-1 ring-slate-200/70">
+          <div className="divide-y divide-line rounded-[24px] ring-1 ring-line">
             {projects.map((p) => (
               <div key={p.id} className="flex flex-wrap items-start justify-between gap-2 px-4 py-3 text-xs">
                 <div className="min-w-0 space-y-0.5">
                   <div className="flex flex-wrap items-center gap-2">
-                    <span className="font-bold text-slate-900">{p.name}</span>
+                    <span className="font-semibold text-ink">{p.name}</span>
                     <a
                       href={p.url}
                       target="_blank"
                       rel="noreferrer"
-                      className="inline-flex items-center gap-1 text-[11px] font-medium text-[#204887] hover:underline"
+                      className="inline-flex items-center gap-1 text-xs font-medium text-link hover:underline"
                     >
                       {p.url} <ExternalLink className="h-3 w-3" />
                     </a>
                   </div>
-                  {p.description && <div className="text-[11px] text-slate-600">{p.description}</div>}
+                  {p.description && <div className="text-xs text-nav">{p.description}</div>}
                   {p.tags.length > 0 && (
                     <div className="flex flex-wrap gap-1 pt-0.5">
                       {p.tags.map((t, i) => (
-                        <span key={i} className="rounded-full bg-[#EAF1FF] px-2 py-0.5 text-[10px] font-semibold text-[#204887]">
+                        <span key={i} className="rounded-full bg-peach px-2 py-0.5 text-xs font-semibold text-link">
                           {t}
                         </span>
                       ))}
@@ -336,7 +336,7 @@ export function ResumesAndProjectsTab({
                 <button
                   type="button"
                   onClick={() => void handleDeleteProject(p.id)}
-                  className="rounded-full bg-[#FEF3F2] p-1.5 text-[#B42318] hover:bg-[#FEF3F2]"
+                  className="rounded-full bg-bad p-2.5 text-bad-ink hover:bg-bad"
                   title="Delete project"
                 >
                   <Trash2 className="h-3.5 w-3.5" />
@@ -447,14 +447,14 @@ export function ReferralsAndQaTab({
       <div className="ap-card space-y-4 p-6">
         <div className="flex flex-wrap items-start justify-between gap-2">
           <div>
-            <h2 className="flex items-center gap-2 text-base font-bold text-slate-900">
-              <Users className="h-4 w-4 text-[#204887]" /> LinkedIn Referral-First Checker
+            <h2 className="flex items-center gap-2 text-base font-semibold text-ink">
+              <Users className="h-4 w-4 text-nav" /> LinkedIn Referral-First Checker
             </h2>
-            <p className="mt-0.5 text-xs text-slate-500">
+            <p className="mt-0.5 text-xs text-muted">
               Paste your exported <code>Connections.csv</code> from LinkedIn to match warm referral contacts at target companies.
             </p>
           </div>
-          <span className="rounded-full bg-[#EAF1FF] px-3 py-1 text-[11px] font-bold text-[#204887] tabular-nums">
+          <span className="rounded-full bg-peach px-3 py-1 text-xs font-semibold text-link tabular-nums">
             {connCount} connections saved
           </span>
         </div>
@@ -465,36 +465,36 @@ export function ReferralsAndQaTab({
             value={csvText}
             onChange={(e) => setCsvText(e.target.value)}
             placeholder="First Name,Last Name,URL,Email Address,Company,Position,Connected On..."
-            className="w-full rounded-xl border border-slate-200 px-3.5 py-2.5 text-xs outline-none focus:border-[#204887]"
+            className="w-full rounded-[16px] border border-line px-3.5 py-2.5 text-xs outline-none focus:border-pri-line"
           />
           <button
             type="submit"
             disabled={importing || !csvText.trim()}
-            className="ap-press inline-flex items-center gap-1.5 rounded-full bg-[#204887] px-4 py-2 text-xs font-bold text-white disabled:opacity-50"
+            className="ap-btn ap-btn-sm ap-btn-primary"
           >
             {importing ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <Upload className="h-3.5 w-3.5" />}
             Import Connections CSV
           </button>
         </form>
 
-        <form onSubmit={handleMatch} className="grid gap-2.5 border-t border-slate-100 pt-4 sm:grid-cols-3">
+        <form onSubmit={handleMatch} className="grid gap-2.5 border-t border-line pt-4 sm:grid-cols-3">
           <input
             type="text"
             value={matchCompany}
             onChange={(e) => setMatchCompany(e.target.value)}
             placeholder="Check company (e.g. Stripe)"
-            className="rounded-xl border border-slate-200 px-3 py-2 text-xs outline-none focus:border-[#204887]"
+            className="rounded-[16px] border border-line px-3 py-2 text-xs outline-none focus:border-pri-line"
           />
           <input
             type="text"
             value={matchRole}
             onChange={(e) => setMatchRole(e.target.value)}
             placeholder="Role (optional)"
-            className="rounded-xl border border-slate-200 px-3 py-2 text-xs outline-none focus:border-[#204887]"
+            className="rounded-[16px] border border-line px-3 py-2 text-xs outline-none focus:border-pri-line"
           />
           <button
             type="submit"
-            className="rounded-full bg-slate-900 px-4 py-2 text-xs font-semibold text-white hover:bg-slate-800"
+            className="ap-btn ap-btn-sm ap-btn-secondary"
           >
             Find Referrals
           </button>
@@ -503,22 +503,22 @@ export function ReferralsAndQaTab({
         {matches.length > 0 && (
           <div className="space-y-2">
             {matches.map((m) => (
-              <div key={m.connection.id} className="space-y-1.5 rounded-xl bg-slate-50 p-3 text-xs ring-1 ring-slate-200/70">
+              <div key={m.connection.id} className="space-y-1.5 rounded-[16px] bg-well p-3 text-xs ring-1 ring-line">
                 <div className="flex flex-wrap items-center justify-between gap-2">
                   <div>
-                    <span className="font-bold text-slate-900">{m.connection.fullName}</span>
-                    <span className="ml-2 text-slate-500">{m.connection.position || m.connection.company}</span>
+                    <span className="font-semibold text-ink">{m.connection.fullName}</span>
+                    <span className="ml-2 text-muted">{m.connection.position || m.connection.company}</span>
                   </div>
                   <button
                     type="button"
                     onClick={() => void copy(m.dmDraft, `rf-${m.connection.id}`)}
-                    className="inline-flex items-center gap-1 rounded-full bg-white px-2.5 py-1 text-[10px] font-semibold text-[#204887] ring-1 ring-slate-200"
+                    className="ap-btn ap-btn-sm ap-btn-secondary"
                   >
-                    {copiedKey === `rf-${m.connection.id}` ? <Check className="h-3 w-3 text-[#204887]" /> : <Copy className="h-3 w-3" />}
+                    {copiedKey === `rf-${m.connection.id}` ? <Check className="h-3 w-3 text-nav" /> : <Copy className="h-3 w-3" />}
                     {copiedKey === `rf-${m.connection.id}` ? 'Copied DM' : 'Copy DM Draft'}
                   </button>
                 </div>
-                <pre className="whitespace-pre-wrap font-sans text-[11px] text-slate-600">{m.dmDraft}</pre>
+                <pre className="whitespace-pre-wrap font-sans text-xs text-nav">{m.dmDraft}</pre>
               </div>
             ))}
           </div>
@@ -528,10 +528,10 @@ export function ReferralsAndQaTab({
       {/* Universal Q&A Memory + Project Pitch Generator */}
       <div className="ap-card space-y-4 p-6">
         <div>
-          <h2 className="flex items-center gap-2 text-base font-bold text-slate-900">
-            <Sparkles className="h-4 w-4 text-[#204887]" /> Universal Q&amp;A Memory &amp; Project Pitch
+          <h2 className="flex items-center gap-2 text-base font-semibold text-ink">
+            <Sparkles className="h-4 w-4 text-nav" /> Universal Q&amp;A Memory &amp; Project Pitch
           </h2>
-          <p className="mt-0.5 text-xs text-slate-500">
+          <p className="mt-0.5 text-xs text-muted">
             Generate polished answers for common application questions and save them directly to Agent Q&amp;A memory.
           </p>
         </div>
@@ -543,14 +543,14 @@ export function ReferralsAndQaTab({
               value={qaCompany}
               onChange={(e) => setQaCompany(e.target.value)}
               placeholder="Target Company (optional)"
-              className="rounded-xl border border-slate-200 px-3 py-2 text-xs outline-none focus:border-[#204887]"
+              className="rounded-[16px] border border-line px-3 py-2 text-xs outline-none focus:border-pri-line"
             />
             <input
               type="text"
               value={qaRole}
               onChange={(e) => setQaRole(e.target.value)}
               placeholder="Target Role (optional)"
-              className="rounded-xl border border-slate-200 px-3 py-2 text-xs outline-none focus:border-[#204887]"
+              className="rounded-[16px] border border-line px-3 py-2 text-xs outline-none focus:border-pri-line"
             />
           </div>
           <textarea
@@ -558,22 +558,22 @@ export function ReferralsAndQaTab({
             value={qaJd}
             onChange={(e) => setQaJd(e.target.value)}
             placeholder="Optional job description snippet to pick the most relevant project..."
-            className="w-full rounded-xl border border-slate-200 px-3.5 py-2 text-xs outline-none focus:border-[#204887]"
+            className="w-full rounded-[16px] border border-line px-3.5 py-2 text-xs outline-none focus:border-pri-line"
           />
           <div className="flex flex-wrap items-center justify-between gap-3">
-            <label className="inline-flex items-center gap-2 text-xs font-medium text-slate-700">
+            <label className="inline-flex items-center gap-2 text-xs font-medium text-nav">
               <input
                 type="checkbox"
                 checked={saveToMemory}
                 onChange={(e) => setSaveToMemory(e.target.checked)}
-                className="rounded border-slate-300 text-[#204887]"
+                className="rounded border-line text-link"
               />
               Save generated answers into Agent Q&amp;A Memory
             </label>
             <button
               type="submit"
               disabled={generatingQa}
-              className="ap-press inline-flex items-center gap-1.5 rounded-full bg-[#204887] px-5 py-2 text-xs font-bold text-white disabled:opacity-50"
+              className="ap-btn ap-btn-sm ap-btn-primary"
             >
               {generatingQa ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <CheckCircle2 className="h-3.5 w-3.5" />}
               Generate Q&amp;A &amp; Pitch
@@ -582,21 +582,21 @@ export function ReferralsAndQaTab({
         </form>
 
         {qaItems.length > 0 && (
-          <div className="space-y-2.5 border-t border-slate-100 pt-3">
+          <div className="space-y-2.5 border-t border-line pt-3">
             {qaItems.map((item, i) => (
-              <div key={i} className="space-y-1 rounded-xl bg-slate-50 p-3.5 text-xs ring-1 ring-slate-200/70">
+              <div key={i} className="space-y-1 rounded-[16px] bg-well p-3.5 text-xs ring-1 ring-line">
                 <div className="flex items-center justify-between gap-2">
-                  <span className="font-bold capitalize text-slate-900">{item.questionPattern}</span>
+                  <span className="font-semibold capitalize text-ink">{item.questionPattern}</span>
                   <button
                     type="button"
                     onClick={() => void copy(item.answer, `qa-${i}`)}
-                    className="inline-flex items-center gap-1 rounded-full bg-white px-2.5 py-0.5 text-[10px] font-semibold text-[#204887] ring-1 ring-slate-200"
+                    className="ap-btn ap-btn-sm ap-btn-secondary"
                   >
-                    {copiedKey === `qa-${i}` ? <Check className="h-3 w-3 text-[#204887]" /> : <Copy className="h-3 w-3" />}
+                    {copiedKey === `qa-${i}` ? <Check className="h-3 w-3 text-nav" /> : <Copy className="h-3 w-3" />}
                     {copiedKey === `qa-${i}` ? 'Copied' : 'Copy'}
                   </button>
                 </div>
-                <p className="text-[11px] leading-relaxed text-slate-700">{item.answer}</p>
+                <p className="text-xs leading-relaxed text-nav">{item.answer}</p>
               </div>
             ))}
           </div>

@@ -12,7 +12,7 @@ export function StatusChip({ status, label, tone, className = '' }: StatusChipPr
   const resolvedTone = tone ?? meta.tone;
   return (
     <span
-      className={`inline-flex shrink-0 items-center whitespace-nowrap rounded-[7px] px-2 py-0.5 text-[11.5px] font-semibold leading-tight ${statusChipClasses(resolvedTone)} ${className}`}
+      className={`ap-chip ${statusChipClasses(resolvedTone)} ${className}`}
     >
       {label ?? meta.label}
     </span>

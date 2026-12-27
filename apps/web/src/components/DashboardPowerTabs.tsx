@@ -25,25 +25,25 @@ import type {
 function BucketList({ title, rows }: { title: string; rows: AnalyticsBucketStats[] }) {
   return (
     <div className="ap-card space-y-2.5 p-3.5">
-      <div className="text-[12.5px] font-semibold text-[#0F1B30]">{title}</div>
+      <div className="text-xs font-semibold text-ink">{title}</div>
       {rows.length === 0 ? (
-        <div className="text-[12px] text-[#55627A]">No data in this window yet.</div>
+        <div className="text-xs text-muted">No data in this window yet.</div>
       ) : (
         <div className="space-y-2">
           {rows.map((r) => (
-            <div key={r.key} className="space-y-1 text-[12px]">
+            <div key={r.key} className="space-y-1 text-xs">
               <div className="flex items-center justify-between gap-2">
-                <span className="truncate font-medium capitalize text-[#0F1B30]">
+                <span className="truncate font-medium capitalize text-ink">
                   {r.key.replace(/_/g, ' ')}
                 </span>
-                <span className="shrink-0 tabular-nums text-[#55627A]">
+                <span className="shrink-0 tabular-nums text-muted">
                   {r.replyRatePct}% · {r.replied}/{r.sent}
                   {r.interviews > 0 ? ` · ${r.interviews} int.` : ''}
                 </span>
               </div>
-              <div className="h-1.5 w-full overflow-hidden rounded-full bg-[#EEF2F8]">
+              <div className="h-1.5 w-full overflow-hidden rounded-full bg-soft">
                 <div
-                  className="h-full rounded-full bg-[#204887]"
+                  className="h-full rounded-full bg-pri"
                   style={{ width: `${Math.min(100, Math.max(r.sent > 0 ? 4 : 0, r.replyRatePct))}%` }}
                 />
               </div>
@@ -104,8 +104,8 @@ export function ActionSheetTab() {
 
   if (loading) {
     return (
-      <div className="ap-card flex items-center justify-center gap-2 p-10 text-[12.5px] text-[#55627A]">
-        <Loader2 className="h-4 w-4 animate-spin text-[#204887]" /> Loading today&apos;s to-do list...
+      <div className="ap-card flex items-center justify-center gap-2 p-10 text-xs text-muted">
+        <Loader2 className="h-4 w-4 animate-spin text-nav" /> Loading today&apos;s to-do list...
       </div>
     );
   }
@@ -113,10 +113,10 @@ export function ActionSheetTab() {
     return (
       <div
         role="alert"
-        className="flex flex-wrap items-center justify-between gap-2 rounded-[12px] border border-[#B42318]/20 bg-[#FEF3F2] px-4 py-3 text-[12.5px] font-medium text-[#B42318]"
+        className="flex flex-wrap items-center justify-between gap-2 rounded-[18px] border border-bad-ink/20 bg-bad px-4 py-3 text-xs font-medium text-bad-ink"
       >
         <span>{error}</span>
-        <button type="button" onClick={() => void load()} className="ap-btn ap-btn-secondary min-h-[30px] text-[12px]">
+        <button type="button" onClick={() => void load()} className="ap-btn ap-btn-secondary ap-btn-sm">
           Try again
         </button>
       </div>
@@ -128,26 +128,26 @@ export function ActionSheetTab() {
     <section className="space-y-3.5">
       <div className="ap-card flex flex-wrap items-center justify-between gap-3 p-4">
         <div>
-          <h2 className="text-[14.5px] font-semibold text-[#0F1B30]">To do today</h2>
-          <p className="mt-0.5 text-[12px] text-[#55627A]">
+          <h2 className="text-base font-semibold text-ink">To do today</h2>
+          <p className="mt-0.5 text-xs text-muted">
             {data.totalActionItems} item(s) need you · about {data.estimatedMinutes} min
           </p>
         </div>
         <button
           type="button"
           onClick={() => void load()}
-          className="ap-btn ap-btn-secondary min-h-[32px] text-[12px]"
+          className="ap-btn ap-btn-secondary ap-btn-sm"
         >
           Refresh
         </button>
       </div>
 
       {data.activeGateNotes.length > 0 && (
-        <div className="rounded-[12px] border border-[#C6D0E0] bg-[#EAF1FF] p-3.5 text-[12.5px] text-[#0F1B30]">
-          <div className="flex items-center gap-1.5 font-semibold text-[#173566]">
-            <AlertTriangle className="h-4 w-4 text-[#204887]" /> Job sites waiting for you
+        <div className="rounded-[18px] border border-line-strong bg-peach p-3.5 text-xs text-ink">
+          <div className="flex items-center gap-1.5 font-semibold text-ink">
+            <AlertTriangle className="h-4 w-4 text-nav" /> Job sites waiting for you
           </div>
-          <ul className="mt-1.5 list-disc space-y-0.5 pl-4 text-[12px] text-[#45536B]">
+          <ul className="mt-1.5 list-disc space-y-0.5 pl-4 text-xs text-nav">
             {data.activeGateNotes.map((g, i) => (
               <li key={i}>{g}</li>
             ))}
@@ -157,34 +157,34 @@ export function ActionSheetTab() {
 
       <div className="grid gap-3.5 lg:grid-cols-2">
         <div className="ap-card space-y-3 p-4">
-          <div className="text-[13.5px] font-semibold text-[#0F1B30]">
+          <div className="text-sm font-semibold text-ink">
             Replies to handle ({data.repliesToHandle.length})
           </div>
           {data.repliesToHandle.length === 0 ? (
-            <p className="text-[12.5px] text-[#55627A]">No pending recruiter replies right now.</p>
+            <p className="text-xs text-muted">No pending recruiter replies right now.</p>
           ) : (
             <div className="space-y-2.5">
               {data.repliesToHandle.map((r) => (
                 <div
                   key={r.id}
-                  className="space-y-2 rounded-[10px] border border-[#DEE5F0] bg-[#F7F9FD] p-3"
+                  className="space-y-2 rounded-[16px] border border-line bg-well p-3"
                 >
                   <div className="flex flex-wrap items-center justify-between gap-2">
                     <div className="min-w-0">
-                      <span className="text-[13px] font-semibold text-[#0F1B30]">{r.company}</span>
-                      <span className="ml-2 text-[12px] text-[#55627A]">{r.role}</span>
+                      <span className="text-sm font-semibold text-ink">{r.company}</span>
+                      <span className="ml-2 text-xs text-muted">{r.role}</span>
                     </div>
-                    <span className="rounded-[7px] bg-[#DCE8FF] px-2 py-0.5 text-[11.5px] font-semibold capitalize text-[#173566]">
+                    <span className="rounded-full bg-ok px-2 py-0.5 text-xs font-semibold capitalize text-ok-ink">
                       {r.category.replace(/_/g, ' ')}
                     </span>
                   </div>
-                  <p className="text-[12px] leading-relaxed text-[#45536B]">{r.replySnippet}</p>
+                  <p className="text-xs leading-relaxed text-nav">{r.replySnippet}</p>
                   <div className="flex flex-wrap gap-1.5">
                     {r.suggestedReply && (
                       <button
                         type="button"
                         onClick={() => void copy(r.suggestedReply, `sr-${r.id}`)}
-                        className="ap-btn ap-btn-primary min-h-[28px] px-2.5 text-[11.5px]"
+                        className="ap-btn ap-btn-primary ap-btn-sm.5"
                       >
                         {copiedKey === `sr-${r.id}` ? <Check className="h-3 w-3" /> : <Copy className="h-3 w-3" />}
                         {copiedKey === `sr-${r.id}` ? 'Copied' : 'Copy reply'}
@@ -193,14 +193,14 @@ export function ActionSheetTab() {
                     <button
                       type="button"
                       onClick={() => void api.interviewDownloadIcs(r.id, r.company)}
-                      className="ap-btn ap-btn-secondary min-h-[28px] px-2.5 text-[11.5px]"
+                      className="ap-btn ap-btn-secondary ap-btn-sm.5"
                     >
                       <Calendar className="h-3 w-3" /> .ics
                     </button>
                     <button
                       type="button"
                       onClick={() => void handleOpenPrep(r.id)}
-                      className="ap-btn ap-btn-secondary min-h-[28px] px-2.5 text-[11.5px]"
+                      className="ap-btn ap-btn-secondary ap-btn-sm.5"
                     >
                       <FileText className="h-3 w-3" /> Prep
                     </button>
@@ -209,16 +209,16 @@ export function ActionSheetTab() {
                         href={r.meetingUrl}
                         target="_blank"
                         rel="noreferrer"
-                        className="ap-btn ap-btn-secondary min-h-[28px] border-[#204887] bg-[#EAF1FF] px-2.5 text-[11.5px] text-[#173566]"
+                        className="ap-btn ap-btn-secondary ap-btn-sm border-pri-line bg-peach.5 text-link"
                       >
                         <ExternalLink className="h-3 w-3" /> Join meeting
                       </a>
                     )}
                   </div>
                   {activePrep?.id === r.id && (
-                    <div className="space-y-1.5 rounded-[9px] border border-[#DEE5F0] bg-white p-2.5 text-[12px]">
-                      <div className="font-semibold text-[#0F1B30]">Talking points</div>
-                      <ul className="list-disc space-y-0.5 pl-4 text-[#45536B]">
+                    <div className="space-y-1.5 rounded-[14px] border border-line bg-white p-2.5 text-xs">
+                      <div className="font-semibold text-ink">Talking points</div>
+                      <ul className="list-disc space-y-0.5 pl-4 text-nav">
                         {activePrep.prep.talkingPoints.map((p, i) => (
                           <li key={i}>{p}</li>
                         ))}
@@ -233,23 +233,23 @@ export function ActionSheetTab() {
 
         <div className="space-y-3.5">
           <div className="ap-card space-y-3 p-4">
-            <div className="text-[13.5px] font-semibold text-[#0F1B30]">
+            <div className="text-sm font-semibold text-ink">
               Phone leads to message ({data.whatsappLeadsToPing.length})
             </div>
             {data.whatsappLeadsToPing.length === 0 ? (
-              <p className="text-[12.5px] text-[#55627A]">All phone-only leads are handled.</p>
+              <p className="text-xs text-muted">All phone-only leads are handled.</p>
             ) : (
               <div className="space-y-2">
                 {data.whatsappLeadsToPing.map((lead) => (
                   <div
                     key={lead.id}
-                    className="flex items-center justify-between gap-2 rounded-[10px] border border-[#DEE5F0] bg-[#F7F9FD] px-3 py-2 text-[12.5px]"
+                    className="flex items-center justify-between gap-2 rounded-[16px] border border-line bg-well px-3 py-2 text-xs"
                   >
                     <div className="min-w-0">
-                      <div className="truncate font-semibold text-[#0F1B30]">
+                      <div className="truncate font-semibold text-ink">
                         {lead.company} · {lead.role || 'Lead'}
                       </div>
-                      <div className="text-[12px] tabular-nums text-[#55627A]">
+                      <div className="text-xs tabular-nums text-muted">
                         {lead.phoneNumber}
                         {lead.contactName ? ` · ${lead.contactName}` : ''}
                       </div>
@@ -259,7 +259,7 @@ export function ActionSheetTab() {
                         href={lead.whatsappUrl}
                         target="_blank"
                         rel="noreferrer"
-                        className="ap-btn ap-btn-primary min-h-[28px] shrink-0 px-2.5 text-[11.5px]"
+                        className="ap-btn ap-btn-primary ap-btn-sm shrink-0.5"
                       >
                         <MessageCircle className="h-3 w-3" /> WhatsApp
                       </a>
@@ -271,11 +271,11 @@ export function ActionSheetTab() {
           </div>
 
           <div className="ap-card space-y-3 p-4">
-            <div className="inline-flex items-center gap-1.5 text-[13.5px] font-semibold text-[#0F1B30]">
-              <Users className="h-4 w-4 text-[#204887]" /> Warm referral matches ({data.referralOpportunities.length})
+            <div className="inline-flex items-center gap-1.5 text-sm font-semibold text-ink">
+              <Users className="h-4 w-4 text-nav" /> Warm referral matches ({data.referralOpportunities.length})
             </div>
             {data.referralOpportunities.length === 0 ? (
-              <p className="text-[12.5px] text-[#55627A]">
+              <p className="text-xs text-muted">
                 Import your LinkedIn Connections.csv in Settings → Referrals &amp; Q&amp;A to unlock warm matches.
               </p>
             ) : (
@@ -283,21 +283,21 @@ export function ActionSheetTab() {
                 {data.referralOpportunities.map((ref, i) => (
                   <div
                     key={i}
-                    className="flex items-center justify-between gap-2 rounded-[10px] border border-[#DEE5F0] bg-[#F7F9FD] px-3 py-2 text-[12.5px]"
+                    className="flex items-center justify-between gap-2 rounded-[16px] border border-line bg-well px-3 py-2 text-xs"
                   >
                     <div className="min-w-0">
-                      <div className="truncate font-semibold text-[#0F1B30]">
+                      <div className="truncate font-semibold text-ink">
                         {ref.contactName}{' '}
-                        <span className="font-normal text-[#55627A]">at {ref.company}</span>
+                        <span className="font-normal text-muted">at {ref.company}</span>
                       </div>
-                      <div className="truncate text-[12px] text-[#55627A]">
+                      <div className="truncate text-xs text-muted">
                         {ref.position || ref.role}
                       </div>
                     </div>
                     <button
                       type="button"
                       onClick={() => void copy(ref.dmDraft, `ar-${i}`)}
-                      className="shrink-0 rounded-[7px] bg-[#EAF1FF] px-2.5 py-1 text-[11.5px] font-semibold text-[#173566] hover:bg-[#DCE8FF]"
+                      className="ap-btn ap-btn-sm ap-btn-secondary shrink-0"
                     >
                       {copiedKey === `ar-${i}` ? 'Copied DM' : 'Copy DM'}
                     </button>
@@ -354,19 +354,19 @@ export function AnalyticsRecallTab() {
   return (
     <section className="space-y-3.5">
       <div className="flex flex-wrap items-center justify-between gap-2">
-        <div className="inline-flex items-center gap-1.5 text-[13.5px] font-semibold text-[#0F1B30]">
-          <BarChart3 className="h-4 w-4 text-[#204887]" /> Response-rate analytics
+        <div className="inline-flex items-center gap-1.5 text-sm font-semibold text-ink">
+          <BarChart3 className="h-4 w-4 text-nav" /> Response-rate analytics
         </div>
-        <div className="inline-flex rounded-[9px] border border-[#DEE5F0] bg-white p-0.5">
+        <div className="inline-flex rounded-[14px] border border-line bg-white p-0.5">
           {[7, 30, 90].map((d) => (
             <button
               key={d}
               type="button"
               onClick={() => setDays(d)}
-              className={`rounded-[7px] px-2.5 py-1 text-[12px] font-semibold transition-colors ${
+              className={`rounded-full px-2.5 py-1 text-xs font-semibold transition-colors ${
                 days === d
-                  ? 'border border-[#204887] bg-[#EAF1FF] text-[#173566]'
-                  : 'text-[#55627A] hover:text-[#0F1B30]'
+                  ? 'border border-pri-line bg-peach text-link'
+                  : 'text-muted hover:text-ink'
               }`}
             >
               {d}d
@@ -376,39 +376,39 @@ export function AnalyticsRecallTab() {
       </div>
 
       {loading || !analytics ? (
-        <div className="ap-card flex items-center justify-center gap-2 p-8 text-[12.5px] text-[#55627A]">
-          <Loader2 className="h-4 w-4 animate-spin text-[#204887]" /> Loading analytics...
+        <div className="ap-card flex items-center justify-center gap-2 p-8 text-xs text-muted">
+          <Loader2 className="h-4 w-4 animate-spin text-nav" /> Loading analytics...
         </div>
       ) : (
         <>
           <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
             <div className="ap-card p-3.5">
-              <div className="text-[12px] font-medium text-[#55627A]">Sent ({analytics.windowDays}d)</div>
-              <div className="mt-1 text-[22px] font-semibold tabular-nums text-[#0F1B30]">
+              <div className="text-xs font-medium text-muted">Sent ({analytics.windowDays}d)</div>
+              <div className="mt-1 text-[26px] font-semibold tabular-nums text-ink">
                 {analytics.totals.sent}
               </div>
             </div>
             <div className="ap-card p-3.5">
-              <div className="text-[12px] font-medium text-[#55627A]">Genuine reply rate</div>
-              <div className="mt-1 text-[22px] font-semibold tabular-nums text-[#204887]">
+              <div className="text-xs font-medium text-muted">Genuine reply rate</div>
+              <div className="mt-1 text-[26px] font-semibold tabular-nums text-link">
                 {analytics.totals.replyRatePct}%
               </div>
-              <div className="text-[11.5px] text-[#55627A]">
+              <div className="text-xs text-muted">
                 {analytics.totals.replied} replied
                 {analytics.totals.ooo ? ` · ${analytics.totals.ooo} OOO excl.` : ''}
               </div>
             </div>
             <div className="ap-card p-3.5">
-              <div className="text-[12px] font-medium text-[#55627A]">Interviews</div>
-              <div className="mt-1 text-[22px] font-semibold tabular-nums text-[#0F1B30]">
+              <div className="text-xs font-medium text-muted">Interviews</div>
+              <div className="mt-1 text-[26px] font-semibold tabular-nums text-ink">
                 {analytics.totals.interviews}
               </div>
             </div>
             <div className="ap-card p-3.5">
-              <div className="text-[12px] font-medium text-[#55627A]">Bounce rate</div>
+              <div className="text-xs font-medium text-muted">Bounce rate</div>
               <div
-                className={`mt-1 text-[22px] font-semibold tabular-nums ${
-                  analytics.totals.bounceRatePct > 0 ? 'text-[#B42318]' : 'text-[#0F1B30]'
+                className={`mt-1 text-[26px] font-semibold tabular-nums ${
+                  analytics.totals.bounceRatePct > 0 ? 'text-bad-ink' : 'text-ink'
                 }`}
               >
                 {analytics.totals.bounceRatePct}%
@@ -417,10 +417,10 @@ export function AnalyticsRecallTab() {
           </div>
 
           <div className="ap-card space-y-2 p-4">
-            <div className="inline-flex items-center gap-1.5 text-[13px] font-semibold text-[#0F1B30]">
-              <Sparkles className="h-3.5 w-3.5 text-[#204887]" /> Recommendations
+            <div className="inline-flex items-center gap-1.5 text-sm font-semibold text-ink">
+              <Sparkles className="h-3.5 w-3.5 text-nav" /> Recommendations
             </div>
-            <ul className="list-disc space-y-1 pl-4 text-[12.5px] text-[#45536B]">
+            <ul className="list-disc space-y-1 pl-4 text-xs text-nav">
               {analytics.recommendations.map((rec, i) => (
                 <li key={i}>{rec}</li>
               ))}
@@ -438,57 +438,57 @@ export function AnalyticsRecallTab() {
 
       {/* Auto-Saved Call Recall Snapshot Search */}
       <div className="ap-card overflow-hidden">
-        <div className="flex flex-col gap-2.5 border-b border-[#DEE5F0] px-4 py-3 sm:flex-row sm:items-center sm:justify-between">
+        <div className="flex flex-col gap-2.5 border-b border-line px-4 py-3 sm:flex-row sm:items-center sm:justify-between">
           <div>
-            <div className="text-[13.5px] font-semibold text-[#0F1B30]">Call recall snapshots</div>
-            <p className="text-[12px] text-[#55627A]">
+            <div className="text-sm font-semibold text-ink">Call recall snapshots</div>
+            <p className="text-xs text-muted">
               Every sent email saves a snapshot so you remember what you sent when a recruiter calls.
             </p>
           </div>
           <div className="relative w-full sm:w-64">
-            <Search className="pointer-events-none absolute left-3 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-[#55627A]" />
+            <Search className="pointer-events-none absolute left-3 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-muted" />
             <input
               type="text"
               value={recallQuery}
               onChange={(e) => setRecallQuery(e.target.value)}
               placeholder="Search company, phone, email..."
-              className="ap-field pl-8 text-[12.5px]"
+              className="ap-field pl-8 text-xs"
               aria-label="Search call recall snapshots"
             />
           </div>
         </div>
         {loadingRecall ? (
-          <div className="p-8 text-center text-[12.5px] text-[#55627A]">Searching snapshots...</div>
+          <div className="p-8 text-center text-xs text-muted">Searching snapshots...</div>
         ) : snapshots.length === 0 ? (
-          <div className="p-8 text-center text-[12.5px] text-[#55627A]">
+          <div className="p-8 text-center text-xs text-muted">
             No matching call recall snapshots yet. Snapshots are created automatically when emails are sent.
           </div>
         ) : (
-          <div className="ap-scroll max-h-96 divide-y divide-[#DEE5F0] overflow-y-auto">
+          <div className="ap-scroll max-h-96 divide-y divide-line overflow-y-auto">
             {snapshots.map((s) => (
-              <div key={s.id} className="flex flex-wrap items-start justify-between gap-2 px-4 py-3 text-[12.5px]">
+              <div key={s.id} className="flex flex-wrap items-start justify-between gap-2 px-4 py-3 text-xs">
                 <div className="min-w-0 space-y-0.5">
-                  <div className="font-semibold text-[#0F1B30]">
-                    {s.company} <span className="font-normal text-[#55627A]">· {s.role || 'Role'}</span>
+                  <div className="font-semibold text-ink">
+                    {s.company} <span className="font-normal text-muted">· {s.role || 'Role'}</span>
                   </div>
-                  <div className="text-[12px] text-[#45536B]">
+                  <div className="text-xs text-nav">
                     {s.recruiterEmail}
                     {s.contactPhone ? ` · ${s.contactPhone}` : ''}
                     {s.location ? ` · ${s.location}` : ''}
                   </div>
-                  <div className="text-[12px] text-[#55627A]">
-                    Resume: <strong className="text-[#0F1B30]">{s.resumeUsed || 'None'}</strong>
+                  <div className="text-xs text-muted">
+                    Resume: <strong className="text-ink">{s.resumeUsed || 'None'}</strong>
                     {s.salaryText ? ` · ${s.salaryText}` : ''}
                   </div>
                 </div>
-                <div className="flex shrink-0 items-center gap-2 text-[12px] text-[#55627A]">
+                <div className="flex shrink-0 items-center gap-2 text-xs text-muted">
                   <span className="tabular-nums">{new Date(s.appliedAt).toLocaleDateString()}</span>
                   {s.sourceUrl && (
                     <a
                       href={s.sourceUrl}
                       target="_blank"
                       rel="noreferrer"
-                      className="text-[#204887] hover:underline"
+                      className="text-link hover:underline"
                       aria-label={`Open ${s.company} source post`}
                     >
                       <ExternalLink className="h-3.5 w-3.5" />
