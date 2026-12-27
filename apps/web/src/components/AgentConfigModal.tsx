@@ -26,45 +26,22 @@ const DEFAULT_PROVIDERS: AgentProviderMeta[] = [
     defaultBaseUrl: 'https://api.anthropic.com/v1/messages',
     requiresKey: true,
     keyHint: 'sk-ant-...',
-    description: 'Use your Anthropic Claude API key for intelligent form reasoning and portal navigation.',
+    description: 'Step-by-step Claude browser tool loop with code-enforced safety checks.',
   },
   {
-    id: 'antigravity',
-    name: 'Antigravity / Gemini',
-    defaultModel: 'gemini-2.5-flash',
-    defaultBaseUrl: 'https://generativelanguage.googleapis.com/v1beta',
-    requiresKey: true,
-    keyHint: 'AIza... or custom Antigravity endpoint key',
-    description: 'Use your Gemini / Antigravity API key (or custom compatible proxy URL).',
-  },
-  {
-    id: 'cursor',
-    name: 'Cursor / OpenAI-Compatible',
+    id: 'openai',
+    name: 'OpenAI-Compatible',
     defaultModel: 'gpt-4o-mini',
     defaultBaseUrl: 'https://api.openai.com/v1/chat/completions',
     requiresKey: true,
     keyHint: 'Bearer API key + compatible Base URL',
-    description: 'Connect any Cursor-compatible, OpenRouter, or custom OpenAI-format agent endpoint.',
-  },
-  {
-    id: 'openai',
-    name: 'OpenAI GPT',
-    defaultModel: 'gpt-4o-mini',
-    defaultBaseUrl: 'https://api.openai.com/v1/chat/completions',
-    requiresKey: true,
-    keyHint: 'sk-...',
-    description: 'Use your OpenAI API key with GPT-4o / GPT-4.1 models.',
-  },
-  {
-    id: 'custom',
-    name: 'Custom Agent API',
-    defaultModel: 'custom-agent',
-    defaultBaseUrl: 'https://api.openai.com/v1/chat/completions',
-    requiresKey: true,
-    keyHint: 'API key + full OpenAI chat/completions endpoint',
-    description: 'Bring any OpenAI-compatible local or cloud agent endpoint and API key.',
+    description: 'Works with OpenAI, OpenRouter, Groq, or any OpenAI chat/completions endpoint.',
   },
 ];
+
+function normalizeProviderId(id: AgentProviderId): AgentProviderId {
+  return id === 'cursor' || id === 'custom' || id === 'antigravity' ? 'openai' : id;
+}
 
 export function AgentConfigModal({ open, onClose, onSaved }: AgentConfigModalProps) {
   const [providers, setProviders] = useState<AgentProviderMeta[]>(DEFAULT_PROVIDERS);
@@ -88,12 +65,13 @@ export function AgentConfigModal({ open, onClose, onSaved }: AgentConfigModalPro
     api
       .agentGetConfig()
       .then((res) => {
+        const normalized = normalizeProviderId(res.config.provider);
         setProviders(res.providers);
         setConfig(res.config);
-        setProvider(res.config.provider);
-        setModel(res.config.model || res.providers.find((p) => p.id === res.config.provider)?.defaultModel || '');
+        setProvider(normalized);
+        setModel(res.config.model || res.providers.find((p) => p.id === normalized)?.defaultModel || '');
         setBaseUrl(
-          res.config.baseUrl || res.providers.find((p) => p.id === res.config.provider)?.defaultBaseUrl || '',
+          res.config.baseUrl || res.providers.find((p) => p.id === normalized)?.defaultBaseUrl || '',
         );
       })
       .catch((err) => {
@@ -184,7 +162,7 @@ export function AgentConfigModal({ open, onClose, onSaved }: AgentConfigModalPro
             <div>
               <h2 className="text-base font-semibold">AI engine &amp; API key</h2>
               <p className="text-xs text-muted">
-                Connect Claude, Gemini, Cursor, OpenAI, or use the built-in engine.
+                Use the built-in engine, Anthropic Claude, or any OpenAI-compatible endpoint.
               </p>
             </div>
           </div>

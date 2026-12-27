@@ -31,10 +31,10 @@ import type {
 const PROVIDER_DISPLAY: Record<AgentProviderId, string> = {
   builtin: 'Built-in Agent',
   claude: 'Claude API',
-  antigravity: 'Antigravity',
-  openai: 'OpenAI GPT',
-  cursor: 'Cursor Agent',
-  custom: 'Custom Agent',
+  antigravity: 'OpenAI-Compatible',
+  openai: 'OpenAI-Compatible',
+  cursor: 'OpenAI-Compatible',
+  custom: 'OpenAI-Compatible',
 };
 
 interface PlatformAgentStudioPageProps {

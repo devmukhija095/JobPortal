@@ -4,9 +4,6 @@ import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
 import { buildApp } from '../app.js';
-import { sendWebhookAlert } from '../services/alert-notifier.service.js';
-import { buildWeeklyAnalytics } from '../services/analytics.service.js';
-import { buildCoverLetterText, generateSimplePdfBuffer } from '../services/cover-letter-pdf.service.js';
 import { defaultProfile } from '../services/data-store.helpers.js';
 import {
   checkJobLinkHealth,
@@ -29,15 +26,7 @@ import {
 } from '../services/email-safety.service.js';
 import type { ImapClientFactory, ImapFetchedMessage } from '../services/imap-sync.service.js';
 import { buildAutomationRunReportPayload, runFollowUpBatch } from '../services/outreach-runner.js';
-import { generateUniversalQaAndPitches } from '../services/qa-pitch.service.js';
 import {
-  buildReferralDmDraft,
-  findReferralMatches,
-  parseLinkedInConnectionsCsv,
-} from '../services/referral.service.js';
-import {
-  buildInterviewCalendarIcs,
-  buildInterviewPrepSheet,
   classifyReplyAndSuggest,
 } from '../services/reply-intelligence.service.js';
 import {
@@ -141,7 +130,7 @@ test('Email safety: typo catcher, MX preflight cache/fail-closed/fail-open, warm
   assert.equal(okUsd.allowed, true);
 });
 
-test('WhatsApp pre-filled URL, dynamic project proof picker, and zero-dep cover letter PDF', () => {
+test('WhatsApp pre-filled URL and dynamic project proof picker', () => {
   const profile = defaultProfile('u1', 'dev@example.com');
   profile.fullName = 'Dev Mukhija';
   profile.skills = ['React', 'TypeScript', 'Node.js'];
@@ -188,23 +177,9 @@ test('WhatsApp pre-filled URL, dynamic project proof picker, and zero-dep cover 
   });
   assert.equal(picked[0]!.name, 'ApplyPilot');
   assert.ok(formatProjectsLine(picked).includes('ApplyPilot'));
-
-  const cl = buildCoverLetterText({
-    profile,
-    company: 'Acme Labs',
-    role: 'Frontend Engineer',
-    recipientName: 'Priya',
-    matchedSkills: ['React', 'TypeScript'],
-    projects: picked,
-  });
-  const pdfBuf = generateSimplePdfBuffer({ title: cl.title, body: cl.body });
-  const pdfStr = pdfBuf.toString('utf8');
-  assert.ok(pdfStr.startsWith('%PDF-1.4'));
-  assert.ok(pdfStr.includes('%%EOF'));
-  assert.ok(pdfStr.includes('Frontend Engineer'));
 });
 
-test('Reply classifier, .ics invite, prep sheet, Q&A pitch generator, and LinkedIn referral CSV parser', () => {
+test('Reply classifier categorizes interviews, assessments, questions, rejections, OOO, and bounces', () => {
   const profile = defaultProfile('u1', 'dev@example.com');
   profile.fullName = 'Dev Mukhija';
   profile.skills = ['React', 'Node.js', 'PostgreSQL'];
@@ -263,97 +238,6 @@ test('Reply classifier, .ics invite, prep sheet, Q&A pitch generator, and Linked
     profile,
   });
   assert.equal(bounce.category, 'bounced');
-
-  const ics = buildInterviewCalendarIcs({
-    id: 'itm-1',
-    company: 'Acme',
-    role: 'SDE',
-    recruiterEmail: 'hr@acme.io',
-    startIso: interview.interviewAt,
-    meetingUrl: interview.meetingUrl,
-  });
-  assert.ok(ics.includes('BEGIN:VCALENDAR'));
-  assert.ok(ics.includes('DTSTART:20261228T143000Z'));
-  assert.ok(ics.includes('meet.google.com/abc-defg-hij'));
-
-  const prep = buildInterviewPrepSheet({
-    item: {
-      id: 'itm-1',
-      userId: 'u1',
-      platform: 'linkedin',
-      sourceType: 'paste',
-      sourceUrl: '',
-      sourceSnippet: '',
-      recipientEmail: 'hr@acme.io',
-      recipientName: 'Priya',
-      company: 'Acme',
-      role: 'SDE',
-      location: 'Remote',
-      contactPhone: '',
-      subject: '',
-      body: '',
-      status: 'sent',
-      usedLlm: false,
-      attachedResumeName: 'dev_react.pdf',
-      errorMessage: '',
-      messageId: '<m1>',
-      replyStatus: 'replied',
-      replyCategory: 'interview_invite',
-      replySnippet: '',
-      suggestedReply: '',
-      meetingUrl: interview.meetingUrl,
-      interviewAt: interview.interviewAt,
-      repliedAt: null,
-      matchScore: 88,
-      matchReasons: ['Skills matched: React, Node.js'],
-      sentAt: null,
-      createdAt: '',
-      updatedAt: '',
-    },
-    profile,
-  });
-  assert.equal(prep.resumeUsed, 'dev_react.pdf');
-  assert.deepEqual(prep.keyTopics, ['React', 'Node.js']);
-
-  const qa = generateUniversalQaAndPitches({
-    profile,
-    projects: [
-      {
-        id: 'p1',
-        userId: 'u1',
-        name: 'FlowQueue',
-        url: 'https://github.com/dev/flowqueue',
-        description: 'Built resilient worker queues in Node.js',
-        tags: ['node.js', 'postgresql'],
-        createdAt: '',
-      },
-    ],
-    company: 'Stripe',
-    role: 'Backend Engineer',
-  });
-  assert.ok(qa.some((q) => q.questionPattern === 'project pitch' && q.answer.includes('FlowQueue')));
-
-  const connectionsCsv = [
-    'Notes:',
-    'When exporting your connection data, you may notice some missing email addresses.',
-    '',
-    'First Name,Last Name,URL,Email Address,Company,Position,Connected On',
-    'Riya,Patel,https://linkedin.com/in/riyapatel,riya@stripe.com,Stripe Inc.,Senior Engineer,01 Oct 2025',
-    'Karan,Shah,https://linkedin.com/in/karanshah,,Razorpay Technologies,Staff SWE,05 Nov 2025',
-  ].join('\n');
-  const parsedRows = parseLinkedInConnectionsCsv(connectionsCsv);
-  assert.equal(parsedRows.length, 2);
-  const fullConns = parsedRows.map((r, i) => ({ ...r, id: `c${i}`, userId: 'u1', createdAt: '' }));
-  const matches = findReferralMatches({ connections: fullConns, company: 'Stripe' });
-  assert.equal(matches.length, 1);
-  assert.equal(matches[0]!.fullName, 'Riya Patel');
-  const dm = buildReferralDmDraft({
-    connection: matches[0]!,
-    company: 'Stripe',
-    role: 'Backend Engineer',
-    profile,
-  });
-  assert.ok(dm.includes('Hi Riya'));
 });
 
 test('Discovery: SSRF guard, ATS crawlers (Greenhouse/Lever/Ashby), public feeds, company email finder, ghost-link check, job-alert parser', async () => {
@@ -603,7 +487,7 @@ test('End-to-end power routes: resumes, projects, auto-pick, cover letter PDF, f
     const token = signup.json().user.accessToken as string;
     const auth = { authorization: `Bearer ${token}` };
 
-    // CORS allows chrome-extension:// origin for companion extension
+    // CORS no longer allows removed chrome-extension:// origin
     const corsCheck = await app.inject({
       method: 'OPTIONS',
       url: '/api/outreach/items',
@@ -612,7 +496,7 @@ test('End-to-end power routes: resumes, projects, auto-pick, cover letter PDF, f
         'access-control-request-method': 'GET',
       },
     });
-    assert.equal(
+    assert.notEqual(
       corsCheck.headers['access-control-allow-origin'],
       'chrome-extension://abcdefghijklmnopabcdefghijklmnop',
     );
@@ -763,7 +647,7 @@ test('End-to-end power routes: resumes, projects, auto-pick, cover letter PDF, f
       },
     });
 
-    // Send batch: should send GoodCo (with Backend vs Frontend auto-pick -> dev_frontend.txt + Cover Letter PDF),
+    // Send batch: should send GoodCo (with Backend vs Frontend auto-pick -> dev_frontend.txt),
     // skip TypoCo (typo caught), and skip LowPayCo (salary guardrail)
     const sendRes = await app.inject({
       method: 'POST',
@@ -776,30 +660,8 @@ test('End-to-end power routes: resumes, projects, auto-pick, cover letter PDF, f
     assert.equal(sendRes.json().skipped, 2);
     assert.equal(mockMail.sent.length, 1);
     const attachments = mockMail.sent[0]!.attachments ?? [];
-    assert.equal(attachments.length, 2);
+    assert.equal(attachments.length, 1);
     assert.equal(attachments[0]!.filename, 'dev_frontend.txt');
-    assert.ok(attachments[1]!.filename.endsWith('.pdf'));
-    assert.ok(attachments[1]!.content.toString('utf8').startsWith('%PDF-1.4'));
-
-    // Cover letter PDF endpoint
-    const clRes = await app.inject({
-      method: 'POST',
-      url: `/api/outreach/items/${goodItem.id}/cover-letter`,
-      headers: auth,
-    });
-    assert.equal(clRes.statusCode, 200);
-    assert.ok(String(clRes.headers['content-type']).includes('application/pdf'));
-    assert.ok(clRes.rawPayload.toString('utf8').startsWith('%PDF-1.4'));
-
-    // Call Recall snapshot auto-saved & searchable
-    const recallRes = await app.inject({
-      method: 'GET',
-      url: '/api/recall?q=GoodCo',
-      headers: auth,
-    });
-    assert.equal(recallRes.statusCode, 200);
-    assert.equal(recallRes.json().snapshots.length, 1);
-    assert.equal(recallRes.json().snapshots[0].resumeUsed, 'dev_frontend.txt');
 
     // Follow-up sequence in same email thread (fast-forwarded 5 days)
     const user = (await store.verifyToken(token))!;
@@ -816,7 +678,7 @@ test('End-to-end power routes: resumes, projects, auto-pick, cover letter PDF, f
     assert.equal(mockMail.sent[1]!.references, '<power-1@applypilot.test>');
     assert.ok(mockMail.sent[1]!.subject.startsWith('Re: '));
 
-    // IMAP reply sync classifies interview invite + creates .ics & prep sheet
+    // IMAP reply sync classifies interview invite
     imapMessages.push({
       uid: 42,
       from: 'hr@goodco.io',
@@ -833,23 +695,6 @@ test('End-to-end power routes: resumes, projects, auto-pick, cover letter PDF, f
     });
     assert.equal(syncRes.statusCode, 200);
     assert.equal(syncRes.json().replied, 1);
-
-    const icsRes = await app.inject({
-      method: 'GET',
-      url: `/api/interviews/${goodItem.id}/calendar.ics`,
-      headers: auth,
-    });
-    assert.equal(icsRes.statusCode, 200);
-    assert.ok(String(icsRes.headers['content-type']).includes('text/calendar'));
-    assert.ok(icsRes.body.includes('DTSTART:20261230T110000Z'));
-
-    const prepRes = await app.inject({
-      method: 'GET',
-      url: `/api/interviews/${goodItem.id}/prep`,
-      headers: auth,
-    });
-    assert.equal(prepRes.statusCode, 200);
-    assert.equal(prepRes.json().prep.company, 'GoodCo');
 
     // Phone lead returns pre-filled WhatsApp URL
     await app.inject({
@@ -870,72 +715,24 @@ test('End-to-end power routes: resumes, projects, auto-pick, cover letter PDF, f
     assert.equal(phoneRes.statusCode, 200);
     assert.ok(phoneRes.json().leads[0].whatsappUrl.startsWith('https://wa.me/919811122334?text='));
 
-    // Referrals import & match
-    const refImport = await app.inject({
-      method: 'POST',
-      url: '/api/referrals/import',
-      headers: auth,
-      payload: {
-        csv: 'First Name,Last Name,URL,Email Address,Company,Position,Connected On\nAarav,Mehta,https://linkedin.com/in/aarav,,GoodCo,Staff Engineer,01 Jan 2026',
-      },
-    });
-    assert.equal(refImport.statusCode, 200);
-    assert.equal(refImport.json().importedCount, 1);
+    // Removed niche endpoints return 404
+    for (const [method, url] of [
+      ['POST', `/api/outreach/items/${goodItem.id}/cover-letter`],
+      ['GET', '/api/recall?q=GoodCo'],
+      ['GET', `/api/interviews/${goodItem.id}/calendar.ics`],
+      ['GET', `/api/interviews/${goodItem.id}/prep`],
+      ['GET', '/api/referrals'],
+      ['POST', '/api/qa/generate'],
+      ['GET', '/api/analytics/weekly?days=7'],
+      ['GET', '/api/action-sheet'],
+      ['POST', '/api/alerts/test'],
+      ['POST', '/api/outreach/digest/test'],
+    ] as const) {
+      const removedRes = await app.inject({ method, url, headers: auth });
+      assert.equal(removedRes.statusCode, 404, `Expected 404 for removed route ${method} ${url}`);
+    }
 
-    const refMatch = await app.inject({
-      method: 'GET',
-      url: '/api/referrals/match?company=GoodCo&role=Senior+React+Developer',
-      headers: auth,
-    });
-    assert.equal(refMatch.statusCode, 200);
-    assert.equal(refMatch.json().matches[0].connection.fullName, 'Aarav Mehta');
-
-    // Universal Q&A memory generation + saveToMemory
-    const qaRes = await app.inject({
-      method: 'POST',
-      url: '/api/qa/generate',
-      headers: auth,
-      payload: { company: 'GoodCo', role: 'Senior React Developer', saveToMemory: true },
-    });
-    assert.equal(qaRes.statusCode, 200);
-    assert.ok(qaRes.json().savedCount >= 7);
-
-    // Weekly Analytics + 5-min Action Sheet
-    const analyticsRes = await app.inject({
-      method: 'GET',
-      url: '/api/analytics/weekly?days=7',
-      headers: auth,
-    });
-    assert.equal(analyticsRes.statusCode, 200);
-    assert.equal(analyticsRes.json().totals.sent, 1);
-    assert.equal(analyticsRes.json().totals.interviews, 1);
-
-    const actionSheetRes = await app.inject({
-      method: 'GET',
-      url: '/api/action-sheet',
-      headers: auth,
-    });
-    assert.equal(actionSheetRes.statusCode, 200);
-    assert.equal(actionSheetRes.json().repliesToHandle.length, 1);
-    assert.equal(actionSheetRes.json().whatsappLeadsToPing.length, 1);
-    assert.equal(actionSheetRes.json().referralOpportunities.length, 1);
-
-    // Instant Push Alerts (Telegram + Webhook)
-    const alertRes = await app.inject({
-      method: 'POST',
-      url: '/api/alerts/test',
-      headers: auth,
-    });
-    assert.equal(alertRes.statusCode, 200);
-    assert.equal(alertRes.json().results.telegram, true);
-    assert.equal(alertRes.json().results.webhook, true);
-    assert.equal(webhookCalls.length, 2);
-
-    // Standalone analytics sanity check
-    const standalone = buildWeeklyAnalytics({ items: [] });
-    assert.equal(standalone.totals.sent, 0);
-
-    // Dashboard summary exposes 0009 fields & effectiveDailyLimit
+    // Dashboard summary exposes core fields & effectiveDailyLimit
     const dashRes = await app.inject({
       method: 'GET',
       url: '/api/dashboard/summary',
@@ -944,11 +741,9 @@ test('End-to-end power routes: resumes, projects, auto-pick, cover letter PDF, f
     assert.equal(dashRes.statusCode, 200);
     const dash = dashRes.json();
     assert.equal(dash.automation.followUpEnabled, true);
-    assert.equal(dash.automation.hasTelegramBotToken, true);
     assert.equal(typeof dash.automation.effectiveDailyLimit, 'number');
     const sentApp = dash.byDate.flatMap((d: { applications: Array<Record<string, unknown>> }) => d.applications).find((a: Record<string, unknown>) => a.id === goodItem.id);
     assert.equal(sentApp.replyCategory, 'interview_invite');
-    assert.equal(sentApp.coverLetterAttached, true);
     assert.equal(sentApp.followUpCount, 1);
 
     // Settings & automation routes reject unsafe internal webhook URLs
@@ -973,7 +768,7 @@ test('End-to-end power routes: resumes, projects, auto-pick, cover letter PDF, f
   }
 });
 
-test('Gap fixes: SSRF redirect block, webhook private-IP block, job-alert salary/age filters, OOO analytics exclusion, and follow-up report summary', async () => {
+test('Gap fixes: SSRF redirect block, job-alert salary/age filters, and follow-up report summary', async () => {
   // Redirect-to-metadata SSRF blocked
   const redirectFetch = (async () =>
     new Response(null, {
@@ -981,22 +776,6 @@ test('Gap fixes: SSRF redirect block, webhook private-IP block, job-alert salary
       headers: { location: 'http://169.254.169.254/latest/meta-data/' },
     })) as typeof fetch;
   await assert.rejects(() => safeFetchPublicUrl('https://evil.example/start', {}, { fetchFn: redirectFetch }));
-
-  // Webhook SSRF blocks loopback & private RFC1918
-  const hookLocal = await sendWebhookAlert({
-    webhookUrl: 'http://127.0.0.1:9000/hook',
-    title: 't',
-    text: 'x',
-    fetchFn: redirectFetch,
-  });
-  assert.equal(hookLocal.ok, false);
-  const hookRfc = await sendWebhookAlert({
-    webhookUrl: 'http://10.0.0.5/hook',
-    title: 't',
-    text: 'x',
-    fetchFn: redirectFetch,
-  });
-  assert.equal(hookRfc.ok, false);
 
   // Job-alert parser enforces salary & maxJobAgeDays filters
   const profile = defaultProfile('u1', 'dev@example.com');
@@ -1028,46 +807,8 @@ test('Gap fixes: SSRF redirect block, webhook private-IP block, job-alert salary
   assert.equal(filtered.jobs.length, 1);
   assert.ok(filtered.jobs[0]!.jobUrl.includes('3333333333'));
 
-  // Weekly analytics excludes OOO auto-replies from genuine replies & replyRatePct
-  const nowIso = new Date().toISOString();
-  const baseItem = {
-    userId: 'u1',
-    platform: 'linkedin' as const,
-    sourceType: 'paste' as const,
-    sourceUrl: '',
-    sourceSnippet: '',
-    recipientName: '',
-    company: 'Acme',
-    role: 'SWE',
-    location: '',
-    contactPhone: '',
-    subject: '',
-    body: '',
-    status: 'sent' as const,
-    usedLlm: false,
-    attachedResumeName: '',
-    errorMessage: '',
-    messageId: '<m>',
-    replySnippet: '',
-    repliedAt: nowIso,
-    matchScore: 80,
-    matchReasons: [],
-    sentAt: nowIso,
-    createdAt: nowIso,
-    updatedAt: nowIso,
-  };
-  const analytics = buildWeeklyAnalytics({
-    items: [
-      { ...baseItem, id: '1', recipientEmail: 'a@x.io', replyStatus: 'replied', replyCategory: 'ooo' },
-      { ...baseItem, id: '2', recipientEmail: 'b@x.io', replyStatus: 'replied', replyCategory: 'question' },
-    ],
-  });
-  assert.equal(analytics.totals.sent, 2);
-  assert.equal(analytics.totals.replied, 1);
-  assert.equal(analytics.totals.ooo, 1);
-  assert.equal(analytics.totals.replyRatePct, 50);
-
   // Follow-up stats surfaced in automation report summary
+  const nowIso = new Date().toISOString();
   const report = buildAutomationRunReportPayload({
     runDate: '2026-12-23',
     triggerType: 'scheduled',

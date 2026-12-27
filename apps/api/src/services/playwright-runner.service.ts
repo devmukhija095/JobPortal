@@ -95,7 +95,7 @@ export class PlaywrightRunnerService {
     user: AuthUser,
     platform: PlatformName,
   ): Promise<void> {
-    const state = (await context.storageState()) as PortalStorageState;
+    const state = (await context.storageState()) as unknown as PortalStorageState;
     await this.store.savePortalSessionState(user, platform, state);
   }
 

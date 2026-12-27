@@ -1,24 +1,19 @@
 import {
   Building2,
-  Calendar,
   Check,
   Copy,
-  Download,
   ExternalLink,
   FileText,
-  Loader2,
   Mail,
   MapPin,
   MessageCircle,
   Phone,
   Sparkles,
-  Users,
   X,
 } from 'lucide-react';
 import { useEffect, useState } from 'react';
-import { api } from '../api/client';
 import { cleanCompanyDisplay, cleanRoleDisplay, formatWhatsAppHref } from '../lib/ui-format';
-import type { DashboardApplicationEntry, InterviewPrepSheet, LinkedInConnection } from '../types';
+import type { DashboardApplicationEntry } from '../types';
 import { StatusChip } from '../ui/StatusChip';
 
 interface ApplicationDetailDrawerProps {
@@ -50,16 +45,6 @@ export function ApplicationDetailDrawer({
   onClose,
 }: ApplicationDetailDrawerProps) {
   const [copied, setCopied] = useState<string | null>(null);
-  const [busyAction, setBusyAction] = useState<'cl' | 'ics' | 'prep' | 'ref' | null>(null);
-  const [prepSheet, setPrepSheet] = useState<InterviewPrepSheet | null>(null);
-  const [referralMatches, setReferralMatches] = useState<Array<{ connection: LinkedInConnection; dmDraft: string }> | null>(null);
-  const [actionMsg, setActionMsg] = useState<string | null>(null);
-
-  useEffect(() => {
-    setPrepSheet(null);
-    setReferralMatches(null);
-    setActionMsg(null);
-  }, [entry?.id]);
 
   useEffect(() => {
     if (!entry) return;
@@ -79,61 +64,6 @@ export function ApplicationDetailDrawer({
       setTimeout(() => setCopied((prev) => (prev === field ? null : prev)), 1500);
     } catch {
       // ignore clipboard errors
-    }
-  };
-
-  const handleCoverLetter = async () => {
-    setBusyAction('cl');
-    setActionMsg(null);
-    try {
-      await api.outreachDownloadCoverLetter(entry.id, entry.company || 'company');
-    } catch (err) {
-      setActionMsg(err instanceof Error ? err.message : 'Cover letter download failed.');
-    } finally {
-      setBusyAction(null);
-    }
-  };
-
-  const handleIcs = async () => {
-    setBusyAction('ics');
-    setActionMsg(null);
-    try {
-      await api.interviewDownloadIcs(entry.id, entry.company || 'call');
-    } catch (err) {
-      setActionMsg(err instanceof Error ? err.message : 'Calendar invite download failed.');
-    } finally {
-      setBusyAction(null);
-    }
-  };
-
-  const handleLoadPrep = async () => {
-    if (prepSheet) {
-      setPrepSheet(null);
-      return;
-    }
-    setBusyAction('prep');
-    setActionMsg(null);
-    try {
-      const res = await api.interviewPrep(entry.id);
-      setPrepSheet(res.prep);
-    } catch (err) {
-      setActionMsg(err instanceof Error ? err.message : 'Could not load prep sheet.');
-    } finally {
-      setBusyAction(null);
-    }
-  };
-
-  const handleCheckReferrals = async () => {
-    if (!entry.company) return;
-    setBusyAction('ref');
-    setActionMsg(null);
-    try {
-      const res = await api.referralsMatch(entry.company, entry.role, entry.sourceUrl);
-      setReferralMatches(res.matches);
-    } catch (err) {
-      setActionMsg(err instanceof Error ? err.message : 'Could not check referrals.');
-    } finally {
-      setBusyAction(null);
     }
   };
 
@@ -180,11 +110,6 @@ export function ApplicationDetailDrawer({
                 {(entry.followUpCount ?? 0) > 0 && (
                   <span className="rounded-full bg-peach px-2 py-0.5 text-xs font-semibold text-link">
                     Re: ×{entry.followUpCount}
-                  </span>
-                )}
-                {entry.coverLetterAttached && (
-                  <span className="rounded-full bg-soft px-2 py-0.5 text-xs font-medium text-muted">
-                    + Cover PDF
                   </span>
                 )}
               </div>
@@ -376,133 +301,6 @@ export function ApplicationDetailDrawer({
               <pre className="whitespace-pre-wrap font-sans text-xs leading-relaxed text-nav">
                 {entry.suggestedReply}
               </pre>
-            </div>
-          )}
-
-          {/* Power Actions */}
-          <div className="grid grid-cols-2 gap-2">
-            {entry.channel === 'email' && (
-              <>
-                <button
-                  type="button"
-                  disabled={busyAction !== null}
-                  onClick={() => void handleCoverLetter()}
-                  className="ap-btn ap-btn-secondary"
-                >
-                  {busyAction === 'cl' ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <Download className="h-3.5 w-3.5" />}
-                  Cover letter PDF
-                </button>
-                <button
-                  type="button"
-                  disabled={busyAction !== null}
-                  onClick={() => void handleLoadPrep()}
-                  className="ap-btn ap-btn-primary"
-                >
-                  {busyAction === 'prep' ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <FileText className="h-3.5 w-3.5" />}
-                  {prepSheet ? 'Hide prep sheet' : 'Interview prep'}
-                </button>
-                <button
-                  type="button"
-                  disabled={busyAction !== null}
-                  onClick={() => void handleIcs()}
-                  className="ap-btn ap-btn-secondary"
-                >
-                  {busyAction === 'ics' ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <Calendar className="h-3.5 w-3.5" />}
-                  Calendar .ics
-                </button>
-              </>
-            )}
-            {entry.company && (
-              <button
-                type="button"
-                disabled={busyAction !== null}
-                onClick={() => void handleCheckReferrals()}
-                className="ap-btn ap-btn-secondary"
-              >
-                {busyAction === 'ref' ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <Users className="h-3.5 w-3.5" />}
-                Check referrals
-              </button>
-            )}
-          </div>
-
-          {actionMsg && (
-            <div role="alert" className="rounded-[16px] border border-bad-ink/20 bg-bad px-3 py-2 text-xs font-medium text-bad-ink">
-              {actionMsg}
-            </div>
-          )}
-
-          {prepSheet && (
-            <div className="space-y-2.5 rounded-[18px] border border-line bg-well p-3.5 text-xs">
-              <div className="font-semibold text-ink">Interview prep · {prepSheet.company}</div>
-              {prepSheet.keyTopics.length > 0 && (
-                <div className="flex flex-wrap gap-1">
-                  {prepSheet.keyTopics.map((t, i) => (
-                    <span
-                      key={i}
-                      className="rounded-full bg-ok px-2 py-0.5 text-xs font-semibold text-ok-ink"
-                    >
-                      {t}
-                    </span>
-                  ))}
-                </div>
-              )}
-              <div>
-                <div className="font-semibold text-ink">Talking points</div>
-                <ul className="mt-1 list-disc space-y-0.5 pl-4 text-nav">
-                  {prepSheet.talkingPoints.map((p, i) => (
-                    <li key={i}>{p}</li>
-                  ))}
-                </ul>
-              </div>
-              <div>
-                <div className="font-semibold text-ink">Likely questions</div>
-                <ul className="mt-1 list-disc space-y-0.5 pl-4 text-nav">
-                  {prepSheet.likelyQuestions.map((q, i) => (
-                    <li key={i}>{q}</li>
-                  ))}
-                </ul>
-              </div>
-              <div>
-                <div className="font-semibold text-ink">Questions to ask</div>
-                <ul className="mt-1 list-disc space-y-0.5 pl-4 text-nav">
-                  {prepSheet.questionsToAsk.map((q, i) => (
-                    <li key={i}>{q}</li>
-                  ))}
-                </ul>
-              </div>
-            </div>
-          )}
-
-          {referralMatches && (
-            <div className="space-y-2 rounded-[18px] border border-line bg-well p-3.5 text-xs">
-              <div className="font-semibold text-ink">
-                LinkedIn referrals at {displayCompany} ({referralMatches.length})
-              </div>
-              {referralMatches.length === 0 ? (
-                <p className="text-muted">
-                  No matches in your imported Connections.csv. Import connections in Settings → Referrals &amp; Q&amp;A.
-                </p>
-              ) : (
-                referralMatches.map((m) => (
-                  <div key={m.connection.id} className="rounded-[16px] border border-line bg-white p-2.5">
-                    <div className="flex items-center justify-between gap-2">
-                      <div>
-                        <div className="font-semibold text-ink">{m.connection.fullName}</div>
-                        <div className="text-xs text-muted">
-                          {m.connection.position || m.connection.company}
-                        </div>
-                      </div>
-                      <button
-                        type="button"
-                        onClick={() => void copy(m.dmDraft, `ref-${m.connection.id}`)}
-                        className="ap-btn ap-btn-sm ap-btn-secondary"
-                      >
-                        {copied === `ref-${m.connection.id}` ? 'Copied DM' : 'Copy DM'}
-                      </button>
-                    </div>
-                  </div>
-                ))
-              )}
             </div>
           )}
 

@@ -1,4 +1,3 @@
-import { buildCoverLetterText, generateSimplePdfBuffer } from './cover-letter-pdf.service.js';
 import { DEFAULT_FOLLOW_UP_TEMPLATE } from './data-store.helpers.js';
 import type { DataStoreService } from './data-store.service.js';
 import {
@@ -12,7 +11,6 @@ import {
 } from './email-outreach.service.js';
 import {
   checkSalaryGuardrail,
-  computeEffectiveDailyCap,
   parseSalaryEstimate,
   verifyEmailPreflight,
   type MxResolver,
@@ -149,19 +147,7 @@ export async function sendOutreachBatch(params: {
   let sentToday = await params.store.countSentEmailOutreachSince(params.user.id, sinceIso);
 
   const allItems = await params.store.listEmailOutreachItems(params.user.id);
-  const sentTimestamps = allItems
-    .filter((item) => item.status === 'sent' && item.sentAt)
-    .map((item) => item.sentAt!)
-    .sort();
-  const warmup = computeEffectiveDailyCap({
-    dailyLimit: settings.dailyLimit,
-    warmupEnabled: settings.warmupEnabled,
-    warmupStartCap: settings.warmupStartCap,
-    warmupStepPerDay: settings.warmupStepPerDay,
-    firstSentAtIso: sentTimestamps[0] ?? null,
-    now: params.now,
-  });
-  const effectiveDailyLimit = warmup.effectiveCap;
+  const effectiveDailyLimit = Math.max(1, settings.dailyLimit || 10);
 
   if (!settings.isConfigured) {
     return {
@@ -209,15 +195,11 @@ export async function sendOutreachBatch(params: {
     };
   }
 
-  const [defaultResume, resumeVariants, profile, projects] = await Promise.all([
+  const [defaultResume, resumeVariants] = await Promise.all([
     settings.attachResume ? params.store.readResumeBuffer(params.user) : Promise.resolve(null),
     settings.attachResume && settings.autoPickResume
       ? params.store.listResumeVariants(params.user.id)
       : Promise.resolve([] as ResumeVariant[]),
-    params.store.getProfile(params.user),
-    settings.autoAttachCoverLetter
-      ? params.store.listCandidateProjects(params.user.id)
-      : Promise.resolve([]),
   ]);
   const alreadySentEmails = new Set(
     allItems
@@ -381,36 +363,7 @@ export async function sendOutreachBatch(params: {
           });
         }
 
-        let coverLetterAttached = false;
-        if (settings.autoAttachCoverLetter) {
-          const matchedSkills = item.matchReasons
-            .find((r) => r.startsWith('Skills matched:'))
-            ?.replace('Skills matched:', '')
-            .split(',')
-            .map((s) => s.trim())
-            .filter(Boolean);
-          const relevantProjects = pickRelevantProjects({
-            projects,
-            jobText: `${item.role} ${item.company} ${item.sourceSnippet}`,
-            limit: 2,
-          });
-          const cl = buildCoverLetterText({
-            profile,
-            company: item.company,
-            role: item.role,
-            location: item.location,
-            recipientName: item.recipientName,
-            matchedSkills,
-            projects: relevantProjects,
-          });
-          const pdfBuf = generateSimplePdfBuffer({ title: cl.title, body: cl.body });
-          attachments.push({
-            filename: cl.filename,
-            content: pdfBuf,
-            contentType: 'application/pdf',
-          });
-          coverLetterAttached = true;
-        }
+        const coverLetterAttached = false;
 
         const sendInfo = await sendSingleOutreachEmail({
           settings,

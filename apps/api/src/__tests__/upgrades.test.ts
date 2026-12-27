@@ -5,7 +5,6 @@ import path from 'node:path';
 import test from 'node:test';
 import { buildApp } from '../app.js';
 import { defaultProfile } from '../services/data-store.helpers.js';
-import { buildMorningDigestEmail } from '../services/digest-alert.service.js';
 import { renderOutreachTemplate, type MailTransportFactory, type OutreachMailMessage } from '../services/email-outreach.service.js';
 import {
   classifyIncomingMessage,
@@ -70,7 +69,7 @@ test('computeJobMatchScore and orderTailoredSkills score whole tokens and priori
   assert.equal(rendered.matchScore, strong.score);
 });
 
-test('inferImapFromSmtpHost, classifyIncomingMessage, and buildMorningDigestEmail work accurately', () => {
+test('inferImapFromSmtpHost and classifyIncomingMessage work accurately', () => {
   assert.equal(inferImapFromSmtpHost('smtp.gmail.com').host, 'imap.gmail.com');
   assert.equal(inferImapFromSmtpHost('smtp.office365.com').host, 'outlook.office365.com');
   assert.equal(inferImapFromSmtpHost('smtp.zoho.com').host, 'imap.zoho.com');
@@ -187,62 +186,9 @@ test('inferImapFromSmtpHost, classifyIncomingMessage, and buildMorningDigestEmai
   });
   assert.equal(bounceOutcome?.kind, 'bounced');
   assert.equal(bounceOutcome?.item.id, 'item-2');
-
-  const digest = buildMorningDigestEmail({
-    timeZone: 'Asia/Kolkata',
-    report: {
-      id: 'r1',
-      userId: 'u1',
-      runDate: '2026-12-23',
-      triggerType: 'scheduled',
-      phase: 'paused',
-      startedAt: '2026-12-23T01:30:00.000Z',
-      finishedAt: '2026-12-23T01:35:00.000Z',
-      scanKeywords: ['hiring react'],
-      platformsScanned: ['linkedin'],
-      emailsFound: 3,
-      draftsAdded: 2,
-      phoneLeadsSaved: 1,
-      duplicatesSkipped: 0,
-      appliedCount: 1,
-      failedCount: 0,
-      skippedCount: 1,
-      dailyCapHit: false,
-      appliedCompanies: [
-        {
-          email: 'hr@acme.io',
-          company: 'Acme',
-          role: 'React Engineer',
-          location: 'Remote',
-          platform: 'linkedin',
-          sourceUrl: '',
-          sentAt: '2026-12-23T01:31:00.000Z',
-          resumeName: 'cv.pdf',
-        },
-      ],
-      notAppliedItems: [
-        {
-          company: 'SalesCo',
-          role: 'Sales Rep',
-          location: 'Delhi',
-          email: 'sales@salesco.io',
-          phone: '',
-          status: 'low_match',
-          reason: 'Skipped by min match filter (18% < 50%).',
-        },
-      ],
-      gateNotes: ['linkedin: paused at login gate (cookies expired).'],
-      summary: 'Applied 1, skipped 1 low-match.',
-    },
-  });
-  assert.ok(digest.subject.includes('[Action Needed]'));
-  assert.ok(digest.text.includes('cookies expired'));
-  assert.ok(digest.text.includes('Acme'));
-  assert.ok(digest.text.includes('SalesCo'));
-  assert.ok(digest.text.includes('low_match'));
 });
 
-test('end-to-end upgrades: minMatchScore filter, morning digest alert, IMAP reply/bounce sync, and lease locks', async () => {
+test('end-to-end upgrades: minMatchScore filter, IMAP reply/bounce sync, and lease locks', async () => {
   const dataDir = await fs.mkdtemp(path.join(os.tmpdir(), 'applypilot-upgrades-'));
   const sentMessages: OutreachMailMessage[] = [];
   let msgSeq = 1;
@@ -357,7 +303,7 @@ test('end-to-end upgrades: minMatchScore filter, morning digest alert, IMAP repl
       phoneLeads: [],
     });
 
-    // Run full cycle -> should send ReactShop, skip ColdCall (low_match), AND send morning digest!
+    // Run full cycle -> should send ReactShop and skip ColdCall (low_match)
     const runRes = await app.inject({
       method: 'POST',
       url: '/api/automation/run',
@@ -370,11 +316,9 @@ test('end-to-end upgrades: minMatchScore filter, morning digest alert, IMAP repl
     assert.equal(report.skippedCount, 1);
     assert.ok(report.notAppliedItems.some((x: { status: string }) => x.status === 'low_match'));
 
-    // Expect 2 SMTP emails: 1 to hiring@reactshop.io + 1 digest to alerts@example.com
-    assert.equal(sentMessages.length, 2);
+    // Expect 1 SMTP email: to hiring@reactshop.io (digest emails removed)
+    assert.equal(sentMessages.length, 1);
     assert.equal(sentMessages[0]!.to, 'hiring@reactshop.io');
-    assert.equal(sentMessages[1]!.to, 'alerts@example.com');
-    assert.ok(sentMessages[1]!.subject.includes('ApplyPilot Digest'));
 
     // Simulate a recruiter reply threaded by Message-ID
     inboxMessages.push({
@@ -415,14 +359,13 @@ test('end-to-end upgrades: minMatchScore filter, morning digest alert, IMAP repl
     assert.equal(lockB2, true);
     await store.releaseSchedulerLease('user:test-1', 'replica-b');
 
-    // Test digest endpoint works
+    // Removed digest endpoint returns 404
     const testDigestRes = await app.inject({
       method: 'POST',
       url: '/api/outreach/digest/test',
       headers,
     });
-    assert.equal(testDigestRes.statusCode, 200);
-    assert.equal(testDigestRes.json().sent, true);
+    assert.equal(testDigestRes.statusCode, 404);
   } finally {
     await app.close();
     await fs.rm(dataDir, { recursive: true, force: true }).catch(() => undefined);

@@ -4,9 +4,7 @@ import {
   Check,
   ChevronRight,
   Copy,
-  Download,
   ExternalLink,
-  FileText,
   Loader2,
   Mail,
   MessageCircle,
@@ -16,22 +14,18 @@ import {
   RefreshCw,
   Search,
   Send,
-  Sparkles,
   Trash2,
   UserCheck,
-  XCircle,
 } from 'lucide-react';
 import { useCallback, useEffect, useMemo, useState, type FormEvent } from 'react';
 import { Link, useNavigate, useSearchParams } from 'react-router-dom';
 import { api } from '../api/client';
 import { ApplicationDetailDrawer } from '../components/ApplicationDetailDrawer';
-import { ActionSheetTab, AnalyticsRecallTab } from '../components/DashboardPowerTabs';
 import { GlassIcon, type GlassIconHue, type GlassIconKind } from '../components/GlassIcon';
 import { StepList, StepRing } from '../components/RunProgress';
 import { SetupChecklistBanner } from '../components/SetupChecklistBanner';
 import { cleanCompanyDisplay, cleanRoleDisplay, formatWhatsAppHref } from '../lib/ui-format';
 import type {
-  AutomationRunReport,
   DashboardApplicationEntry,
   DashboardDateBucket,
   DashboardSummaryResponse,
@@ -46,13 +40,13 @@ import { getStatusMeta } from '../lib/status';
 import { currentRunStep } from '../lib/run-steps';
 import { StatusChip } from '../ui/StatusChip';
 
-type DashboardTab = 'overview' | 'dates' | 'action' | 'analytics' | 'phones' | 'reports';
+type DashboardTab = 'overview' | 'dates' | 'phones';
 /** A job in one of these states has stopped until the person does something. */
 const WAITING: JobStatus[] = ['waiting_captcha', 'waiting_login', 'waiting_review', 'needs_confirmation'];
 
 type DateDetailFilter = 'all' | 'email' | 'portal' | 'replied' | 'bounced' | 'queued' | 'failed';
 
-const VALID_TABS: DashboardTab[] = ['overview', 'dates', 'action', 'analytics', 'phones', 'reports'];
+const VALID_TABS: DashboardTab[] = ['overview', 'dates', 'phones'];
 
 interface DashboardTile {
   icon: GlassIconKind;
@@ -155,8 +149,13 @@ export function DashboardPage({
 }: DashboardPageProps) {
   const navigate = useNavigate();
   const [searchParams, setSearchParams] = useSearchParams();
-  const tabParam = searchParams.get('tab') as DashboardTab | null;
-  const activeTab: DashboardTab = tabParam && VALID_TABS.includes(tabParam) ? tabParam : 'overview';
+  const tabParam = searchParams.get('tab');
+  const activeTab: DashboardTab =
+    tabParam === 'reports'
+      ? 'dates'
+      : tabParam && VALID_TABS.includes(tabParam as DashboardTab)
+        ? (tabParam as DashboardTab)
+        : 'overview';
 
   const [summary, setSummary] = useState<DashboardSummaryResponse | null>(null);
   const [jobs, setJobs] = useState<JobOpening[]>([]);
@@ -166,7 +165,6 @@ export function DashboardPage({
   const [dateFilter, setDateFilter] = useState<DateDetailFilter>('all');
   const [drawerEntry, setDrawerEntry] = useState<DashboardApplicationEntry | null>(null);
   const [previewEntryId, setPreviewEntryId] = useState<string | null>(null);
-  const [selectedReportId, setSelectedReportId] = useState<string | null>(null);
   const [copiedKey, setCopiedKey] = useState<string | null>(null);
   const [notice, setNotice] = useState<{ kind: 'success' | 'warning' | 'error'; text: string } | null>(null);
   const [showMoreMenu, setShowMoreMenu] = useState(false);
@@ -214,9 +212,6 @@ export function DashboardPage({
       setSelectedDate((prev) =>
         prev && res.byDate.some((b) => b.date === prev) ? prev : (res.byDate[0]?.date ?? ''),
       );
-      setSelectedReportId((prev) =>
-        prev && res.reports.some((r) => r.id === prev) ? prev : (res.reports[0]?.id ?? null),
-      );
       const map: Record<string, string> = {};
       for (const l of res.phoneLeads) map[l.id] = l.notes;
       setNoteDrafts(map);
@@ -253,8 +248,7 @@ export function DashboardPage({
       const res = await api.automationRun({ action });
       setSummary(res.summary);
       if (res.report) {
-        setSelectedReportId(res.report.id);
-        setActiveTab('reports');
+        setActiveTab('dates');
       }
       if (res.summary.byDate.length > 0) setSelectedDate(res.summary.byDate[0]!.date);
       const hasWarnings =
@@ -291,17 +285,6 @@ export function DashboardPage({
     }
   };
 
-  const handleTestDigest = async () => {
-    setShowMoreMenu(false);
-    setNotice(null);
-    try {
-      const res = await api.outreachTestDigest();
-      setNotice({ kind: res.sent ? 'success' : 'warning', text: res.message });
-    } catch (err) {
-      setNotice({ kind: 'error', text: err instanceof Error ? err.message : 'Test digest failed.' });
-    }
-  };
-
   const handleRunFollowUps = async () => {
     setShowMoreMenu(false);
     setNotice(null);
@@ -311,27 +294,6 @@ export function DashboardPage({
       await loadSummary(true);
     } catch (err) {
       setNotice({ kind: 'error', text: err instanceof Error ? err.message : 'Follow-up run failed.' });
-    }
-  };
-
-  const handleTestPushAlerts = async () => {
-    setShowMoreMenu(false);
-    setNotice(null);
-    try {
-      const res = await api.alertsTest();
-      const channels = [
-        res.results.email ? 'Email' : null,
-        res.results.telegram ? 'Telegram' : null,
-        res.results.webhook ? 'Webhook' : null,
-      ].filter(Boolean);
-      setNotice({
-        kind: res.ok ? 'success' : 'warning',
-        text: res.ok
-          ? `Test alert sent via: ${channels.join(', ')}.`
-          : 'No push channels delivered yet — configure Email, Telegram, or Webhook in Settings.',
-      });
-    } catch (err) {
-      setNotice({ kind: 'error', text: err instanceof Error ? err.message : 'Push alert test failed.' });
     }
   };
 
@@ -515,11 +477,6 @@ export function DashboardPage({
     return filteredApps.find((a) => `${a.channel}-${a.id}` === previewEntryId) ?? filteredApps[0] ?? null;
   }, [filteredApps, previewEntryId]);
 
-  const selectedReport: AutomationRunReport | null = useMemo(() => {
-    if (!summary?.reports.length) return null;
-    return summary.reports.find((r) => r.id === selectedReportId) ?? summary.reports[0] ?? null;
-  }, [summary?.reports, selectedReportId]);
-
   const filteredPhones = useMemo(() => {
     const q = phoneSearch.trim().toLowerCase();
     return (summary?.phoneLeads ?? []).filter((l) => {
@@ -578,7 +535,7 @@ export function DashboardPage({
         title: 'Action needed from last run',
         detail: latestGate,
         cta: 'View',
-        onClick: () => setActiveTab('reports'),
+        onClick: () => setActiveTab('dates'),
       });
     }
     return items.slice(0, 4);
@@ -641,7 +598,10 @@ export function DashboardPage({
       value: repliedCount,
       label: 'Replies',
       note: `${replyRate}% reply rate`,
-      onClick: () => setActiveTab('action'),
+      onClick: () => {
+        setDateFilter('replied');
+        setActiveTab('dates');
+      },
     },
     {
       icon: 'calendar',
@@ -650,7 +610,10 @@ export function DashboardPage({
       value: interviews.length,
       label: 'Interviews',
       note: nextInterview ? `Next: ${formatShortDate(getDateKeyInTz(new Date(nextInterview), tz))}` : 'None booked',
-      onClick: () => setActiveTab('action'),
+      onClick: () => {
+        setDateFilter('replied');
+        setActiveTab('dates');
+      },
     },
     {
       icon: 'phone',
@@ -677,7 +640,7 @@ export function DashboardPage({
       value: sentToday,
       label: 'Sent today',
       note: `Of ${dailyLimit} allowed`,
-      onClick: () => setActiveTab('reports'),
+      onClick: () => setActiveTab('dates'),
     },
   ];
   const waitingCount = waitingItems.length;
@@ -761,20 +724,6 @@ export function DashboardPage({
                     className="ap-menu-item"
                   >
                     <Mail className="h-3.5 w-3.5 text-muted" /> Send follow-ups
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => void handleTestDigest()}
-                    className="ap-menu-item"
-                  >
-                    <Mail className="h-3.5 w-3.5 text-muted" /> Test digest
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => void handleTestPushAlerts()}
-                    className="ap-menu-item"
-                  >
-                    <Sparkles className="h-3.5 w-3.5 text-muted" /> Test alerts
                   </button>
                   <button
                     type="button"
@@ -877,11 +826,8 @@ export function DashboardPage({
         {(
           [
             ['overview', 'Overview'],
-            ['dates', 'By date'],
-            ['action', 'To do today'],
-            ['analytics', 'Analytics and recall'],
+            ['dates', 'Applications'],
             ['phones', 'Phone leads'],
-            ['reports', 'Daily reports'],
           ] as const
         ).map(([id, label]) => (
           <button
@@ -1371,24 +1317,6 @@ export function DashboardPage({
                     )}
                   </div>
 
-                  <div className="grid grid-cols-2 gap-2">
-                    <button
-                      type="button"
-                      disabled={previewEntry.channel !== 'email'}
-                      onClick={() => void api.outreachDownloadCoverLetter(previewEntry.id, displayCompany)}
-                      className="ap-btn ap-btn-sm ap-btn-secondary"
-                    >
-                      <Download className="h-3.5 w-3.5" /> Cover PDF
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => setDrawerEntry(previewEntry)}
-                      className="ap-btn ap-btn-sm ap-btn-primary"
-                    >
-                      <FileText className="h-3.5 w-3.5" /> Prep sheet
-                    </button>
-                  </div>
-
                   <div className="mt-auto space-y-2 border-t border-line pt-3">
                     <div className="text-xs font-semibold text-ink">Timeline</div>
                     <div className="space-y-1.5 text-xs">
@@ -1425,9 +1353,6 @@ export function DashboardPage({
           </div>
         </div>
       )}
-
-      {activeTab === 'action' && <ActionSheetTab />}
-      {activeTab === 'analytics' && <AnalyticsRecallTab />}
 
       {/* TAB: PHONE LEADS */}
       {activeTab === 'phones' && (
@@ -1604,122 +1529,6 @@ export function DashboardPage({
               })}
             </div>
           )}
-        </section>
-      )}
-
-      {/* TAB: DAILY REPORTS */}
-      {activeTab === 'reports' && (
-        <section className="grid gap-3.5 lg:grid-cols-12">
-          <div className="ap-card overflow-hidden lg:col-span-4">
-            <div className="border-b border-line px-4 py-2.5 text-xs font-semibold text-ink">
-              Run history
-            </div>
-            {summary?.reports.length ? (
-              <div className="ap-scroll max-h-[520px] space-y-1 overflow-y-auto p-2">
-                {summary.reports.map((report) => {
-                  const active = selectedReport?.id === report.id;
-                  return (
-                    <button
-                      key={report.id}
-                      type="button"
-                      onClick={() => setSelectedReportId(report.id)}
-                      className={`ap-row !block ${active ? 'on' : ''}`}
-                    >
-                      <div className="flex items-center justify-between gap-2">
-                        <span className="text-xs font-semibold text-ink">
-                          {formatFullDate(report.runDate)}
-                        </span>
-                        <StatusChip status={report.phase} />
-                      </div>
-                      <div className="mt-0.5 text-xs text-muted tabular-nums">
-                        {report.appliedCount} applied · {report.failedCount} failed · {report.phoneLeadsSaved} phone
-                      </div>
-                    </button>
-                  );
-                })}
-              </div>
-            ) : (
-              <div className="p-8 text-center text-xs text-muted">
-                No reports yet. Click <strong>Scan jobs</strong> or <strong>Run and apply</strong> to create one.
-              </div>
-            )}
-          </div>
-
-          <div className="ap-card space-y-3.5 p-4 lg:col-span-8">
-            {!selectedReport ? (
-              <div className="py-12 text-center text-xs text-muted">Select a report on the left.</div>
-            ) : (
-              <>
-                <div className="space-y-1.5 border-b border-line pb-3">
-                  <div className="flex flex-wrap items-center gap-2">
-                    <h2 className="text-lg font-semibold text-ink">
-                      Report · {formatFullDate(selectedReport.runDate)}
-                    </h2>
-                    <StatusChip status={selectedReport.phase} />
-                    <span className="rounded-full bg-soft px-2 py-0.5 text-xs font-medium text-muted">
-                      {selectedReport.triggerType.replace(/_/g, ' ')}
-                    </span>
-                  </div>
-                  <p className="text-xs text-nav">{selectedReport.summary}</p>
-                </div>
-
-                {selectedReport.gateNotes.length > 0 && (
-                  <div className="rounded-[16px] border border-line-strong bg-peach p-3 text-xs text-ink">
-                    <div className="font-semibold text-ink">Action needed</div>
-                    <ul className="mt-1 list-disc space-y-0.5 pl-4 text-xs text-nav">
-                      {selectedReport.gateNotes.map((n, i) => (
-                        <li key={i}>{n}</li>
-                      ))}
-                    </ul>
-                  </div>
-                )}
-
-                <div className="grid gap-3.5 md:grid-cols-2">
-                  <div className="rounded-[18px] border border-line bg-well p-3.5">
-                    <div className="mb-2 flex items-center gap-1.5 text-xs font-semibold text-ink">
-                      <Check className="h-4 w-4 text-nav" /> Applied ({selectedReport.appliedCompanies.length})
-                    </div>
-                    <div className="ap-scroll max-h-80 space-y-2 overflow-y-auto">
-                      {selectedReport.appliedCompanies.length === 0 ? (
-                        <p className="text-xs text-muted">None sent in this run.</p>
-                      ) : (
-                        selectedReport.appliedCompanies.map((c, i) => (
-                          <div key={i} className="rounded-[14px] bg-white/75 p-3 text-xs">
-                            <div className="font-semibold text-ink">{cleanCompanyDisplay(c.company)}</div>
-                            <div className="text-muted">
-                              {cleanRoleDisplay(c.role || 'Role')} · {c.email}
-                            </div>
-                          </div>
-                        ))
-                      )}
-                    </div>
-                  </div>
-
-                  <div className="rounded-[18px] border border-line bg-well p-3.5">
-                    <div className="mb-2 flex items-center gap-1.5 text-xs font-semibold text-ink">
-                      <XCircle className="h-4 w-4 text-muted" /> Not applied ({selectedReport.notAppliedItems.length})
-                    </div>
-                    <div className="ap-scroll max-h-80 space-y-2 overflow-y-auto">
-                      {selectedReport.notAppliedItems.length === 0 ? (
-                        <p className="text-xs text-muted">Nothing skipped or failed.</p>
-                      ) : (
-                        selectedReport.notAppliedItems.map((it, i) => (
-                          <div key={i} className="rounded-[14px] bg-white/75 p-3 text-xs">
-                            <div className="flex items-center justify-between gap-2">
-                              <span className="font-semibold text-ink">{cleanCompanyDisplay(it.company)}</span>
-                              <StatusChip status={it.status} />
-                            </div>
-                            <div className="text-nav">{it.email || it.phone}</div>
-                            <div className="mt-0.5 text-xs text-muted">{it.reason}</div>
-                          </div>
-                        ))
-                      )}
-                    </div>
-                  </div>
-                </div>
-              </>
-            )}
-          </div>
         </section>
       )}
 

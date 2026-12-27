@@ -1,23 +1,18 @@
 import {
   AlertTriangle,
-  Calendar,
   CheckCircle2,
   ClipboardList,
-  Download,
   Edit3,
   ExternalLink,
   FileText,
   Globe,
-  Inbox,
   Loader2,
   Mail,
   MessageCircle,
   Plus,
   Radar,
   RefreshCw,
-  Rss,
   Send,
-  ShieldCheck,
   SkipForward,
   Sparkles,
   Trash2,
@@ -26,7 +21,7 @@ import {
 import { useCallback, useEffect, useMemo, useState, type ChangeEvent, type FormEvent } from 'react';
 import { useSearchParams } from 'react-router-dom';
 import { api } from '../api/client';
-import { AtsFeedsCard, DomainAndSafetyToolsCard } from '../components/OutreachDiscoveryCards';
+import { AtsFeedsCard } from '../components/OutreachDiscoveryCards';
 import {
   cleanCompanyDisplay,
   cleanRoleDisplay,
@@ -46,7 +41,7 @@ import type {
 } from '../types';
 
 type TabId = 'queue' | 'import';
-type ImportSource = 'linkedin' | 'page' | 'ats' | 'paste' | 'manual' | 'tools';
+type ImportSource = 'linkedin' | 'ats' | 'paste' | 'manual';
 
 const STATUS_BADGE: Record<EmailOutreachStatus, string> = {
   draft: 'bg-need text-need-ink',
@@ -101,16 +96,18 @@ export function EmailOutreachPage({
   }, [searchParams, platforms, selectedPlatform]);
 
   const initialModeParam = searchParams.get('mode');
-  const initialSourceParam = searchParams.get('source') as ImportSource | null;
+  const initialSourceParam = searchParams.get('source');
 
   const [activeTab, setActiveTab] = useState<TabId>(
     initialModeParam === 'import' || initialSourceParam ? 'import' : 'queue',
   );
   const [importMode, setImportMode] = useState<ImportSource>(
     initialSourceParam &&
-      ['linkedin', 'page', 'ats', 'paste', 'manual', 'tools'].includes(initialSourceParam)
-      ? initialSourceParam
-      : 'ats',
+      (['linkedin', 'ats', 'paste', 'manual'] as readonly string[]).includes(initialSourceParam)
+      ? (initialSourceParam as ImportSource)
+      : initialSourceParam === 'page' || initialSourceParam === 'tools'
+        ? 'linkedin'
+        : 'ats',
   );
 
   const [loading, setLoading] = useState(true);
@@ -142,7 +139,7 @@ export function EmailOutreachPage({
   const [manualVerifyNote, setManualVerifyNote] = useState<{ ok: boolean; reason: string } | null>(null);
 
   // Discovery / Import state
-  const [scanPlatform, setScanPlatform] = useState<PlatformName>(initialPlatform);
+  const [scanPlatform] = useState<PlatformName>(initialPlatform);
   const [linkedInQuery, setLinkedInQuery] = useState(
     profile.preferredRoles[0] ? `hiring ${profile.preferredRoles[0]} email` : 'hiring software engineer email',
   );
@@ -506,11 +503,9 @@ export function EmailOutreachPage({
     icon: typeof Mail;
   }> = [
     { id: 'linkedin', label: 'LinkedIn Posts', badge: 'Live', badgeTone: 'green', icon: Globe },
-    { id: 'page', label: 'Page Scan', icon: Inbox },
     { id: 'ats', label: 'Public ATS Boards', sublabel: 'Greenhouse, Lever, Ashby & feeds', badge: 'Feeds', badgeTone: 'blue', icon: Radar },
     { id: 'paste', label: 'Paste / CSV', sublabel: 'Any job post or spreadsheet', icon: ClipboardList },
     { id: 'manual', label: 'Add One Manually', icon: Plus },
-    { id: 'tools', label: 'Email Safety Check', sublabel: 'Verify domain & suppression list', icon: ShieldCheck },
   ];
 
   const effectiveLimit = settings?.dailyLimit ?? dailyLimit;
@@ -672,41 +667,6 @@ export function EmailOutreachPage({
               </div>
             )}
 
-            {importMode === 'page' && (
-              <div className="ap-card space-y-4 p-5">
-                <div className="flex items-center gap-2.5">
-                  <span className="flex h-8 w-8 shrink-0 items-center justify-center rounded-full bg-ok text-ok-ink">
-                    <Rss className="h-4 w-4" />
-                  </span>
-                  <div>
-                    <h2 className="text-sm font-semibold text-ink">Scan Open Platform Page</h2>
-                    <p className="text-xs text-muted">Reads recruiter emails &amp; mailto links from any open Studio tab</p>
-                  </div>
-                </div>
-                <div>
-                  <label className="mb-1 block text-xs font-semibold text-ink">Platform</label>
-                  <select
-                    value={scanPlatform}
-                    onChange={(e) => setScanPlatform(e.target.value as PlatformName)}
-                    className="ap-field"
-                  >
-                    {platforms.map((p) => (
-                      <option key={p.platform} value={p.platform}>{p.meta.name}</option>
-                    ))}
-                  </select>
-                </div>
-                <button
-                  type="button"
-                  disabled={scanning}
-                  onClick={() => void handleScan('current_page')}
-                  className="ap-btn ap-btn-primary w-full"
-                >
-                  {scanning ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <Globe className="h-3.5 w-3.5" />}
-                  <span>Scan Open Page</span>
-                </button>
-              </div>
-            )}
-
             {importMode === 'ats' && (
               <AtsFeedsCard
                 onComplete={async (n) => {
@@ -804,16 +764,6 @@ export function EmailOutreachPage({
                   <Plus className="h-3.5 w-3.5" /> Add &amp; Draft
                 </button>
               </form>
-            )}
-
-            {importMode === 'tools' && (
-              <DomainAndSafetyToolsCard
-                onDrafted={async (n) => {
-                  setNotice(n);
-                  const res = await api.outreachListItems();
-                  setItems(res.items);
-                }}
-              />
             )}
 
             {/* Quick Reply & Follow-Up Actions */}
@@ -1128,11 +1078,6 @@ export function EmailOutreachPage({
                                 Re: ×{item.followUpCount}
                               </span>
                             )}
-                            {item.coverLetterAttached && (
-                              <span className="rounded-full bg-well px-2 py-0.5 text-xs font-semibold text-nav">
-                                + Cover PDF
-                              </span>
-                            )}
                             {item.replyStatus === 'bounced' && (
                               <span className="rounded-full bg-bad px-2 py-0.5 text-xs font-semibold text-bad-ink">
                                 Bounced
@@ -1159,22 +1104,6 @@ export function EmailOutreachPage({
                                 Sent {new Date(item.sentAt).toLocaleString()}
                                 {item.attachedResumeName ? ` · ${item.attachedResumeName}` : ''}
                               </span>
-                              <button
-                                type="button"
-                                onClick={() => void api.outreachDownloadCoverLetter(item.id, displayCompany)}
-                                className="inline-flex items-center gap-1 rounded-full bg-well px-2 py-0.5 text-xs font-semibold text-ink hover:bg-soft"
-                              >
-                                <Download className="h-2.5 w-2.5" /> Cover PDF
-                              </button>
-                              {(item.replyCategory === 'interview_invite' || item.meetingUrl) && (
-                                <button
-                                  type="button"
-                                  onClick={() => void api.interviewDownloadIcs(item.id, displayCompany)}
-                                  className="inline-flex items-center gap-1 rounded-full bg-peach px-2 py-0.5 text-xs font-semibold text-link"
-                                >
-                                  <Calendar className="h-2.5 w-2.5" /> .ics
-                                </button>
-                              )}
                             </div>
                           )}
 

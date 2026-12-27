@@ -18,48 +18,22 @@ export const AGENT_PROVIDER_CATALOG: AgentProviderMeta[] = [
     defaultBaseUrl: 'https://api.anthropic.com/v1/messages',
     requiresKey: true,
     keyHint: 'sk-ant-...',
-    description: 'Claude Vision + Set-of-Marks ReAct browser agent for accurate multi-step forms & navigation.',
+    description: 'Step-by-step Claude browser tool loop with code-enforced safety checks.',
   },
   {
-    id: 'antigravity',
-    name: 'Antigravity / Gemini',
-    defaultModel: 'gemini-2.5-flash',
-    defaultBaseUrl: 'https://generativelanguage.googleapis.com/v1beta',
-    requiresKey: true,
-    keyHint: 'AIza... or custom Antigravity endpoint key',
-    description: 'Gemini / Antigravity Vision + Set-of-Marks ReAct loop (fast & multimodal).',
-  },
-  {
-    id: 'cursor',
-    name: 'Cursor / OpenAI-Compatible',
+    id: 'openai',
+    name: 'OpenAI-Compatible',
     defaultModel: 'gpt-4o-mini',
     defaultBaseUrl: 'https://api.openai.com/v1/chat/completions',
     requiresKey: true,
     keyHint: 'Bearer API key + compatible Base URL',
-    description: 'Any OpenAI-compatible Vision endpoint (OpenRouter, Groq, Cursor proxy, FreeLLM API).',
-  },
-  {
-    id: 'openai',
-    name: 'OpenAI GPT',
-    defaultModel: 'gpt-4o-mini',
-    defaultBaseUrl: 'https://api.openai.com/v1/chat/completions',
-    requiresKey: true,
-    keyHint: 'sk-...',
-    description: 'OpenAI GPT-4o / GPT-4.1 with Set-of-Marks visual browser grounding.',
-  },
-  {
-    id: 'custom',
-    name: 'Custom Agent API',
-    defaultModel: 'custom-agent',
-    defaultBaseUrl: 'https://api.openai.com/v1/chat/completions',
-    requiresKey: true,
-    keyHint: 'API key + full OpenAI chat/completions endpoint',
-    description: 'Bring any OpenAI-compatible local or cloud agent endpoint and API key.',
+    description: 'Works with OpenAI, OpenRouter, Groq, or any OpenAI chat/completions endpoint.',
   },
 ];
 
 export function getProviderMeta(id: AgentProviderId): AgentProviderMeta {
-  return AGENT_PROVIDER_CATALOG.find((p) => p.id === id) ?? AGENT_PROVIDER_CATALOG[0]!;
+  const mapped = id === 'cursor' || id === 'custom' || id === 'antigravity' ? 'openai' : id;
+  return AGENT_PROVIDER_CATALOG.find((p) => p.id === mapped) ?? AGENT_PROVIDER_CATALOG[0]!;
 }
 
 export type LlmActionStep =

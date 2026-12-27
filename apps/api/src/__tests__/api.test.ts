@@ -609,7 +609,7 @@ test('BYOK Agent API key encryption, test endpoint, and custom/Cursor/Claude ext
     assert.ok(
       snap.messages.some(
         (m: { text: string; providerLabel?: string }) =>
-          m.text.includes('Hyderabad') && m.providerLabel?.includes('Cursor'),
+          m.text.includes('Hyderabad') && m.providerLabel?.includes('OpenAI-Compatible'),
       ),
     );
   } finally {

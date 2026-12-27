@@ -15,6 +15,8 @@ import { PlatformBadge } from '../components/PlatformBadge';
 import type { AgentConfigView, PlatformCategory, PlatformName, PlatformSummary } from '../types';
 import { StatusChip } from '../ui/StatusChip';
 
+const CORE_PLATFORMS = new Set<PlatformName>(['company_ats', 'linkedin', 'naukri', 'indeed']);
+
 interface PlatformSelectPageProps {
   platforms: PlatformSummary[];
   selectedPlatform: PlatformName | null;
@@ -32,6 +34,7 @@ export function PlatformSelectPage({
   const [categoryFilter, setCategoryFilter] = useState<'all' | PlatformCategory>('all');
   const [searchQuery, setSearchQuery] = useState('');
   const [onlyConnected, setOnlyConnected] = useState(false);
+  const [showAllSites, setShowAllSites] = useState(false);
   const [busyPlatform, setBusyPlatform] = useState<PlatformName | null>(null);
   const [loginPending, setLoginPending] = useState<Partial<Record<PlatformName, boolean>>>({});
   const [message, setMessage] = useState('');
@@ -95,6 +98,20 @@ export function PlatformSelectPage({
     const filtered = platforms.filter((p) => {
       if (categoryFilter !== 'all' && p.meta.category !== categoryFilter) return false;
       if (onlyConnected && !p.sessionSaved) return false;
+      if (
+        !showAllSites &&
+        !q &&
+        categoryFilter === 'all' &&
+        !onlyConnected &&
+        !CORE_PLATFORMS.has(p.platform) &&
+        !p.sessionSaved &&
+        p.platform !== selectedPlatform &&
+        !p.isSelected &&
+        p.counts.queued === 0 &&
+        p.counts.applied === 0
+      ) {
+        return false;
+      }
       if (!q) return true;
       return (
         p.meta.name.toLowerCase().includes(q) ||
@@ -105,12 +122,15 @@ export function PlatformSelectPage({
     return filtered.slice().sort((a, b) => {
       const score = (p: PlatformSummary) =>
         (selectedPlatform === p.platform || p.isSelected ? 4 : 0) +
+        (CORE_PLATFORMS.has(p.platform) ? 2.5 : 0) +
         (p.sessionSaved ? 2 : 0) +
         (p.counts.queued > 0 ? 1 : 0) +
         (p.counts.applied > 0 ? 0.5 : 0);
       return score(b) - score(a);
     });
-  }, [platforms, categoryFilter, onlyConnected, searchQuery, selectedPlatform]);
+  }, [platforms, categoryFilter, onlyConnected, showAllSites, searchQuery, selectedPlatform]);
+
+  const hiddenCount = Math.max(0, platforms.length - visiblePlatforms.length);
 
   const showCustomAtsCard = categoryFilter === 'all' && !onlyConnected && !searchQuery.trim();
 
@@ -202,6 +222,16 @@ export function PlatformSelectPage({
             />
             <span>Signed in only</span>
           </label>
+
+          {categoryFilter === 'all' && !searchQuery.trim() && !onlyConnected && (
+            <button
+              type="button"
+              onClick={() => setShowAllSites((v) => !v)}
+              className="ap-btn ap-btn-secondary ap-btn-sm"
+            >
+              {showAllSites ? 'Core sites only' : `Show all ${platforms.length} sites${hiddenCount > 0 ? ` (+${hiddenCount})` : ''}`}
+            </button>
+          )}
 
           <div className="relative">
             <Search className="pointer-events-none absolute left-2.5 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-muted" />
@@ -317,7 +347,7 @@ export function PlatformSelectPage({
                         type="button"
                         disabled={isBusy}
                         onClick={() => handleOpenLogin(item.platform)}
-                        className="ap-btn ap-btn-secondary ap-btn-sm.5"
+                        className="ap-btn ap-btn-secondary ap-btn-sm"
                       >
                         {item.sessionSaved ? 'Open login' : 'Sign in'}
                       </button>
@@ -328,7 +358,7 @@ export function PlatformSelectPage({
                         type="button"
                         disabled={isBusy}
                         onClick={() => handleSaveSession(item.platform, item.meta.name)}
-                        className="ap-btn ap-btn-secondary ap-btn-sm border-pri-line bg-peach.5 text-link"
+                        className="ap-btn ap-btn-secondary ap-btn-sm border-pri-line bg-peach text-link"
                       >
                         <Save className="h-3 w-3" />
                         Save

@@ -37,8 +37,7 @@ function isAllowedCorsOrigin(originHeader: string, requestHost: string): boolean
   if (!normalizedOrigin) return false;
   if (
     ALLOWED_WEB_ORIGINS.has(normalizedOrigin) ||
-    /^https?:\/\/(localhost|127\.0\.0\.1)(:\d+)?$/i.test(normalizedOrigin) ||
-    /^chrome-extension:\/\/[a-z0-9]{16,64}$/i.test(normalizedOrigin)
+    /^https?:\/\/(localhost|127\.0\.0\.1)(:\d+)?$/i.test(normalizedOrigin)
   ) {
     return true;
   }
@@ -128,7 +127,7 @@ export async function buildApp(options: BuildAppOptions = {}): Promise<{
   });
 
   if (options.enableScheduler) {
-    scheduler.start();
+    // Manual Scan / Run & Apply only; background daily timer disabled by product simplification.
   }
 
   const webDistDir = options.webDistDir ?? path.join(REPO_ROOT, 'apps', 'web', 'dist');

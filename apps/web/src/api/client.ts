@@ -7,10 +7,8 @@ import type {
   AgentTrainedAnswer,
   AuthSession,
   AutomationRunReport,
-  CallRecallSnapshot,
   CandidateProfile,
   CandidateProject,
-  DailyActionSheetResponse,
   DashboardAutomationState,
   DashboardSummaryResponse,
   DiscoveredJobItem,
@@ -19,11 +17,8 @@ import type {
   EmailOutreachSettingsView,
   EmailOutreachStatus,
   EmailSendMode,
-  GeneratedQaItem,
-  InterviewPrepSheet,
   JobOpening,
   JobStatus,
-  LinkedInConnection,
   PhoneLeadStatus,
   PhoneOutreachLead,
   PlatformName,
@@ -31,7 +26,6 @@ import type {
   PublicFeedId,
   ResumeVariant,
   SmtpPreset,
-  WeeklyAnalyticsResponse,
 } from '../types';
 
 const TOKEN_KEY = 'jobportal_session';
@@ -630,11 +624,6 @@ export const api = {
       method: 'POST',
     }),
 
-  outreachTestDigest: () =>
-    request<{ sent: boolean; recipient: string; message: string }>('/api/outreach/digest/test', {
-      method: 'POST',
-    }),
-
   // ---- Dashboard, Automation & Phone Leads API ----
 
   dashboardGetSummary: () => request<DashboardSummaryResponse>('/api/dashboard/summary'),
@@ -766,13 +755,6 @@ export const api = {
       mxChecked: boolean;
     }>('/api/outreach/verify-email', { method: 'POST', body: JSON.stringify({ email }) }),
 
-  outreachDownloadCoverLetter: (itemId: string, company = 'company') =>
-    downloadAuthenticatedFile(
-      `/api/outreach/items/${encodeURIComponent(itemId)}/cover-letter`,
-      { method: 'POST' },
-      `Cover_Letter_${company.replace(/[^a-zA-Z0-9]+/g, '_')}.pdf`,
-    ),
-
   resumesList: () => request<{ resumes: ResumeVariant[] }>('/api/resumes'),
 
   resumesUpload: (payload: {
@@ -861,60 +843,4 @@ export const api = {
       draftedCount: number;
       message: string;
     }>('/api/discovery/job-alerts', { method: 'POST' }),
-
-  qaGenerate: (payload: {
-    company?: string;
-    role?: string;
-    jobDescription?: string;
-    saveToMemory?: boolean;
-  }) =>
-    request<{ items: GeneratedQaItem[]; savedCount: number }>('/api/qa/generate', {
-      method: 'POST',
-      body: JSON.stringify(payload),
-    }),
-
-  analyticsWeekly: (days = 7) =>
-    request<WeeklyAnalyticsResponse>(`/api/analytics/weekly?days=${encodeURIComponent(days)}`),
-
-  recallSearch: (q = '') =>
-    request<{ snapshots: CallRecallSnapshot[] }>(
-      q.trim() ? `/api/recall?q=${encodeURIComponent(q.trim())}` : '/api/recall',
-    ),
-
-  interviewDownloadIcs: (id: string, company = 'call') =>
-    downloadAuthenticatedFile(
-      `/api/interviews/${encodeURIComponent(id)}/calendar.ics`,
-      {},
-      `interview_${company.replace(/[^a-zA-Z0-9]+/g, '_')}.ics`,
-    ),
-
-  interviewPrep: (id: string) =>
-    request<{ prep: InterviewPrepSheet }>(`/api/interviews/${encodeURIComponent(id)}/prep`),
-
-  referralsList: () =>
-    request<{ count: number; connections: LinkedInConnection[] }>('/api/referrals'),
-
-  referralsImport: (csv: string) =>
-    request<{ importedCount: number }>('/api/referrals/import', {
-      method: 'POST',
-      body: JSON.stringify({ csv }),
-    }),
-
-  referralsMatch: (company: string, role?: string, jobUrl?: string) => {
-    const params = new URLSearchParams({ company });
-    if (role) params.set('role', role);
-    if (jobUrl) params.set('jobUrl', jobUrl);
-    return request<{
-      company: string;
-      matches: Array<{ connection: LinkedInConnection; dmDraft: string }>;
-    }>(`/api/referrals/match?${params.toString()}`);
-  },
-
-  actionSheetGet: () => request<DailyActionSheetResponse>('/api/action-sheet'),
-
-  alertsTest: () =>
-    request<{
-      ok: boolean;
-      results: { email: boolean; telegram: boolean; webhook: boolean };
-    }>('/api/alerts/test', { method: 'POST' }),
 };

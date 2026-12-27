@@ -11,10 +11,10 @@ import {
   Sparkles,
   X,
 } from 'lucide-react';
-import { useCallback, useEffect, useMemo, useState, type FormEvent } from 'react';
+import { useCallback, useEffect, useState, type FormEvent } from 'react';
 import { useNavigate, useSearchParams } from 'react-router-dom';
 import { api } from '../api/client';
-import { ReferralsAndQaTab, ResumesAndProjectsTab } from '../components/SettingsPowerTabs';
+import { DomainAndSafetyToolsCard } from '../components/OutreachDiscoveryCards';
 import { splitDelimitedOutsideParens } from '../lib/ui-format';
 import type {
   CandidateProfile,
@@ -26,7 +26,7 @@ import type {
   SmtpPreset,
 } from '../types';
 
-type SettingsSection = 'email' | 'autopilot' | 'template' | 'resumes' | 'referrals';
+type SettingsSection = 'email' | 'autopilot' | 'template';
 
 const TEMPLATE_CHIPS = [
   { label: 'Greeting', token: '{{greeting}}' },
@@ -79,22 +79,16 @@ export function SettingsPage({ platforms, profile }: SettingsPageProps) {
   const [searchParams, setSearchParams] = useSearchParams();
   const initialTab = searchParams.get('tab');
   const [section, setSection] = useState<SettingsSection>(
-    initialTab === 'email' ||
-      initialTab === 'autopilot' ||
-      initialTab === 'template' ||
-      initialTab === 'resumes' ||
-      initialTab === 'referrals'
+    initialTab === 'email' || initialTab === 'autopilot' || initialTab === 'template'
       ? initialTab
-      : 'autopilot',
+      : 'email',
   );
 
   const [loading, setLoading] = useState(true);
   const [presets, setPresets] = useState<SmtpPreset[]>([]);
   const [settings, setSettings] = useState<EmailOutreachSettingsView | null>(null);
   const [hasResume, setHasResume] = useState(false);
-  const [resumeFilename, setResumeFilename] = useState('');
   const [resumeCount, setResumeCount] = useState(0);
-  const [referralsCount, setReferralsCount] = useState(0);
   const [notice, setNotice] = useState<{ kind: 'success' | 'warning' | 'error'; text: string } | null>(null);
 
   // Email / SMTP / IMAP
@@ -114,8 +108,6 @@ export function SettingsPage({ platforms, profile }: SettingsPageProps) {
   const [automationPlatforms, setAutomationPlatforms] = useState<PlatformName[]>(['linkedin']);
   const [keywordChips, setKeywordChips] = useState<string[]>([]);
   const [keywordDraft, setKeywordDraft] = useState('');
-  const [digestEmailEnabled, setDigestEmailEnabled] = useState(false);
-  const [digestRecipientEmail, setDigestRecipientEmail] = useState('');
   const [imapSyncEnabled, setImapSyncEnabled] = useState(false);
   const [attachResume, setAttachResume] = useState(true);
   const [useLlmPersonalize, setUseLlmPersonalize] = useState(true);
@@ -126,16 +118,12 @@ export function SettingsPage({ platforms, profile }: SettingsPageProps) {
   const [minMatchScore, setMinMatchScore] = useState(0);
   const [showAdvancedAutopilot, setShowAdvancedAutopilot] = useState(false);
 
-  // Power Automation Suite (0009)
+  // Follow-ups, safety & feeds
   const [followUpEnabled, setFollowUpEnabled] = useState(false);
   const [followUpDays, setFollowUpDays] = useState(4);
   const [maxFollowUps, setMaxFollowUps] = useState(1);
   const [followUpTemplate, setFollowUpTemplate] = useState('');
-  const [warmupEnabled, setWarmupEnabled] = useState(false);
-  const [warmupStartCap, setWarmupStartCap] = useState(5);
-  const [warmupStepPerDay, setWarmupStepPerDay] = useState(3);
   const [preflightMxEnabled, setPreflightMxEnabled] = useState(true);
-  const [autoAttachCoverLetter, setAutoAttachCoverLetter] = useState(false);
   const [autoPickResume, setAutoPickResume] = useState(true);
   const [minExpectedInrLpa, setMinExpectedInrLpa] = useState(0);
   const [minExpectedUsdAnnual, setMinExpectedUsdAnnual] = useState(0);
@@ -143,17 +131,12 @@ export function SettingsPage({ platforms, profile }: SettingsPageProps) {
   const [atsTargetsText, setAtsTargetsText] = useState('');
   const [publicFeedsEnabled, setPublicFeedsEnabled] = useState<PublicFeedId[]>([]);
   const [jobAlertImapEnabled, setJobAlertImapEnabled] = useState(false);
-  const [telegramBotToken, setTelegramBotToken] = useState('');
-  const [telegramChatId, setTelegramChatId] = useState('');
-  const [alertWebhookUrl, setAlertWebhookUrl] = useState('');
-  const [testingAlerts, setTestingAlerts] = useState(false);
 
   // Template
   const [templateSubject, setTemplateSubject] = useState('');
   const [templateBody, setTemplateBody] = useState('');
 
   const [saving, setSaving] = useState(false);
-  const [testingDigest, setTestingDigest] = useState(false);
 
   const hydrate = useCallback(
     (s: EmailOutreachSettingsView, imapDefaults?: { host: string; port: number; secure: boolean }) => {
@@ -176,8 +159,6 @@ export function SettingsPage({ platforms, profile }: SettingsPageProps) {
 
       setAutomationPlatforms(s.automationPlatforms.length > 0 ? s.automationPlatforms : ['linkedin']);
       setKeywordChips(s.automationKeywords);
-      setDigestEmailEnabled(s.digestEmailEnabled);
-      setDigestRecipientEmail(s.digestRecipientEmail);
       setImapSyncEnabled(s.imapSyncEnabled);
       setAttachResume(s.attachResume);
       setUseLlmPersonalize(s.useLlmPersonalize);
@@ -191,11 +172,7 @@ export function SettingsPage({ platforms, profile }: SettingsPageProps) {
       setFollowUpDays(s.followUpDays ?? 4);
       setMaxFollowUps(s.maxFollowUps ?? 1);
       setFollowUpTemplate(s.followUpTemplate ?? '');
-      setWarmupEnabled(Boolean(s.warmupEnabled));
-      setWarmupStartCap(s.warmupStartCap ?? 5);
-      setWarmupStepPerDay(s.warmupStepPerDay ?? 3);
       setPreflightMxEnabled(s.preflightMxEnabled ?? true);
-      setAutoAttachCoverLetter(Boolean(s.autoAttachCoverLetter));
       setAutoPickResume(s.autoPickResume ?? true);
       setMinExpectedInrLpa(s.minExpectedInrLpa ?? 0);
       setMinExpectedUsdAnnual(s.minExpectedUsdAnnual ?? 0);
@@ -207,8 +184,6 @@ export function SettingsPage({ platforms, profile }: SettingsPageProps) {
         ),
       );
       setJobAlertImapEnabled(Boolean(s.jobAlertImapEnabled));
-      setTelegramChatId(s.telegramChatId ?? '');
-      setAlertWebhookUrl(s.alertWebhookUrl ?? '');
 
       setTemplateSubject(s.templateSubject);
       setTemplateBody(s.templateBody);
@@ -221,17 +196,14 @@ export function SettingsPage({ platforms, profile }: SettingsPageProps) {
     async function load() {
       setLoading(true);
       try {
-        const [res, resumesRes, refRes] = await Promise.all([
+        const [res, resumesRes] = await Promise.all([
           api.outreachGetSettings(),
           api.resumesList().catch(() => ({ resumes: [] })),
-          api.referralsList().catch(() => ({ count: 0, connections: [] })),
         ]);
         if (!active) return;
         setPresets(res.presets);
         setHasResume(res.hasResume);
-        setResumeFilename(res.resumeFilename);
         setResumeCount(resumesRes.resumes.length + (res.hasResume ? 1 : 0));
-        setReferralsCount(refRes.count);
         hydrate(res.settings, res.imapDefaults);
       } catch (err) {
         if (!active) return;
@@ -248,7 +220,7 @@ export function SettingsPage({ platforms, profile }: SettingsPageProps) {
 
   const changeSection = (next: SettingsSection) => {
     setSection(next);
-    setSearchParams(next === 'autopilot' ? {} : { tab: next }, { replace: true });
+    setSearchParams(next === 'email' ? {} : { tab: next }, { replace: true });
   };
 
   const applyPreset = (preset: SmtpPreset) => {
@@ -334,8 +306,6 @@ export function SettingsPage({ platforms, profile }: SettingsPageProps) {
         minDelaySeconds: Number(minDelaySeconds),
         attachResume,
         useLlmPersonalize,
-        digestEmailEnabled,
-        digestRecipientEmail: digestRecipientEmail.trim(),
         imapSyncEnabled,
         imapHost: imapHost.trim(),
         imapPort: Number(imapPort) || 993,
@@ -345,12 +315,8 @@ export function SettingsPage({ platforms, profile }: SettingsPageProps) {
         followUpDays: Number(followUpDays) || 4,
         maxFollowUps: Number(maxFollowUps) || 1,
         followUpTemplate: followUpTemplate.trim() || undefined,
-        warmupEnabled,
-        warmupStartCap: Number(warmupStartCap) || 5,
-        warmupStepPerDay: Number(warmupStepPerDay) || 3,
         sendWindowEnabled: false,
         preflightMxEnabled,
-        autoAttachCoverLetter,
         autoPickResume,
         minExpectedInrLpa: Number(minExpectedInrLpa) || 0,
         minExpectedUsdAnnual: Number(minExpectedUsdAnnual) || 0,
@@ -358,11 +324,7 @@ export function SettingsPage({ platforms, profile }: SettingsPageProps) {
         atsBoardTargets,
         publicFeedsEnabled,
         jobAlertImapEnabled,
-        telegramBotToken: telegramBotToken.trim() ? telegramBotToken.trim() : undefined,
-        telegramChatId: telegramChatId.trim(),
-        alertWebhookUrl: alertWebhookUrl.trim(),
       });
-      setTelegramBotToken('');
       hydrate(res.settings);
       setNotice({
         kind: 'success',
@@ -390,42 +352,6 @@ export function SettingsPage({ platforms, profile }: SettingsPageProps) {
     }
   };
 
-  const handleTestDigest = async () => {
-    setTestingDigest(true);
-    setNotice(null);
-    try {
-      const res = await api.outreachTestDigest();
-      setNotice({ kind: res.sent ? 'success' : 'warning', text: res.message });
-    } catch (err) {
-      setNotice({ kind: 'error', text: err instanceof Error ? err.message : 'Could not send test digest.' });
-    } finally {
-      setTestingDigest(false);
-    }
-  };
-
-  const handleTestPushAlerts = async () => {
-    setTestingAlerts(true);
-    setNotice(null);
-    try {
-      const res = await api.alertsTest();
-      const ch = [
-        res.results.email ? 'Email' : null,
-        res.results.telegram ? 'Telegram' : null,
-        res.results.webhook ? 'Webhook' : null,
-      ].filter(Boolean);
-      setNotice({
-        kind: res.ok ? 'success' : 'warning',
-        text: res.ok
-          ? `Push alert delivered via: ${ch.join(', ')}.`
-          : 'No push alerts delivered yet — configure Email, Telegram, or Webhook first.',
-      });
-    } catch (err) {
-      setNotice({ kind: 'error', text: err instanceof Error ? err.message : 'Push alert test failed.' });
-    } finally {
-      setTestingAlerts(false);
-    }
-  };
-
   const togglePublicFeed = (id: PublicFeedId) => {
     setPublicFeedsEnabled((prev) =>
       prev.includes(id) ? prev.filter((x) => x !== id) : [...prev, id],
@@ -438,24 +364,8 @@ export function SettingsPage({ platforms, profile }: SettingsPageProps) {
     );
   };
 
-  // Visual 6-day warm-up ramp computed from real settings
-  const rampDays = useMemo(() => {
-    const start = Math.max(1, Number(warmupStartCap) || 5);
-    const step = Math.max(1, Number(warmupStepPerDay) || 3);
-    const maxCap = Math.max(start, Number(dailyLimit) || 20);
-    return Array.from({ length: 6 }, (_, i) => ({
-      label: i === 5 ? `D6+` : `D${i + 1}`,
-      cap: Math.min(maxCap, start + step * i),
-      isPeak: i === 3,
-    }));
-  }, [warmupStartCap, warmupStepPerDay, dailyLimit]);
-
-  const rampMax = Math.max(1, ...rampDays.map((d) => d.cap));
-
   const activePreset = presets.find((p) => p.id === selectedPresetId);
   const linkedInSaved = platforms.some((p) => p.platform === 'linkedin' && p.sessionSaved);
-  const hasTelegram = Boolean(settings?.hasTelegramBotToken || telegramChatId.trim());
-  const hasWebhook = Boolean(alertWebhookUrl.trim());
   const readyCount = [hasResume, Boolean(settings?.isConfigured), linkedInSaved].filter(Boolean).length;
 
   if (loading) {
@@ -538,18 +448,6 @@ export function SettingsPage({ platforms, profile }: SettingsPageProps) {
                 badge: sendMode === 'auto' ? 'Auto' : 'Review',
                 badgeTone: 'slate',
               },
-              {
-                id: 'resumes' as const,
-                label: 'Resumes and projects',
-                badge: `${resumeCount} PDF${resumeCount === 1 ? '' : 's'}`,
-                badgeTone: 'slate',
-              },
-              {
-                id: 'referrals' as const,
-                label: 'Referrals and answers',
-                badge: referralsCount > 0 ? `${referralsCount} refs` : 'Q&A',
-                badgeTone: 'slate',
-              },
             ].map((item) => {
               const active = section === item.id;
               return (
@@ -581,16 +479,17 @@ export function SettingsPage({ platforms, profile }: SettingsPageProps) {
               <span>Trust &amp; Safety</span>
             </div>
             <p className="text-xs leading-relaxed text-nav">
-              Read-only inbox access · Never bypasses CAPTCHAs. Every outreach batch respects your daily warm-up cap and human-in-the-loop pause rules.
+              Read-only inbox access · Never bypasses CAPTCHAs. Every outreach batch respects your daily cap and human-in-the-loop pause rules.
             </p>
           </div>
         </div>
 
         {/* Right Content Pane */}
         <div className="min-w-0 space-y-4">
-          {/* SECTION 1: EMAIL CONNECTION */}
+          {/* SECTION 1: EMAIL CONNECTION & SAFETY CHECK */}
           {section === 'email' && (
-            <form onSubmit={handleSaveAndVerifyEmail} className="ap-card space-y-5 p-6">
+            <div className="space-y-4">
+              <form onSubmit={handleSaveAndVerifyEmail} className="ap-card space-y-5 p-6">
               <div className="flex items-start justify-between gap-2">
                 <div>
                   <h2 className="text-base font-semibold text-ink">Connect Your Email</h2>
@@ -712,15 +611,6 @@ export function SettingsPage({ platforms, profile }: SettingsPageProps) {
                 </span>
                 <div className="flex flex-wrap gap-2">
                   <button
-                    type="button"
-                    disabled={testingDigest || !settings?.isConfigured}
-                    onClick={() => void handleTestDigest()}
-                    className="ap-btn ap-btn-sm ap-btn-secondary"
-                  >
-                    {testingDigest && <Loader2 className="h-3.5 w-3.5 animate-spin" />}
-                    <span>Send Test Digest</span>
-                  </button>
-                  <button
                     type="submit"
                     disabled={saving}
                     className="ap-btn ap-btn-sm ap-btn-primary"
@@ -731,12 +621,14 @@ export function SettingsPage({ platforms, profile }: SettingsPageProps) {
                 </div>
               </div>
             </form>
+              <DomainAndSafetyToolsCard onDrafted={(n) => setNotice(n)} />
+            </div>
           )}
 
           {/* SECTION 2: TARGETING & SAFETY (On-Demand Scan & Apply) */}
           {section === 'autopilot' && (
             <div className="space-y-4">
-              {/* Card 1: Scan Keywords & Digest */}
+              {/* Card 1: Scan Keywords */}
               <div className="ap-card space-y-4 p-5">
                 <div className="flex flex-wrap items-center justify-between gap-3">
                   <div className="flex items-center gap-2.5">
@@ -744,9 +636,9 @@ export function SettingsPage({ platforms, profile }: SettingsPageProps) {
                       <Sparkles className="h-4 w-4" />
                     </span>
                     <div>
-                      <h2 className="text-sm font-semibold text-ink">Search Keywords &amp; Digest</h2>
+                      <h2 className="text-sm font-semibold text-ink">Search Keywords</h2>
                       <p className="text-xs text-muted">
-                        Runs only when you click <span className="font-semibold text-ink">Scan Jobs</span> or <span className="font-semibold text-ink">Run &amp; Apply</span> on the Dashboard.
+                        Runs only when you click <span className="font-semibold text-ink">Scan jobs</span> or <span className="font-semibold text-ink">Run and apply</span> on the Dashboard.
                       </p>
                     </div>
                   </div>
@@ -793,22 +685,10 @@ export function SettingsPage({ platforms, profile }: SettingsPageProps) {
                       )}
                     </div>
                   </div>
-
-                  <div className="flex shrink-0 items-center gap-2">
-                    <span className="text-xs font-medium text-nav">Run Summary Digest</span>
-                    <button
-                      type="button"
-                      role="switch"
-                      aria-checked={digestEmailEnabled}
-                      onClick={() => setDigestEmailEnabled((v) => !v)}
-                      aria-label="Run summary digest"
-                      className="ap-switch"
-                    />
-                  </div>
                 </div>
               </div>
 
-              {/* Card 2: Deliverability & Safety + Warm-Up Ramp Chart */}
+              {/* Card 2: Deliverability & Safety */}
               <div className="ap-card space-y-4 p-5">
                 <div className="flex items-center gap-2.5">
                   <span className="flex h-8 w-8 shrink-0 items-center justify-center rounded-full bg-ok text-ok-ink">
@@ -817,45 +697,23 @@ export function SettingsPage({ platforms, profile }: SettingsPageProps) {
                   <h2 className="text-sm font-semibold text-ink">Deliverability &amp; Safety</h2>
                 </div>
 
-                <div className="grid gap-3 lg:grid-cols-12">
-                  {/* Warm-Up Cap Ramp Bar Chart */}
-                  <div className="rounded-[16px] border border-line bg-well p-3.5 lg:col-span-8">
-                    <div className="mb-2.5 flex items-center justify-between text-xs">
-                      <span className="font-semibold text-nav">Warm-Up Daily Cap Ramp</span>
-                      <span className="font-semibold text-link tabular-nums">
-                        {warmupStartCap} → {dailyLimit} / day
-                      </span>
-                    </div>
-                    <div className="grid grid-cols-6 items-end gap-2">
-                      {rampDays.map((d) => {
-                        const h = Math.max(8, Math.round((d.cap / rampMax) * 32));
-                        return (
-                          <div key={d.label} className="flex flex-col items-center gap-1">
-                            <div
-                              className={`w-full rounded-t-md transition-all ${
-                                d.isPeak ? 'bg-pri' : d.cap < dailyLimit ? 'bg-pri-hover/55' : 'bg-track'
-                              }`}
-                              style={{ height: `${h}px` }}
-                            />
-                            <span className="text-xs font-semibold text-muted tabular-nums">
-                              {d.label}: {d.cap}
-                            </span>
-                          </div>
-                        );
-                      })}
-                    </div>
+                <div className="grid gap-3 sm:grid-cols-3">
+                  <div className="rounded-[16px] border border-line bg-well p-3.5">
+                    <label htmlFor="settings-daily-limit" className="block text-xs font-semibold text-nav">Daily Email Cap</label>
+                    <input id="settings-daily-limit" type="number" min={1} max={200} value={dailyLimit} onChange={(e) => setDailyLimit(Number(e.target.value))} className="ap-field mt-1.5 bg-white" />
                   </div>
-
-                  <div className="rounded-[16px] border border-line bg-well p-3.5 lg:col-span-4">
+                  <div className="rounded-[16px] border border-line bg-well p-3.5">
+                    <label htmlFor="settings-delay-sec" className="block text-xs font-semibold text-nav">Delay Between Emails (sec)</label>
+                    <input id="settings-delay-sec" type="number" min={0} max={300} value={minDelaySeconds} onChange={(e) => setMinDelaySeconds(Number(e.target.value))} className="ap-field mt-1.5 bg-white" />
+                  </div>
+                  <div className="rounded-[16px] border border-line bg-well p-3.5">
                     <div className="text-xs font-semibold text-nav">Follow-Up Cadence</div>
-                    <div className="mt-1 text-sm font-semibold text-ink tabular-nums">
-                      {maxFollowUps}× after {followUpDays} days
-                    </div>
-                    <div className="mt-0.5 text-xs text-muted">Auto-cancels on reply</div>
-                    <div className="mt-2 flex items-center gap-1.5">
-                      <input type="number" min={1} max={3} value={maxFollowUps} onChange={(e) => setMaxFollowUps(Number(e.target.value))} className="w-12 rounded-[14px] border border-line bg-white px-2 py-1 text-xs tabular-nums" title="Max follow-ups" />
-                      <input type="number" min={1} max={30} value={followUpDays} onChange={(e) => setFollowUpDays(Number(e.target.value))} className="w-14 rounded-[14px] border border-line bg-white px-2 py-1 text-xs tabular-nums" title="Days delay" />
-                      <span className="text-xs text-muted">days</span>
+                    <div className="mt-1 text-xs text-muted">Auto-cancels on reply</div>
+                    <div className="mt-1.5 flex items-center gap-1.5">
+                      <input type="number" min={1} max={3} value={maxFollowUps} onChange={(e) => setMaxFollowUps(Number(e.target.value))} aria-label="Max follow-ups" className="w-14 rounded-[12px] border border-line bg-white px-2 py-1 text-xs tabular-nums" title="Max follow-ups" />
+                      <span className="text-xs text-muted">× after</span>
+                      <input type="number" min={1} max={30} value={followUpDays} onChange={(e) => setFollowUpDays(Number(e.target.value))} aria-label="Follow-up delay days" className="w-14 rounded-[12px] border border-line bg-white px-2 py-1 text-xs tabular-nums" title="Days delay" />
+                      <span className="text-xs text-muted">d</span>
                     </div>
                   </div>
                 </div>
@@ -874,12 +732,6 @@ export function SettingsPage({ platforms, profile }: SettingsPageProps) {
                     onChange={setImapSyncEnabled}
                   />
                   <ToggleRow
-                    label="Warm-Up Daily Cap Ramp"
-                    hint="Gradually increase sends to protect sender reputation"
-                    checked={warmupEnabled}
-                    onChange={setWarmupEnabled}
-                  />
-                  <ToggleRow
                     label="Auto-Follow-Up Unanswered Threads"
                     hint="Gently bump quiet applications after delay"
                     checked={followUpEnabled}
@@ -888,13 +740,13 @@ export function SettingsPage({ platforms, profile }: SettingsPageProps) {
                 </div>
               </div>
 
-              {/* Card 3: Smart Targeting & Alerts */}
+              {/* Card 3: Smart Targeting */}
               <div className="ap-card space-y-4 p-5">
                 <div className="flex items-center gap-2.5">
                   <span className="flex h-8 w-8 shrink-0 items-center justify-center rounded-full bg-peach text-link">
                     <SlidersHorizontal className="h-4 w-4" />
                   </span>
-                  <h2 className="text-sm font-semibold text-ink">Smart Targeting &amp; Alerts</h2>
+                  <h2 className="text-sm font-semibold text-ink">Smart Targeting</h2>
                 </div>
 
                 <div className="grid gap-3 lg:grid-cols-12">
@@ -929,32 +781,19 @@ export function SettingsPage({ platforms, profile }: SettingsPageProps) {
 
                 <div className="grid gap-2.5 sm:grid-cols-2">
                   <ToggleRow label="Auto-Pick Best Resume" checked={autoPickResume} onChange={setAutoPickResume} />
-                  <ToggleRow label="Auto-Attach PDF Cover Letter" checked={autoAttachCoverLetter} onChange={setAutoAttachCoverLetter} />
                   <ToggleRow label="Attach Resume PDF" checked={attachResume} onChange={setAttachResume} />
                   <ToggleRow label="AI Message Personalization" checked={useLlmPersonalize} onChange={setUseLlmPersonalize} />
                   <ToggleRow label="Scan Job-Alert Emails" checked={jobAlertImapEnabled} onChange={setJobAlertImapEnabled} />
                 </div>
 
-                {/* Live Alert Status Chips + Expandable Advanced Controls */}
-                <div className="flex flex-wrap items-center justify-between gap-2 border-t border-line pt-3">
-                  <div className="flex flex-wrap items-center gap-2 text-xs font-semibold text-nav">
-                    <span>Instant Alerts:</span>
-                    <span className={`inline-flex items-center gap-1 rounded-full px-2.5 py-0.5 ${hasTelegram ? 'bg-ok text-ok-ink' : 'bg-well text-muted'}`}>
-                      <span className={`h-1.5 w-1.5 rounded-full ${hasTelegram ? 'bg-pri' : 'bg-off'}`} />
-                      Telegram
-                    </span>
-                    <span className={`inline-flex items-center gap-1 rounded-full px-2.5 py-0.5 ${hasWebhook ? 'bg-ok text-ok-ink' : 'bg-well text-muted'}`}>
-                      <span className={`h-1.5 w-1.5 rounded-full ${hasWebhook ? 'bg-pri' : 'bg-off'}`} />
-                      Webhook
-                    </span>
-                  </div>
-
+                {/* Expandable Advanced Controls */}
+                <div className="flex flex-wrap items-center justify-end gap-2 border-t border-line pt-3">
                   <button
                     type="button"
                     onClick={() => setShowAdvancedAutopilot((v) => !v)}
                     className="inline-flex items-center gap-1 text-xs font-semibold text-link hover:underline"
                   >
-                    <span>{showAdvancedAutopilot ? 'Hide' : 'Configure'} Platforms, Boards &amp; Alerts</span>
+                    <span>{showAdvancedAutopilot ? 'Hide' : 'Configure'} Platforms &amp; Boards</span>
                     {showAdvancedAutopilot ? <ChevronUp className="h-3.5 w-3.5" /> : <ChevronDown className="h-3.5 w-3.5" />}
                   </button>
                 </div>
@@ -986,35 +825,15 @@ export function SettingsPage({ platforms, profile }: SettingsPageProps) {
 
                     <div className="grid gap-3 sm:grid-cols-3">
                       <div>
-                        <label className="mb-1 block text-xs font-semibold text-nav">Daily Email Cap</label>
-                        <input type="number" min={1} max={200} value={dailyLimit} onChange={(e) => setDailyLimit(Number(e.target.value))} className="ap-field bg-white" />
+                        <label htmlFor="settings-scroll-depth" className="mb-1 block text-xs font-semibold text-nav">Scroll Depth (0–6)</label>
+                        <input id="settings-scroll-depth" type="number" min={0} max={6} value={maxScrolls} onChange={(e) => setMaxScrolls(Number(e.target.value))} className="ap-field bg-white" />
                       </div>
-                      <div>
-                        <label className="mb-1 block text-xs font-semibold text-nav">Delay Between Emails (sec)</label>
-                        <input type="number" min={0} max={300} value={minDelaySeconds} onChange={(e) => setMinDelaySeconds(Number(e.target.value))} className="ap-field bg-white" />
-                      </div>
-                      <div>
-                        <label className="mb-1 block text-xs font-semibold text-nav">Scroll Depth (0–6)</label>
-                        <input type="number" min={0} max={6} value={maxScrolls} onChange={(e) => setMaxScrolls(Number(e.target.value))} className="ap-field bg-white" />
-                      </div>
-                      <div>
-                        <label className="mb-1 block text-xs font-semibold text-nav">Warm-Up Start Cap</label>
-                        <input type="number" min={1} max={100} value={warmupStartCap} onChange={(e) => setWarmupStartCap(Number(e.target.value))} className="ap-field bg-white" />
-                      </div>
-                      <div>
-                        <label className="mb-1 block text-xs font-semibold text-nav">Warm-Up Step / Day</label>
-                        <input type="number" min={1} max={50} value={warmupStepPerDay} onChange={(e) => setWarmupStepPerDay(Number(e.target.value))} className="ap-field bg-white" />
-                      </div>
-                      <div>
-                        <label className="mb-1 block text-xs font-semibold text-nav">Digest Alert Email</label>
-                        <input type="email" value={digestRecipientEmail} onChange={(e) => setDigestRecipientEmail(e.target.value)} placeholder="Same as SMTP" className="ap-field bg-white" />
+                      <div className="sm:col-span-2">
+                        <label htmlFor="settings-ats-targets" className="mb-1 block text-xs font-semibold text-nav">ATS Board Targets (greenhouse:stripe, lever:postman, ashby:linear)</label>
+                        <input id="settings-ats-targets" type="text" value={atsTargetsText} onChange={(e) => setAtsTargetsText(e.target.value)} placeholder="greenhouse:stripe, ashby:linear" className="ap-field bg-white" />
                       </div>
                       <div className="sm:col-span-3">
-                        <label className="mb-1 block text-xs font-semibold text-nav">ATS Board Targets (greenhouse:stripe, lever:postman, ashby:linear)</label>
-                        <input type="text" value={atsTargetsText} onChange={(e) => setAtsTargetsText(e.target.value)} placeholder="greenhouse:stripe, ashby:linear" className="ap-field bg-white" />
-                      </div>
-                      <div className="sm:col-span-3">
-                        <div className="mb-1 text-xs font-semibold text-nav">Scheduled Public Job Feeds</div>
+                        <div className="mb-1 text-xs font-semibold text-nav">Public Job Feeds</div>
                         <div className="flex flex-wrap gap-1.5">
                           {(['hn_hiring', 'arbeitnow', 'remotive', 'remoteok'] as const).map((feed) => {
                             const active = publicFeedsEnabled.includes(feed);
@@ -1034,37 +853,14 @@ export function SettingsPage({ platforms, profile }: SettingsPageProps) {
                         </div>
                       </div>
                       <div className="sm:col-span-3">
-                        <label className="mb-1 block text-xs font-semibold text-nav">Follow-Up Template (optional)</label>
-                        <textarea rows={2} value={followUpTemplate} onChange={(e) => setFollowUpTemplate(e.target.value)} placeholder="Hi {{greeting}}, gently following up on my application..." className="ap-field bg-white" />
-                      </div>
-                      <div>
-                        <label className="mb-1 block text-xs font-semibold text-nav">
-                          Telegram Bot Token {settings?.hasTelegramBotToken && <span className="font-normal text-link">(saved)</span>}
-                        </label>
-                        <input type="password" value={telegramBotToken} onChange={(e) => setTelegramBotToken(e.target.value)} placeholder={settings?.hasTelegramBotToken ? 'Keep saved' : '123456:ABC...'} className="ap-field bg-white" />
-                      </div>
-                      <div>
-                        <label className="mb-1 block text-xs font-semibold text-nav">Telegram Chat ID</label>
-                        <input type="text" value={telegramChatId} onChange={(e) => setTelegramChatId(e.target.value)} placeholder="987654321" className="ap-field bg-white" />
-                      </div>
-                      <div>
-                        <label className="mb-1 block text-xs font-semibold text-nav">Alert Webhook URL</label>
-                        <input type="url" value={alertWebhookUrl} onChange={(e) => setAlertWebhookUrl(e.target.value)} placeholder="https://ntfy.sh/your-topic" className="ap-field bg-white" />
+                        <label htmlFor="settings-followup-tpl" className="mb-1 block text-xs font-semibold text-nav">Follow-Up Template (optional)</label>
+                        <textarea id="settings-followup-tpl" rows={2} value={followUpTemplate} onChange={(e) => setFollowUpTemplate(e.target.value)} placeholder="Hi {{greeting}}, gently following up on my application..." className="ap-field bg-white" />
                       </div>
                     </div>
                   </div>
                 )}
 
                 <div className="flex flex-wrap justify-end gap-2 pt-1">
-                  <button
-                    type="button"
-                    disabled={testingAlerts}
-                    onClick={() => void handleTestPushAlerts()}
-                    className="ap-btn ap-btn-sm ap-btn-secondary"
-                  >
-                    {testingAlerts && <Loader2 className="h-3.5 w-3.5 animate-spin" />}
-                    <span>Test Push Alerts</span>
-                  </button>
                   <button
                     type="button"
                     disabled={saving}
@@ -1135,11 +931,6 @@ export function SettingsPage({ platforms, profile }: SettingsPageProps) {
             </form>
           )}
 
-          {/* SECTION 4: RESUMES & PROJECTS */}
-          {section === 'resumes' && <ResumesAndProjectsTab onNotice={setNotice} />}
-
-          {/* SECTION 5: REFERRALS & Q&A */}
-          {section === 'referrals' && <ReferralsAndQaTab onNotice={setNotice} />}
         </div>
       </div>
     </div>

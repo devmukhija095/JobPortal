@@ -8,7 +8,6 @@ import {
 import type { DataStoreService } from '../services/data-store.service.js';
 import { isSafePublicHttpUrl } from '../services/discovery.service.js';
 import { getStartOfUtcDayIso } from '../services/email-outreach.service.js';
-import { computeEffectiveDailyCap } from '../services/email-safety.service.js';
 import { inferImapFromSmtpHost } from '../services/imap-sync.service.js';
 import { computeJobMatchScore } from '../services/match-score.service.js';
 import {
@@ -264,18 +263,7 @@ async function buildDashboardSummary(
   });
 
   const savedSessionPlatforms = platforms.filter((p) => p.sessionSaved).map((p) => p.platform);
-  const firstSentAtIso =
-    outreachItems
-      .filter((i) => i.status === 'sent' && i.sentAt)
-      .map((i) => i.sentAt!)
-      .sort()[0] ?? null;
-  const warmup = computeEffectiveDailyCap({
-    dailyLimit: settings.dailyLimit,
-    warmupEnabled: settings.warmupEnabled,
-    warmupStartCap: settings.warmupStartCap,
-    warmupStepPerDay: settings.warmupStepPerDay,
-    firstSentAtIso,
-  });
+  const effectiveDailyLimit = Math.max(1, settings.dailyLimit || 10);
 
   return {
     kpis: {
@@ -291,7 +279,7 @@ async function buildDashboardSummary(
       phoneLeadsCount: phoneLeads.length,
       phoneLeadsNew: phoneLeads.filter((l) => l.status === 'new').length,
       sentToday,
-      dailyLimit: warmup.effectiveCap,
+      dailyLimit: effectiveDailyLimit,
     },
     byDate,
     reports,
@@ -324,7 +312,7 @@ async function buildDashboardSummary(
       warmupEnabled: settings.warmupEnabled,
       warmupStartCap: settings.warmupStartCap,
       warmupStepPerDay: settings.warmupStepPerDay,
-      effectiveDailyLimit: warmup.effectiveCap,
+      effectiveDailyLimit,
       sendWindowEnabled: settings.sendWindowEnabled,
       sendWindowStartHour: settings.sendWindowStartHour,
       sendWindowStartMinute: settings.sendWindowStartMinute,

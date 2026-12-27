@@ -1,6 +1,5 @@
 import crypto from 'node:crypto';
 import os from 'node:os';
-import { dispatchAllPushAlerts } from './alert-notifier.service.js';
 import type { BrowserAgentService } from './browser-agent.service.js';
 import { DEFAULT_AUTOMATION_TIMEZONE } from './data-store.helpers.js';
 import type { DataStoreService } from './data-store.service.js';
@@ -533,20 +532,6 @@ export class AutomationSchedulerService {
     return batch;
   }
 
-  private async maybeSendDigest(user: AuthUser, report: AutomationRunReport): Promise<void> {
-    try {
-      const decrypted = await this.store.getDecryptedEmailOutreachSettings(user.id, user.email);
-      await dispatchAllPushAlerts({
-        settings: decrypted,
-        report,
-        transportFactory: this.transportFactory,
-        fetchFn: this.fetchFn,
-      });
-    } catch (err) {
-      console.error(`[ApplyPilot alerts] user=${user.id} error:`, err);
-    }
-  }
-
   private async collectTodayPhoneLeads(
     userId: string,
     dateKey: string,
@@ -613,9 +598,6 @@ export class AutomationSchedulerService {
         },
         user.email,
       );
-      if (paused) {
-        await this.maybeSendDigest(user, report);
-      }
       return { report };
     } finally {
       this.inFlightUsers.delete(user.id);
@@ -680,7 +662,6 @@ export class AutomationSchedulerService {
         },
         user.email,
       );
-      await this.maybeSendDigest(user, report);
       return { report };
     } finally {
       this.inFlightUsers.delete(user.id);
@@ -749,7 +730,6 @@ export class AutomationSchedulerService {
         },
         user.email,
       );
-      await this.maybeSendDigest(user, report);
       return { report };
     } finally {
       this.inFlightUsers.delete(user.id);

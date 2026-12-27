@@ -30,6 +30,7 @@ import {
 } from 'react';
 import { Link } from 'react-router-dom';
 import { api } from '../api/client';
+import { ProfileLibrarySection } from '../components/ProfileLibrarySection';
 import { springs } from '../lib/motion-tokens';
 import { normalizeSkillList, splitDelimitedOutsideParens } from '../lib/ui-format';
 import type { CandidateProfile, CandidateProject } from '../types';
@@ -804,6 +805,9 @@ export function ProfilePage({
           </div>
         </div>
       </div>
+
+      {/* Multi-Resume Variants & Projects Library (moved from Settings) */}
+      <ProfileLibrarySection />
 
       {/* Slide-Over Full Profile Editor Drawer */}
       <div

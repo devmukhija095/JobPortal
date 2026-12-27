@@ -6,7 +6,7 @@ process.on('unhandledRejection', (reason) => {
 });
 
 async function main() {
-  const { app, store } = await buildApp({ enableScheduler: true });
+  const { app, store } = await buildApp();
   await app.listen({ port: env.PORT, host: '0.0.0.0' });
   app.log.info(`ApplyPilot API listening on http://localhost:${env.PORT} (mode: ${store.mode})`);
 }

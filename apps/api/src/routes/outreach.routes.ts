@@ -15,7 +15,6 @@ import {
   verifySmtpSettings,
   type MailTransportFactory,
 } from '../services/email-outreach.service.js';
-import { sendDigestAlertEmail } from '../services/digest-alert.service.js';
 import { isSafePublicHttpUrl } from '../services/discovery.service.js';
 import type { MxResolver } from '../services/email-safety.service.js';
 import {
@@ -409,51 +408,6 @@ export function registerOutreachRoutes(
     });
     const items = await store.listEmailOutreachItems(req.authUser!.id);
     return { ...result, items };
-  });
-
-  app.post('/api/outreach/digest/test', { preHandler: [requireAuth] }, async (req, reply) => {
-    const [settings, reports] = await Promise.all([
-      store.getDecryptedEmailOutreachSettings(req.authUser!.id, req.authUser!.email),
-      store.listAutomationRunReports(req.authUser!.id, 1),
-    ]);
-    if (!settings.isConfigured) {
-      return reply.code(400).send({
-        sent: false,
-        recipient: '',
-        message: 'Configure and save your SMTP email account first.',
-      });
-    }
-    const todayKey = new Date().toISOString().slice(0, 10);
-    const report = reports[0] ?? {
-      id: 'sample-digest',
-      userId: req.authUser!.id,
-      runDate: todayKey,
-      triggerType: 'manual_full' as const,
-      phase: 'completed' as const,
-      startedAt: new Date().toISOString(),
-      finishedAt: new Date().toISOString(),
-      scanKeywords: settings.automationKeywords,
-      platformsScanned: settings.automationPlatforms,
-      emailsFound: 0,
-      draftsAdded: 0,
-      phoneLeadsSaved: 0,
-      duplicatesSkipped: 0,
-      appliedCount: 0,
-      failedCount: 0,
-      skippedCount: 0,
-      dailyCapHit: false,
-      appliedCompanies: [],
-      notAppliedItems: [],
-      gateNotes: [],
-      summary: 'Sample morning digest alert confirming your ApplyPilot email alerts are connected.',
-    };
-    const result = await sendDigestAlertEmail({
-      settings,
-      report,
-      transportFactory,
-      force: true,
-    });
-    return result;
   });
 
   // ---- Phone-only Hiring Leads ----

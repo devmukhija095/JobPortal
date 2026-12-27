@@ -2,10 +2,7 @@ import type { FastifyInstance } from 'fastify';
 import path from 'node:path';
 import { z } from 'zod';
 import { createAuthGuard } from '../middleware/auth.middleware.js';
-import { dispatchAllPushAlerts } from '../services/alert-notifier.service.js';
-import { buildDailyActionSheet, buildWeeklyAnalytics } from '../services/analytics.service.js';
 import type { AutomationSchedulerService } from '../services/automation-scheduler.service.js';
-import { buildCoverLetterText, generateSimplePdfBuffer } from '../services/cover-letter-pdf.service.js';
 import type { DataStoreService } from '../services/data-store.service.js';
 import {
   checkJobLinkHealth,
@@ -17,19 +14,12 @@ import { createNodemailerTransport, type MailTransportFactory } from '../service
 import { verifyEmailPreflight, type MxResolver } from '../services/email-safety.service.js';
 import { syncJobAlertEmails, type ImapClientFactory } from '../services/imap-sync.service.js';
 import { draftAndStoreLeads, runFollowUpBatch } from '../services/outreach-runner.js';
-import { generateUniversalQaAndPitches } from '../services/qa-pitch.service.js';
-import {
-  buildReferralDmDraft,
-  findReferralMatches,
-  parseLinkedInConnectionsCsv,
-} from '../services/referral.service.js';
-import {
-  buildInterviewCalendarIcs,
-  buildInterviewPrepSheet,
-} from '../services/reply-intelligence.service.js';
-import { pickRelevantProjects } from '../services/whatsapp-projects.service.js';
 
 const ALLOWED_RESUME_EXTENSIONS = new Set(['.pdf', '.doc', '.docx', '.txt']);
+
+function sanitizeDownloadFilename(name: string): string {
+  return name.replace(/[^a-zA-Z0-9._-]+/g, '_').slice(0, 120) || 'download';
+}
 
 const ProjectSchema = z.object({
   name: z.string().trim().min(1).max(120),
@@ -70,25 +60,10 @@ const VerifyEmailSchema = z.object({
   email: z.string().trim().min(3).max(200),
 });
 
-const QaGenerateSchema = z.object({
-  company: z.string().trim().max(120).optional().default(''),
-  role: z.string().trim().max(120).optional().default(''),
-  jobDescription: z.string().trim().max(4000).optional().default(''),
-  saveToMemory: z.boolean().optional().default(false),
-});
-
-const ReferralsImportSchema = z.object({
-  csv: z.string().min(10).max(1_000_000),
-});
-
 const FollowUpsRunSchema = z.object({
   force: z.boolean().optional().default(false),
   skipDelay: z.boolean().optional().default(false),
 });
-
-function sanitizeDownloadFilename(name: string): string {
-  return name.replace(/[^a-zA-Z0-9._-]+/g, '_').slice(0, 120) || 'document.pdf';
-}
 
 export function registerPowerRoutes(
   app: FastifyInstance,
@@ -236,47 +211,6 @@ export function registerPowerRoutes(
       return reply.code(404).send({ error: 'Project not found.' });
     }
     return { deleted: true };
-  });
-
-  // ---- Auto Cover Letter PDF Download ----
-
-  app.post('/api/outreach/items/:id/cover-letter', { preHandler: [requireAuth] }, async (req, reply) => {
-    const { id } = req.params as { id: string };
-    const item = await store.getEmailOutreachItem(req.authUser!.id, id);
-    if (!item) {
-      return reply.code(404).send({ error: 'Outreach item not found.' });
-    }
-    const [profile, projects] = await Promise.all([
-      store.getProfile(req.authUser!),
-      store.listCandidateProjects(req.authUser!.id),
-    ]);
-    const matchedSkills = item.matchReasons
-      .find((r) => r.startsWith('Skills matched:'))
-      ?.replace('Skills matched:', '')
-      .split(',')
-      .map((s) => s.trim())
-      .filter(Boolean);
-    const relevantProjects = pickRelevantProjects({
-      projects,
-      jobText: `${item.role} ${item.company} ${item.sourceSnippet}`,
-      limit: 2,
-    });
-    const cl = buildCoverLetterText({
-      profile,
-      company: item.company,
-      role: item.role,
-      location: item.location,
-      recipientName: item.recipientName,
-      matchedSkills,
-      projects: relevantProjects,
-    });
-    const pdfBuf = generateSimplePdfBuffer({ title: cl.title, body: cl.body });
-    reply.header('Content-Type', 'application/pdf');
-    reply.header(
-      'Content-Disposition',
-      `attachment; filename="${sanitizeDownloadFilename(cl.filename)}"`,
-    );
-    return reply.send(pdfBuf);
   });
 
   // ---- CAPTCHA-Free Discovery Suite ----
@@ -499,197 +433,5 @@ export function registerPowerRoutes(
       draftedCount,
       message: result.message,
     };
-  });
-
-  // ---- Tier 3 #9: Universal Q&A Memory + Project Pitch ----
-
-  app.post('/api/qa/generate', { preHandler: [requireAuth] }, async (req, reply) => {
-    const parsed = QaGenerateSchema.safeParse(req.body ?? {});
-    if (!parsed.success) {
-      return reply.code(400).send({ error: 'Invalid Q&A generation payload.' });
-    }
-    const [profile, projects] = await Promise.all([
-      store.getProfile(req.authUser!),
-      store.listCandidateProjects(req.authUser!.id),
-    ]);
-    const items = generateUniversalQaAndPitches({
-      profile,
-      projects,
-      company: parsed.data.company,
-      role: parsed.data.role,
-      jobDescription: parsed.data.jobDescription,
-    });
-    let savedCount = 0;
-    if (parsed.data.saveToMemory) {
-      for (const qa of items) {
-        await store.upsertTrainedAnswer(req.authUser!.id, {
-          questionPattern: qa.questionPattern,
-          answer: qa.answer,
-          category: qa.category,
-          matchMode: 'contains',
-          platformScope: 'global',
-        });
-        savedCount++;
-      }
-    }
-    return { items, savedCount };
-  });
-
-  // ---- Tier 3 #10: Weekly Analytics & Response-Rate Optimization ----
-
-  app.get('/api/analytics/weekly', { preHandler: [requireAuth] }, async (req) => {
-    const rawDays = Number((req.query as { days?: string }).days ?? 7);
-    const days = Number.isFinite(rawDays) ? Math.max(1, Math.min(90, Math.round(rawDays))) : 7;
-    const items = await store.listEmailOutreachItems(req.authUser!.id);
-    return buildWeeklyAnalytics({ items, days });
-  });
-
-  // ---- Post-Apply: Auto-Saved "Call Recall" Snapshot Search ----
-
-  app.get('/api/recall', { preHandler: [requireAuth] }, async (req) => {
-    const q = String((req.query as { q?: string }).q ?? '');
-    const snapshots = await store.listCallRecallSnapshots(req.authUser!.id, q);
-    return { snapshots };
-  });
-
-  // ---- Post-Apply: Interview Invite -> .ics & 1-Page Prep Sheet ----
-
-  app.get('/api/interviews/:id/calendar.ics', { preHandler: [requireAuth] }, async (req, reply) => {
-    const { id } = req.params as { id: string };
-    const item = await store.getEmailOutreachItem(req.authUser!.id, id);
-    if (!item) {
-      return reply.code(404).send({ error: 'Application not found.' });
-    }
-    const ics = buildInterviewCalendarIcs({
-      id: item.id,
-      company: item.company,
-      role: item.role,
-      recruiterEmail: item.recipientEmail,
-      startIso: item.interviewAt,
-      meetingUrl: item.meetingUrl,
-      notes: item.replySnippet,
-    });
-    const safeName = sanitizeDownloadFilename(`interview_${item.company || 'call'}.ics`);
-    reply.header('Content-Type', 'text/calendar; charset=utf-8');
-    reply.header('Content-Disposition', `attachment; filename="${safeName}"`);
-    return reply.send(ics);
-  });
-
-  app.get('/api/interviews/:id/prep', { preHandler: [requireAuth] }, async (req, reply) => {
-    const { id } = req.params as { id: string };
-    const item = await store.getEmailOutreachItem(req.authUser!.id, id);
-    if (!item) {
-      return reply.code(404).send({ error: 'Application not found.' });
-    }
-    const profile = await store.getProfile(req.authUser!);
-    return { prep: buildInterviewPrepSheet({ item, profile }) };
-  });
-
-  // ---- Post-Apply: Referral-First Checker (LinkedIn Connections.csv) ----
-
-  app.get('/api/referrals', { preHandler: [requireAuth] }, async (req) => {
-    const connections = await store.listLinkedInConnections(req.authUser!.id);
-    return { count: connections.length, connections: connections.slice(0, 200) };
-  });
-
-  app.post('/api/referrals/import', { preHandler: [requireAuth] }, async (req, reply) => {
-    const parsed = ReferralsImportSchema.safeParse(req.body ?? {});
-    if (!parsed.success) {
-      return reply.code(400).send({ error: 'Paste your LinkedIn Connections.csv content.' });
-    }
-    const parsedRows = parseLinkedInConnectionsCsv(parsed.data.csv);
-    if (parsedRows.length === 0) {
-      return reply
-        .code(400)
-        .send({ error: 'No valid LinkedIn connection rows found (expected First Name, Company headers).' });
-    }
-    const importedCount = await store.replaceLinkedInConnections(req.authUser!.id, parsedRows);
-    return { importedCount };
-  });
-
-  app.get('/api/referrals/match', { preHandler: [requireAuth] }, async (req, reply) => {
-    const query = req.query as { company?: string; role?: string; jobUrl?: string };
-    const company = String(query.company ?? '').trim();
-    if (!company) {
-      return reply.code(400).send({ error: 'Provide a company query parameter.' });
-    }
-    const [connections, profile] = await Promise.all([
-      store.listLinkedInConnections(req.authUser!.id),
-      store.getProfile(req.authUser!),
-    ]);
-    const matches = findReferralMatches({ connections, company }).slice(0, 10);
-    return {
-      company,
-      matches: matches.map((connection) => ({
-        connection,
-        dmDraft: buildReferralDmDraft({
-          connection,
-          company,
-          role: query.role,
-          jobUrl: query.jobUrl,
-          profile,
-        }),
-      })),
-    };
-  });
-
-  // ---- Post-Apply: 5-Minute "Only Human Needed" Daily Action Sheet ----
-
-  app.get('/api/action-sheet', { preHandler: [requireAuth] }, async (req) => {
-    const [profile, outreachItems, phoneLeads, latestReports, connections] = await Promise.all([
-      store.getProfile(req.authUser!),
-      store.listEmailOutreachItems(req.authUser!.id),
-      store.listPhoneOutreachLeads(req.authUser!.id),
-      store.listAutomationRunReports(req.authUser!.id, 5),
-      store.listLinkedInConnections(req.authUser!.id),
-    ]);
-    return buildDailyActionSheet({
-      profile,
-      outreachItems,
-      phoneLeads,
-      latestReports,
-      connections,
-    });
-  });
-
-  // ---- Instant Push Alert Test (Telegram / Webhook / Email) ----
-
-  app.post('/api/alerts/test', { preHandler: [requireAuth] }, async (req) => {
-    const [settings, reports] = await Promise.all([
-      store.getDecryptedEmailOutreachSettings(req.authUser!.id, req.authUser!.email),
-      store.listAutomationRunReports(req.authUser!.id, 1),
-    ]);
-    const report = reports[0] ?? {
-      id: 'alert-test',
-      userId: req.authUser!.id,
-      runDate: new Date().toISOString().slice(0, 10),
-      triggerType: 'manual_full' as const,
-      phase: 'completed' as const,
-      startedAt: new Date().toISOString(),
-      finishedAt: new Date().toISOString(),
-      scanKeywords: [],
-      platformsScanned: [],
-      emailsFound: 0,
-      draftsAdded: 0,
-      phoneLeadsSaved: 0,
-      duplicatesSkipped: 0,
-      appliedCount: 0,
-      failedCount: 0,
-      skippedCount: 0,
-      dailyCapHit: false,
-      appliedCompanies: [],
-      notAppliedItems: [],
-      gateNotes: [],
-      summary: 'Test alert from ApplyPilot confirming your push notification channels.',
-    };
-    const results = await dispatchAllPushAlerts({
-      settings,
-      report,
-      transportFactory,
-      fetchFn: options.fetchFn,
-      customTitle: 'ApplyPilot Test Alert',
-      customText: 'ApplyPilot push alerts are connected and working properly.',
-    });
-    return { ok: results.email || results.telegram || results.webhook, results };
   });
 }
