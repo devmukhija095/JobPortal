@@ -163,7 +163,7 @@ export const PLATFORM_REGISTRY: Record<PlatformName, PlatformAdapter> = {
     supportsLogin: true,
     buildSearchUrl: (query) => {
       const slug = slugify(query);
-      return slug ? `https://wellfound.com/role/l/${slug}` : 'https://wellfound.com/jobs';
+      return slug ? `https://wellfound.com/role/${slug}` : 'https://wellfound.com/jobs';
     },
     extraction: {
       cardSelectors: [
@@ -336,7 +336,7 @@ export const PLATFORM_REGISTRY: Record<PlatformName, PlatformAdapter> = {
     buildSearchUrl: (query, location) => {
       const params = new URLSearchParams({ query });
       if (location.trim()) params.set('locations', location.trim());
-      return `https://www.foundit.in/seeker/jobs?${params.toString()}`;
+      return `https://www.foundit.in/srp/results?${params.toString()}`;
     },
     extraction: {
       cardSelectors: ['.card-apply-content', '.srpResultCardContainer', '[data-job-id]'],
@@ -371,8 +371,8 @@ export const PLATFORM_REGISTRY: Record<PlatformName, PlatformAdapter> = {
     buildSearchUrl: (query, location) => {
       const slug = slugify(query);
       const loc = slugify(location);
-      if (slug && loc) return `https://www.hirist.tech/${slug}-jobs-in-${loc}`;
-      if (slug) return `https://www.hirist.tech/${slug}-jobs`;
+      if (slug && loc) return `https://www.hirist.tech/k/${slug}-jobs-in-${loc}`;
+      if (slug) return `https://www.hirist.tech/k/${slug}-jobs`;
       return 'https://www.hirist.tech/';
     },
     extraction: {
@@ -413,7 +413,13 @@ export const PLATFORM_REGISTRY: Record<PlatformName, PlatformAdapter> = {
       cardSelectors: ['li[data-test="jobListing"]', '.JobsList_jobListItem__wjTHv', '[data-jobid]'],
       linkSelectors: ['a[data-test="job-link"]', 'a[href*="/job-listing/"]'],
       titleSelectors: ['a[data-test="job-link"]', '[data-test="job-title"]'],
-      companySelectors: ['.EmployerProfile_compactEmployerName__LE242', '[data-test="employer-short-name"]'],
+      companySelectors: [
+        '.EmployerProfile_compactEmployerName__LE242',
+        '[class*="EmployerProfile"]',
+        '[class*="employerName"]',
+        '[class*="employer"]',
+        '[data-test="employer-short-name"]',
+      ],
       locationSelectors: ['[data-test="emp-location"]', '.JobCard_location__rCz3x'],
       salarySelectors: ['[data-test="detailSalary"]', '.JobCard_salaryEstimate__arV5J'],
       recruiterSelectors: [],
@@ -446,7 +452,7 @@ export const PLATFORM_REGISTRY: Record<PlatformName, PlatformAdapter> = {
     },
     extraction: {
       cardSelectors: ['.directory-list .job-listing', '.jobs-list > div', '[data-job-id]'],
-      linkSelectors: ['a[href*="/jobs/"]', 'a[href*="/companies/"]'],
+      linkSelectors: ['a[href*="/jobs/"]'],
       titleSelectors: ['a[href*="/jobs/"]', '.job-name', 'h3'],
       companySelectors: ['.company-name', 'a[href*="/companies/"]'],
       locationSelectors: ['.job-details', '.location'],
@@ -505,9 +511,9 @@ export const PLATFORM_REGISTRY: Record<PlatformName, PlatformAdapter> = {
     supportsSearch: true,
     supportsLogin: true,
     buildSearchUrl: (query) => {
-      const clean = query.trim();
-      if (!clean) return 'https://www.iimjobs.com/';
-      return `https://www.iimjobs.com/candidate/job-search?search=${encodeURIComponent(clean)}`;
+      const slug = slugify(query);
+      if (!slug) return 'https://www.iimjobs.com/';
+      return `https://www.iimjobs.com/k/${slug}-jobs`;
     },
     extraction: {
       cardSelectors: ['.jobRow', '.job-card', '[data-job-id]', '.list-group-item'],

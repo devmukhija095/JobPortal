@@ -294,6 +294,13 @@ export interface AgentBatchQueueState {
   parallelWorkers?: AgentBatchWorkerStatus[];
 }
 
+export interface AgentFilledReviewItem {
+  label: string;
+  value: string;
+  source: 'profile' | 'trained' | 'ai' | 'prefilled' | 'resume';
+  exact: boolean;
+}
+
 export interface AgentSessionSnapshot {
   platform: PlatformName;
   platformName: string;
@@ -317,6 +324,7 @@ export interface AgentSessionSnapshot {
   lastControlsCount: number;
   extractedCount: number;
   batchQueue?: AgentBatchQueueState | null;
+  filledReview?: AgentFilledReviewItem[];
   latestFrame: string | null;
 }
 

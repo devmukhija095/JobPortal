@@ -339,7 +339,29 @@ export function parseResumeDeterministically(
   const genericUrls = Array.from(fullJoined.matchAll(/https?:\/\/[a-zA-Z0-9.-]+\.[a-zA-Z]{2,}(?:\/[^\s)\]]*)?/gi))
     .map((m) => normalizeUrl(m[0]))
     .filter((u) => !/(linkedin\.com|github\.com|mailto:|w3\.org|schemas\.)/i.test(u));
-  if (genericUrls[0]) out.portfolioUrl = genericUrls[0];
+  if (genericUrls[0]) {
+    out.portfolioUrl = genericUrls[0];
+  } else {
+    const headerLines = lines.slice(0, 8).join('\n');
+    const bareCandidates = Array.from(
+      headerLines.matchAll(
+        /(?<![@\w.-])(?:www\.)?[a-z0-9][a-z0-9-]{2,}(?:\.[a-z0-9-]+)*\.(?:dev|io|me|app|site|xyz|tech|studio|design|ai|co|com|in|org|net)(?:\/[^\s|,)]*)?(?!\w|@)/g,
+      ),
+    );
+    for (const m of bareCandidates) {
+      const raw = (m[0] || '').trim().replace(/[.,;]+$/, '');
+      if (!raw) continue;
+      if (
+        /(linkedin\.com|github\.com|gmail\.com|yahoo\.com|outlook\.com|hotmail\.com|icloud\.com|proton\.me|example\.com|w3\.org|schemas\.|node\.js|next\.js|react\.js|vue\.js|express\.js|^(?:b|m)\.tech$|^(?:b|m)\.com$|^(?:b|m)\.sc$)/i.test(
+          raw,
+        )
+      ) {
+        continue;
+      }
+      out.portfolioUrl = normalizeUrl(raw);
+      break;
+    }
+  }
 
   // 2. Candidate Name (handles either standalone header or "Full Name  email@domain.com | +91...")
   for (const line of lines.slice(0, 6)) {
@@ -460,17 +482,35 @@ export function parseResumeDeterministically(
     out.currentCompany = cleanLine(companyLineMatch[1]);
   } else if (sections.experience && sections.experience.length > 0) {
     const firstExpLine = cleanLine(sections.experience[0] || '');
+    const expFirstFew = sections.experience.slice(0, 4).join(' | ');
+    const isLikelyRole = (s: string) =>
+      /\b(engineer|developer|architect|designer|analyst|specialist|intern|manager|lead|consultant|programmer|sde|sdet|qa|tester)\b/i.test(s);
+    const isDateLike = (s: string) =>
+      /^(?:jan|feb|mar|apr|may|jun|jul|aug|sep|sept|oct|nov|dec|20\d{2}|19\d{2}|present|current)\b/i.test(s.trim());
+    const cleanCompanyPart = (s: string) =>
+      cleanLine(
+        s
+          .replace(/\s*\(?\b(?:jan|feb|mar|apr|may|jun|jul|aug|sep|sept|oct|nov|dec)\b.*$/i, '')
+          .replace(/\s*\(?\b20\d{2}\s*[-–].*$/i, '')
+          .trim(),
+      );
+
+    // Layout A: "Job Title, Company, City" / "Job Title | Company | City" / "Job Title - Company - City"
+    const delimParts = firstExpLine
+      .split(/\s*(?:[|•·]|\s+[-–—]\s+|,)\s*/)
+      .map((p) => cleanCompanyPart(p))
+      .filter((p) => p.length >= 2 && !isDateLike(p));
+    const atMatch = expFirstFew.match(/(?:^|\s)(?:at\s+|@\s*)([A-Z][A-Za-z0-9&.,\s]{2,40})/);
     const dateSpanMatch = firstExpLine.match(
       /^(.+?)\s+(?:Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Sept|Oct|Nov|Dec|20\d{2})\b/i,
     );
-    if (dateSpanMatch?.[1] && !/\b(at|@)\b/i.test(dateSpanMatch[1]) && dateSpanMatch[1].length <= 50) {
+
+    if (atMatch?.[1]) {
+      out.currentCompany = cleanLine(atMatch[1].split(/[|(•·\-\d]/)[0] || '');
+    } else if (delimParts.length >= 2 && isLikelyRole(delimParts[0]!) && !isLikelyRole(delimParts[1]!)) {
+      out.currentCompany = cleanLine(delimParts[1]!);
+    } else if (dateSpanMatch?.[1] && !/\b(at|@)\b/i.test(dateSpanMatch[1]) && dateSpanMatch[1].length <= 50) {
       out.currentCompany = cleanLine(dateSpanMatch[1]);
-    } else {
-      const expFirstFew = sections.experience.slice(0, 4).join(' | ');
-      const atMatch = expFirstFew.match(/\b(?:at|@)\s+([A-Z][A-Za-z0-9&.,\s]{2,40})/);
-      if (atMatch?.[1]) {
-        out.currentCompany = cleanLine(atMatch[1].split(/[|(•·\-\d]/)[0] || '');
-      }
     }
   }
 

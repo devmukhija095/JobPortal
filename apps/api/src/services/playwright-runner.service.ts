@@ -20,6 +20,7 @@ import type {
 import { hasApplicationConfirmationText } from './browser-agent.service.js';
 import { checkManualCaptchaCleared, detectPortalGate } from './captcha-detector.js';
 import type { DataStoreService, PortalStorageState } from './data-store.service.js';
+import { executeSharedPortalSearch, type SearchBlockReason } from './job-search.service.js';
 import { getPlatformAdapter } from './platform-registry.js';
 
 interface Waiter {
@@ -50,8 +51,9 @@ interface LoginBrowserSession {
 }
 
 export interface SearchJobsResult {
-  blocked: 'captcha' | 'login' | null;
+  blocked: SearchBlockReason;
   message: string;
+  droppedCount?: number;
   jobs: Array<{
     platform: PlatformName;
     title: string;
@@ -410,162 +412,32 @@ export class PlaywrightRunnerService {
     const page = await context.newPage();
 
     try {
-      const searchUrl = adapter.buildSearchUrl(query, location);
+      const result = await executeSharedPortalSearch({
+        page,
+        adapter,
+        query,
+        location,
+        maxResults,
+      });
 
-      await page.goto(searchUrl, { waitUntil: 'domcontentloaded', timeout: 60_000 });
-      await page.waitForTimeout(2500);
-
-      const gate = await detectPortalGate(page);
-      if (gate.kind === 'captcha') {
-        return {
-          blocked: 'captcha',
-          message:
-            'CAPTCHA / verification detected on the search page. Complete it manually in the browser or import job URLs via CSV/manual add.',
-          jobs: [],
-        };
+      if (!result.blocked || result.blocked === 'no_jobs') {
+        await this.saveContextStorageState(context, user, platform).catch(() => undefined);
       }
-      if (gate.kind === 'login') {
-        return {
-          blocked: 'login',
-          message:
-            `Portal requested login before showing results on ${adapter.name}. Click "Open ${adapter.name} Login" first, sign in, and save your session.`,
-          jobs: [],
-        };
-      }
-
-      const extracted = await page.evaluate(
-        ({ cfg, limit }) => {
-          const items: Array<{
-            title: string;
-            company: string;
-            location: string;
-            salary: string;
-            recruiterContact: string;
-            jobUrl: string;
-            externalId: string;
-          }> = [];
-          const seen = new Set<string>();
-
-          const cardSelector = cfg.cardSelectors.join(', ');
-          const cards = cardSelector ? Array.from(document.querySelectorAll(cardSelector)) : [];
-
-          for (const card of cards) {
-            if (items.length >= limit) break;
-            let link: HTMLAnchorElement | null = null;
-            for (const sel of cfg.linkSelectors) {
-              const candidate = card.querySelector(sel) as HTMLAnchorElement | null;
-              if (candidate?.href) {
-                link = candidate;
-                break;
-              }
-            }
-            const href = link?.href ?? '';
-            if (!href || seen.has(href)) continue;
-            seen.add(href);
-
-            let title = '';
-            for (const sel of cfg.titleSelectors) {
-              const txt = card.querySelector(sel)?.textContent?.replace(/\s+/g, ' ').trim() ?? '';
-              if (txt) {
-                title = txt;
-                break;
-              }
-            }
-            title = title || link?.textContent?.replace(/\s+/g, ' ').trim() || '';
-            if (!title) continue;
-
-            let company = '';
-            for (const sel of cfg.companySelectors) {
-              const txt = card.querySelector(sel)?.textContent?.replace(/\s+/g, ' ').trim() ?? '';
-              if (txt) {
-                company = txt;
-                break;
-              }
-            }
-
-            let loc = '';
-            for (const sel of cfg.locationSelectors) {
-              const txt = card.querySelector(sel)?.textContent?.replace(/\s+/g, ' ').trim() ?? '';
-              if (txt) {
-                loc = txt;
-                break;
-              }
-            }
-
-            let salary = '';
-            for (const sel of cfg.salarySelectors) {
-              const txt = card.querySelector(sel)?.textContent?.replace(/\s+/g, ' ').trim() ?? '';
-              if (txt) {
-                salary = txt;
-                break;
-              }
-            }
-
-            let recruiterContact = '';
-            for (const sel of cfg.recruiterSelectors) {
-              const txt = card.querySelector(sel)?.textContent?.replace(/\s+/g, ' ').trim() ?? '';
-              if (txt) {
-                recruiterContact = txt;
-                break;
-              }
-            }
-
-            const externalId =
-              card.getAttribute('data-job-id') ??
-              card.getAttribute('data-jk') ??
-              card.getAttribute('data-occludable-job-id') ??
-              card.getAttribute('data-jobid') ??
-              link?.getAttribute('data-jk') ??
-              '';
-
-            items.push({
-              title,
-              company,
-              location: loc,
-              salary,
-              recruiterContact,
-              jobUrl: href,
-              externalId,
-            });
-          }
-
-          // Fallback: scan visible anchors matching the platform's job URL pattern
-          if (items.length === 0 && cfg.fallbackHrefPattern) {
-            const anchors = Array.from(
-              document.querySelectorAll(`a[href*="${cfg.fallbackHrefPattern}"]`),
-            ) as HTMLAnchorElement[];
-            for (const anchor of anchors) {
-              if (items.length >= limit) break;
-              const href = anchor.href;
-              const title = anchor.textContent?.replace(/\s+/g, ' ').trim() ?? '';
-              if (!href || !title || title.length < 3 || seen.has(href)) continue;
-              seen.add(href);
-              items.push({
-                title,
-                company: '',
-                location: '',
-                salary: '',
-                recruiterContact: '',
-                jobUrl: href,
-                externalId: '',
-              });
-            }
-          }
-
-          return items;
-        },
-        { cfg: adapter.extraction, limit: maxResults },
-      );
-
-      await this.saveContextStorageState(context, user, platform);
 
       return {
-        blocked: null,
-        message:
-          extracted.length > 0
-            ? `Found ${extracted.length} visible job openings on ${adapter.name}.`
-            : `No visible job cards matched on ${adapter.name}. Try signing in via "Open ${adapter.name} Login" first, or paste job URLs / import CSV.`,
-        jobs: extracted.map((item) => ({ platform, ...item })),
+        blocked: result.blocked,
+        message: result.message,
+        droppedCount: result.droppedCount,
+        jobs: result.jobs.map((item) => ({
+          platform,
+          title: item.title,
+          company: item.company,
+          location: item.location,
+          salary: item.salary,
+          recruiterContact: item.recruiterContact ?? '',
+          jobUrl: item.jobUrl,
+          externalId: item.externalId ?? '',
+        })),
       };
     } finally {
       await browser.close().catch(() => undefined);

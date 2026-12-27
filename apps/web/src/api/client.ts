@@ -198,8 +198,9 @@ export const api = {
     payload: { query: string; location?: string; maxResults?: number },
   ) =>
     request<{
-      blocked: 'captcha' | 'login' | null;
+      blocked: 'captcha' | 'login' | 'blocked' | 'redirect_error' | 'site_changed' | 'no_jobs' | null;
       message: string;
+      droppedCount?: number;
       foundCount: number;
       importedCount: number;
     }>(`/api/platforms/${platform}/search-jobs`, {
@@ -245,47 +246,8 @@ export const api = {
 
   runnerStatus: () => request<RunnerStateSnapshot>('/api/runner/status'),
 
-  startRun: (payload: {
-    platform: PlatformName;
-    jobIds: string[];
-    pauseBeforeSubmit: boolean;
-    delaySeconds: number;
-  }) =>
-    request<RunnerStateSnapshot>('/api/runner/start', {
-      method: 'POST',
-      body: JSON.stringify(payload),
-    }),
-
-  resumeRun: () => request<{ resumed: boolean }>('/api/runner/resume', { method: 'POST' }),
-  skipJob: () => request<{ skipped: boolean }>('/api/runner/skip', { method: 'POST' }),
-  stopRun: () => request<{ stopped: boolean }>('/api/runner/stop', { method: 'POST' }),
-
-  subscribeRunnerEvents: (onState: (snapshot: RunnerStateSnapshot) => void): (() => void) => {
-    const session = getStoredSession();
-    if (!session?.accessToken) return () => undefined;
-    let es: EventSource | null = null;
-    let closed = false;
-    const timer = window.setTimeout(() => {
-      if (closed) return;
-      es = new EventSource(
-        `/api/runner/events?token=${encodeURIComponent(session.accessToken)}`,
-      );
-      es.addEventListener('state', (evt) => {
-        try {
-          const parsed = JSON.parse((evt as MessageEvent<string>).data) as RunnerStateSnapshot;
-          onState(parsed);
-        } catch {
-          // ignore malformed chunk
-        }
-      });
-    }, 40);
-    return () => {
-      closed = true;
-      window.clearTimeout(timer);
-      es?.close();
-      es = null;
-    };
-  },
+  agentActiveRuns: () =>
+    request<{ runs: Array<Omit<AgentSessionSnapshot, 'latestFrame'>> }>('/api/agent/runs'),
 
   agentStart: (platform: PlatformName, url?: string) =>
     request<{ snapshot: AgentSessionSnapshot }>(`/api/agent/${platform}/start`, {

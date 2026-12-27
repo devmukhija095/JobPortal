@@ -147,6 +147,7 @@ export function registerPlatformRoutes(
       return {
         blocked: result.blocked,
         message: result.message,
+        droppedCount: result.droppedCount ?? 0,
         foundCount: result.jobs.length,
         importedCount: imported.length,
         jobs: result.jobs,

@@ -263,7 +263,7 @@ export function detectClosedPostingText(rawUrl: string, bodyText: string): strin
     }
   }
   const generic = normalized.match(
-    /\b(?:sorry,\s*this\s+job\s+is\s+(?:no\s+longer\s+(?:available|open)|closed)|this\s+(?:position|role|job)\s+has\s+been\s+(?:filled|closed)|applications\s+are\s+closed\s+for\s+this\s+role)\b/i,
+    /\b(?:sorry,\s*this\s+job\s+is\s+(?:no\s+longer\s+(?:available|open|active)|closed)|this\s+job\s+posting\s+(?:is|has)\s+closed|job\s+posting\s+(?:is|has)\s+closed|this\s+(?:position|role|job)\s+(?:has\s+been|is)\s+(?:filled|closed|no\s+longer\s+(?:open|active|available))|no\s+longer\s+accepting\s+applications|not\s+accepting\s+applications|applications\s+are\s+closed\s+for\s+this\s+role)\b/i,
   );
   if (generic) {
     return `This posting appears to be closed (${generic[0]}).`;

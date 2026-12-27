@@ -85,6 +85,10 @@ export function registerAgentRoutes(
 ): void {
   const requireAuth = createAuthGuard(store);
 
+  app.get('/api/agent/runs', { preHandler: [requireAuth] }, async (req) => {
+    return { runs: agent.getActiveRuns(req.authUser!.id) };
+  });
+
   app.get('/api/agent/config', { preHandler: [requireAuth] }, async (req) => {
     const config = await store.getAgentConfigView(req.authUser!.id);
     return { config, providers: AGENT_PROVIDER_CATALOG };

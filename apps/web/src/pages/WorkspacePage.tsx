@@ -16,7 +16,9 @@ import { useEffect, useMemo, useRef, useState, type ChangeEvent, type FormEvent 
 import { useNavigate } from 'react-router-dom';
 import { api } from '../api/client';
 import { PlatformBadge } from '../components/PlatformBadge';
+import { currentPlanStep } from '../lib/run-steps';
 import type {
+  AgentSessionSnapshot,
   CandidateProfile,
   JobOpening,
   JobStatus,
@@ -32,9 +34,11 @@ interface WorkspacePageProps {
   platforms: PlatformSummary[];
   profile: CandidateProfile;
   runnerState: RunnerStateSnapshot;
+  activeAgentRuns?: Array<Omit<AgentSessionSnapshot, 'latestFrame'>>;
   onChangePlatform: (platform: PlatformName) => void;
   onChangeFilterSite?: (site: PlatformName | 'all') => void;
   onRunnerSnapshot?: (snapshot: RunnerStateSnapshot) => void;
+  onAgentRunsRefresh?: () => Promise<void>;
 }
 
 function playAttentionTone() {
@@ -75,9 +79,11 @@ export function WorkspacePage({
   platforms,
   profile,
   runnerState,
+  activeAgentRuns = [],
   onChangePlatform,
   onChangeFilterSite,
   onRunnerSnapshot: _onRunnerSnapshot,
+  onAgentRunsRefresh,
 }: WorkspacePageProps) {
   const [targetPlatform, setTargetPlatform] = useState<PlatformName>(platform);
   const [maxParallelJobs, setMaxParallelJobs] = useState<number>(3);
@@ -133,8 +139,17 @@ export function WorkspacePage({
   const [loadingJobs, setLoadingJobs] = useState(false);
   const [launchingAgent, setLaunchingAgent] = useState(false);
   const [multiSiteChoice, setMultiSiteChoice] = useState<Record<PlatformName, string[]> | null>(null);
+  const [confirmRetryJob, setConfirmRetryJob] = useState<JobOpening | null>(null);
+  const [controlBusy, setControlBusy] = useState(false);
   const navigate = useNavigate();
   const prevPauseRef = useRef<string | null>(null);
+
+  const activeRun = useMemo(() => {
+    if (filterSite !== 'all') {
+      return activeAgentRuns.find((r) => r.platform === filterSite) ?? activeAgentRuns[0] ?? null;
+    }
+    return activeAgentRuns[0] ?? null;
+  }, [activeAgentRuns, filterSite]);
 
   async function refreshJobs() {
     setLoadingJobs(true);
@@ -162,20 +177,20 @@ export function WorkspacePage({
   }, [targetPlatform, sampleUrl, supportsSearch]);
 
   useEffect(() => {
-    if (runnerState.run) {
+    if (activeRun) {
       void refreshJobs();
     }
-  }, [runnerState.run?.status, runnerState.run?.completedJobs, runnerState.run?.currentJobId]);
+  }, [activeRun?.status, activeRun?.batchQueue?.completed, activeRun?.batchQueue?.activeJobId]);
 
   useEffect(() => {
-    const pauseKey = runnerState.pauseReason
-      ? `${runnerState.pauseReason}:${runnerState.currentJob?.id ?? ''}`
+    const pauseKey = activeRun?.pauseReason
+      ? `${activeRun.pauseReason}:${activeRun.batchQueue?.activeJobId ?? activeRun.platform}`
       : null;
     if (pauseKey && pauseKey !== prevPauseRef.current) {
       playAttentionTone();
     }
     prevPauseRef.current = pauseKey;
-  }, [runnerState.pauseReason, runnerState.currentJob?.id]);
+  }, [activeRun?.pauseReason, activeRun?.batchQueue?.activeJobId, activeRun?.platform]);
 
   const counts = useMemo(
     () => ({
@@ -214,11 +229,32 @@ export function WorkspacePage({
   }, [jobs, filter, tableSearch]);
 
   const isRunActive = Boolean(
-    runnerState.run &&
-      ['running', 'waiting_captcha', 'waiting_login', 'waiting_review'].includes(
-        runnerState.run.status,
-      ),
+    activeRun &&
+      (activeRun.batchQueue ||
+        ['working', 'waiting_captcha', 'waiting_login', 'waiting_review'].includes(activeRun.status)),
   );
+  const activeStepIdx = activeRun ? currentPlanStep(activeRun.plan) : 0;
+  const activeStepTitle =
+    activeRun && activeStepIdx > 0
+      ? activeRun.plan[activeStepIdx - 1]?.title ?? ''
+      : activeRun?.cursor?.label || '';
+
+  async function runAgentControl(action: 'continue' | 'skip' | 'stop') {
+    if (!activeRun || controlBusy) return;
+    setControlBusy(true);
+    setError('');
+    try {
+      if (action === 'continue') await api.agentContinue(activeRun.platform);
+      else if (action === 'skip') await api.agentSkipJob(activeRun.platform);
+      else await api.agentStop(activeRun.platform);
+      await onAgentRunsRefresh?.();
+      await refreshJobs();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Unable to control the active run');
+    } finally {
+      setControlBusy(false);
+    }
+  }
 
   async function handleSearchJobs(e: FormEvent) {
     e.preventDefault();
@@ -313,10 +349,17 @@ export function WorkspacePage({
     }
   }
 
-  async function runJobsInAgentStudio(jobIds: string[]) {
+  async function runJobsInAgentStudio(jobIds: string[], bypassConfirm = false) {
     if (jobIds.length === 0) {
       setError('Select at least one queued job opening first.');
       return;
+    }
+    if (!bypassConfirm) {
+      const needsConfirm = jobs.find((j) => jobIds.includes(j.id) && j.status === 'needs_confirmation');
+      if (needsConfirm) {
+        setConfirmRetryJob(needsConfirm);
+        return;
+      }
     }
     const grouped = {} as Record<PlatformName, string[]>;
     for (const id of jobIds) {
@@ -375,8 +418,8 @@ export function WorkspacePage({
   }
 
   const runPct =
-    runnerState.run && runnerState.run.totalJobs > 0
-      ? Math.round((runnerState.run.completedJobs / runnerState.run.totalJobs) * 100)
+    activeRun?.batchQueue && activeRun.batchQueue.total > 0
+      ? Math.round((activeRun.batchQueue.completed / activeRun.batchQueue.total) * 100)
       : 0;
 
   return (
@@ -469,7 +512,53 @@ export function WorkspacePage({
         </div>
       )}
 
-      {runnerState.pauseReason && (
+      {confirmRetryJob && (
+        <div className="ap-gate p-4" role="dialog" aria-label="Confirm application status">
+          <div className="flex flex-wrap items-center justify-between gap-3">
+            <div>
+              <h2 className="text-sm font-semibold text-ink">
+                Did &ldquo;{confirmRetryJob.title}&rdquo; go through?
+              </h2>
+              <p className="mt-0.5 text-xs text-nav">
+                Apply/Submit was already clicked once. Confirm before trying again so you do not apply twice.
+              </p>
+            </div>
+            <div className="flex flex-wrap gap-2">
+              <button
+                type="button"
+                onClick={() => {
+                  const jobId = confirmRetryJob.id;
+                  setConfirmRetryJob(null);
+                  void api.updateJob(jobId, { status: 'applied' }).then(refreshJobs);
+                }}
+                className="ap-btn ap-btn-primary ap-btn-sm"
+              >
+                Yes, mark applied
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  const jobId = confirmRetryJob.id;
+                  setConfirmRetryJob(null);
+                  void runJobsInAgentStudio([jobId], true);
+                }}
+                className="ap-btn ap-btn-secondary ap-btn-sm"
+              >
+                No, try again
+              </button>
+              <button
+                type="button"
+                onClick={() => setConfirmRetryJob(null)}
+                className="ap-btn ap-btn-secondary ap-btn-sm"
+              >
+                Cancel
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {activeRun && activeRun.pauseReason && (
         <div className="ap-gate p-4">
           <div className="flex flex-wrap items-start justify-between gap-3">
             <div className="flex items-start gap-2.5">
@@ -478,23 +567,24 @@ export function WorkspacePage({
               </div>
               <div>
                 <h2 className="text-sm font-semibold text-ink">
-                  {runnerState.pauseReason === 'captcha'
+                  {activeRun.pauseReason === 'captcha'
                     ? 'Solve the CAPTCHA to continue'
-                    : runnerState.pauseReason === 'login'
+                    : activeRun.pauseReason === 'login'
                       ? 'Sign in required in browser'
-                      : 'Ready to check before sending'}
+                      : activeRun.awaitingAnswer || /required field|need your input|answer \(/i.test(activeRun.pauseMessage || '')
+                        ? 'Answer these'
+                        : 'Check it before it goes'}
                 </h2>
-                <p className="mt-0.5 text-xs text-nav">{runnerState.pauseMessage}</p>
-                {runnerState.currentJob && (
-                  <a
-                    href={runnerState.currentJob.jobUrl}
-                    target="_blank"
-                    rel="noreferrer"
+                <p className="mt-0.5 text-xs text-nav">{activeRun.pauseMessage}</p>
+                {activeRun.batchQueue?.activeJobTitle && (
+                  <button
+                    type="button"
+                    onClick={() => navigate(`/platform/${activeRun.platform}`)}
                     className="mt-1 inline-flex items-center gap-1 text-xs font-semibold text-link underline"
                   >
-                    <span>{runnerState.currentJob.title}</span>
+                    <span>Open {activeRun.batchQueue.activeJobTitle} in Agent</span>
                     <ExternalLink className="h-3 w-3" />
-                  </a>
+                  </button>
                 )}
               </div>
             </div>
@@ -502,23 +592,38 @@ export function WorkspacePage({
             <div className="flex flex-wrap items-center gap-2">
               <button
                 type="button"
-                onClick={() => void api.resumeRun()}
+                disabled={controlBusy}
+                onClick={() => void runAgentControl('continue')}
                 className="ap-btn ap-btn-primary"
               >
                 <CheckCircle2 className="h-3.5 w-3.5" />
                 <span>
-                  {runnerState.pauseReason === 'captcha'
-                    ? 'I solved it — resume'
-                    : runnerState.pauseReason === 'login'
-                      ? 'I signed in — resume'
-                      : 'I submitted it'}
+                  {activeRun.pauseReason === 'captcha'
+                    ? 'I solved it — continue'
+                    : activeRun.pauseReason === 'login'
+                      ? 'I signed in — continue'
+                      : activeRun.awaitingAnswer || /required field|need your input|answer \(/i.test(activeRun.pauseMessage || '')
+                        ? 'Continue'
+                        : 'I submitted it'}
                 </span>
               </button>
-              <button type="button" onClick={() => void api.skipJob()} className="ap-btn ap-btn-secondary">
-                <SkipForward className="h-3.5 w-3.5" />
-                <span>Skip</span>
-              </button>
-              <button type="button" onClick={() => void api.stopRun()} className="ap-btn ap-btn-secondary">
+              {activeRun.batchQueue && (
+                <button
+                  type="button"
+                  disabled={controlBusy}
+                  onClick={() => void runAgentControl('skip')}
+                  className="ap-btn ap-btn-secondary"
+                >
+                  <SkipForward className="h-3.5 w-3.5" />
+                  <span>Skip</span>
+                </button>
+              )}
+              <button
+                type="button"
+                disabled={controlBusy}
+                onClick={() => void runAgentControl('stop')}
+                className="ap-btn ap-btn-secondary"
+              >
                 <Square className="h-3.5 w-3.5" />
                 <span>Stop</span>
               </button>
@@ -704,23 +809,61 @@ export function WorkspacePage({
           <div className="ap-card space-y-3 p-4">
             <div className="flex items-center justify-between gap-2">
               <h2 className="text-base font-semibold text-ink">Run queued jobs</h2>
-              {runnerState.run && <StatusChip status={runnerState.run.status} />}
+              {activeRun && <StatusChip status={activeRun.status === 'working' ? 'applying' : activeRun.status === 'ready' ? 'queued' : (activeRun.status as JobStatus)} />}
             </div>
             <p className="text-xs text-muted">
               Up to <strong className="text-ink">{maxParallelJobs}</strong> job{maxParallelJobs === 1 ? '' : 's'} at the same time. Always stops before final submit for your review.
             </p>
 
-            {runnerState.run && runnerState.run.totalJobs > 0 && (
-              <div>
-                <div className="flex justify-between text-xs font-semibold text-nav tabular-nums">
-                  <span>
-                    {runnerState.run.completedJobs}/{runnerState.run.totalJobs}
-                  </span>
-                  <span className="text-link">{runPct}%</span>
+            {activeRun && (
+              <div className="space-y-2 rounded-[14px] border border-line bg-well p-3 text-xs">
+                <div className="flex items-center justify-between gap-2 font-semibold text-ink">
+                  <span className="truncate">{activeRun.batchQueue?.activeJobTitle || activeRun.platformName}</span>
+                  <button
+                    type="button"
+                    onClick={() => navigate(`/platform/${activeRun.platform}`)}
+                    className="shrink-0 text-link underline"
+                  >
+                    Open live
+                  </button>
                 </div>
-                <div className="mt-1 h-1.5 w-full overflow-hidden rounded-full bg-soft">
-                  <div className="h-full rounded-full bg-pri transition-all" style={{ width: `${runPct}%` }} />
-                </div>
+                {activeStepTitle && (
+                  <div className="text-muted">
+                    Step {activeStepIdx > 0 ? `${activeStepIdx}/${activeRun.plan.length}: ` : ''}{activeStepTitle}
+                  </div>
+                )}
+                {activeRun.batchQueue && activeRun.batchQueue.total > 0 && (
+                  <div>
+                    <div className="flex justify-between text-xs font-semibold text-nav tabular-nums">
+                      <span>
+                        {activeRun.batchQueue.completed}/{activeRun.batchQueue.total} finished
+                      </span>
+                      <span className="text-link">{runPct}%</span>
+                    </div>
+                    <div className="mt-1 h-1.5 w-full overflow-hidden rounded-full bg-soft">
+                      <div className="h-full rounded-full bg-pri transition-all" style={{ width: `${runPct}%` }} />
+                    </div>
+                  </div>
+                )}
+                {activeRun.batchQueue?.parallelWorkers && activeRun.batchQueue.parallelWorkers.length > 0 && (
+                  <div className="space-y-1 pt-1">
+                    <div className="font-semibold text-nav">Open tabs ({activeRun.batchQueue.parallelWorkers.length})</div>
+                    {activeRun.batchQueue.parallelWorkers.map((w) => (
+                      <button
+                        key={w.jobId}
+                        type="button"
+                        onClick={() => {
+                          void api.agentFocusJob(activeRun.platform, w.jobId).catch(() => undefined);
+                          navigate(`/platform/${activeRun.platform}`);
+                        }}
+                        className="flex w-full items-center justify-between gap-2 rounded-[10px] bg-white/80 px-2.5 py-1.5 text-left hover:bg-white"
+                      >
+                        <span className="min-w-0 truncate text-ink">{w.jobTitle}</span>
+                        <StatusChip status={w.status} />
+                      </button>
+                    ))}
+                  </div>
+                )}
               </div>
             )}
 
@@ -737,10 +880,28 @@ export function WorkspacePage({
             </label>
 
             {isRunActive ? (
-              <button type="button" onClick={() => void api.stopRun()} className="ap-btn ap-btn-secondary w-full border-bad-ink/30 text-bad-ink">
-                <Square className="h-3.5 w-3.5" />
-                <span>Stop active run</span>
-              </button>
+              <div className="flex flex-wrap gap-2">
+                {activeRun?.batchQueue && (
+                  <button
+                    type="button"
+                    disabled={controlBusy}
+                    onClick={() => void runAgentControl('skip')}
+                    className="ap-btn ap-btn-secondary flex-1"
+                  >
+                    <SkipForward className="h-3.5 w-3.5" />
+                    <span>Skip</span>
+                  </button>
+                )}
+                <button
+                  type="button"
+                  disabled={controlBusy}
+                  onClick={() => void runAgentControl('stop')}
+                  className="ap-btn ap-btn-secondary flex-1 border-bad-ink/30 text-bad-ink"
+                >
+                  <Square className="h-3.5 w-3.5" />
+                  <span>Stop</span>
+                </button>
+              </div>
             ) : (
               <button type="button" disabled={launchingAgent} onClick={() => void handleStartRun()} className="ap-btn ap-btn-primary w-full">
                 <Play className="h-3.5 w-3.5" />

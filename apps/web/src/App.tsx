@@ -21,6 +21,7 @@ import { ProfilePage } from './pages/ProfilePage';
 import { SettingsPage } from './pages/SettingsPage';
 import { WorkspacePage } from './pages/WorkspacePage';
 import type {
+  AgentSessionSnapshot,
   AuthSession,
   CandidateProfile,
   JobOpening,
@@ -191,18 +192,22 @@ interface UnifiedQueueRouteProps {
   platforms: PlatformSummary[];
   profile: CandidateProfile;
   runnerState: RunnerStateSnapshot;
+  activeAgentRuns: Array<Omit<AgentSessionSnapshot, 'latestFrame'>>;
   selectedPlatform: PlatformName | null;
   onSwitchPlatform: (platform: PlatformName) => Promise<void>;
   onRunnerSnapshot: (snapshot: RunnerStateSnapshot) => void;
+  onAgentRunsRefresh: () => Promise<void>;
 }
 
 function UnifiedQueueRoute({
   platforms,
   profile,
   runnerState,
+  activeAgentRuns,
   selectedPlatform,
   onSwitchPlatform,
   onRunnerSnapshot,
+  onAgentRunsRefresh,
 }: UnifiedQueueRouteProps) {
   const [searchParams, setSearchParams] = useSearchParams();
   const siteParam = searchParams.get('site')?.toLowerCase();
@@ -218,6 +223,7 @@ function UnifiedQueueRoute({
       platforms={platforms}
       profile={profile}
       runnerState={runnerState}
+      activeAgentRuns={activeAgentRuns}
       onChangePlatform={(p) => {
         setSearchParams({ site: p }, { replace: true });
         void onSwitchPlatform(p);
@@ -230,6 +236,7 @@ function UnifiedQueueRoute({
         }
       }}
       onRunnerSnapshot={onRunnerSnapshot}
+      onAgentRunsRefresh={onAgentRunsRefresh}
     />
   );
 }
@@ -245,6 +252,7 @@ export function App() {
   const [platforms, setPlatforms] = useState<PlatformSummary[]>([]);
   const [selectedPlatform, setSelectedPlatform] = useState<PlatformName | null>(null);
   const [runnerState, setRunnerState] = useState<RunnerStateSnapshot>(EMPTY_RUNNER);
+  const [activeAgentRuns, setActiveAgentRuns] = useState<Array<Omit<AgentSessionSnapshot, 'latestFrame'>>>([]);
   const [waitingCount, setWaitingCount] = useState(0);
   const [draftsCount, setDraftsCount] = useState(0);
   const [bootstrapping, setBootstrapping] = useState(true);
@@ -344,25 +352,31 @@ export function App() {
     return () => window.clearInterval(id);
   }, [session?.accessToken, location.pathname, refreshBadges]);
 
+  const refreshAgentRuns = useCallback(async () => {
+    if (!session?.accessToken) return;
+    try {
+      const res = await api.agentActiveRuns();
+      setActiveAgentRuns(res.runs);
+    } catch {
+      // keep previous snapshot silently
+    }
+  }, [session?.accessToken]);
+
   const isQueueRoute = location.pathname.startsWith('/queue') || location.pathname.endsWith('/queue');
-  const hasActiveBatchRun =
-    runnerState.run?.status === 'running' ||
-    runnerState.run?.status === 'waiting_captcha' ||
-    runnerState.run?.status === 'waiting_login' ||
-    runnerState.run?.status === 'waiting_review';
+  const hasActiveAgentRun = activeAgentRuns.length > 0;
 
   useEffect(() => {
     if (!session?.accessToken) return;
-    if (isQueueRoute && !hasActiveBatchRun) {
-      api.runnerStatus().then(setRunnerState).catch(() => undefined);
-      return;
-    }
-    if (!hasActiveBatchRun) return;
-    const unsubscribe = api.subscribeRunnerEvents((snapshot) => {
-      setRunnerState(snapshot);
-    });
-    return () => unsubscribe();
-  }, [session?.accessToken, isQueueRoute, hasActiveBatchRun]);
+    void refreshAgentRuns();
+    const intervalMs = hasActiveAgentRun ? 3000 : isQueueRoute ? 6000 : 30_000;
+    const timer = window.setInterval(() => {
+      if (document.visibilityState === 'visible') {
+        void refreshAgentRuns();
+        if (hasActiveAgentRun) void refreshBadges();
+      }
+    }, intervalMs);
+    return () => window.clearInterval(timer);
+  }, [session?.accessToken, isQueueRoute, hasActiveAgentRun, refreshAgentRuns, refreshBadges]);
 
   const handleAuthenticated = useCallback(
     async (nextSession: AuthSession) => {
@@ -392,6 +406,7 @@ export function App() {
     setPlatforms([]);
     setSelectedPlatform(null);
     setRunnerState(EMPTY_RUNNER);
+    setActiveAgentRuns([]);
     setWaitingCount(0);
     setDraftsCount(0);
     navigate('/login', { replace: true });
@@ -519,9 +534,11 @@ export function App() {
                     platforms={platforms}
                     profile={profile}
                     runnerState={runnerState}
+                    activeAgentRuns={activeAgentRuns}
                     selectedPlatform={selectedPlatform}
                     onSwitchPlatform={handleQuickSwitchPlatform}
                     onRunnerSnapshot={setRunnerState}
+                    onAgentRunsRefresh={refreshAgentRuns}
                   />
                 }
               />

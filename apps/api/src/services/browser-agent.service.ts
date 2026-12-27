@@ -26,7 +26,8 @@ import {
   type AgentTokenUsage,
   type LlmActionStep,
 } from './agent-llm.service.js';
-import { SECRET_FIELD_RE, type AnswerFacts } from '../agent/answer-guard.js';
+import { refuseAnswer, SECRET_FIELD_RE, type AnswerFacts } from '../agent/answer-guard.js';
+import { classifyQuestion, cleanQuestionLabel, stripSelectOptionText } from '../agent/question-match.js';
 import { createBrowserTools, type BrowserHost, type PageScan, type PlanStepInput } from '../agent/browser-tools.js';
 import { runClaudeLoop, type ClaudeConversation } from '../agent/claude-loop.js';
 import { buildOpening, CLAUDE_AGENT_SYSTEM } from '../agent/prompt.js';
@@ -47,6 +48,7 @@ import {
   type ExtractedOutreachLead,
   type ExtractedPhoneLead,
 } from './email-outreach.service.js';
+import { executeSharedPortalSearch } from './job-search.service.js';
 import { getPlatformAdapter } from './platform-registry.js';
 import {
   captureSetOfMarksJpeg,
@@ -191,6 +193,13 @@ export interface AgentBatchQueueState {
   parallelWorkers?: AgentBatchWorkerStatus[];
 }
 
+export interface AgentFilledReviewItem {
+  label: string;
+  value: string;
+  source: 'profile' | 'trained' | 'ai' | 'prefilled' | 'resume';
+  exact: boolean;
+}
+
 export interface AgentSessionSnapshot {
   platform: PlatformName;
   platformName: string;
@@ -214,6 +223,7 @@ export interface AgentSessionSnapshot {
   lastControlsCount: number;
   extractedCount: number;
   batchQueue: AgentBatchQueueState | null;
+  filledReview?: AgentFilledReviewItem[];
   latestFrame: string | null;
 }
 
@@ -381,6 +391,10 @@ interface ManagedSession {
   claude?: ClaudeSessionState;
   /** The plan of the agent replaced an open sign-in step. */
   loginNotSaved?: boolean;
+  /** Recorded Q&A pairs and their sources for the current form before Ready/Review. */
+  filledReview?: AgentFilledReviewItem[];
+  /** True when the last form fill used any non-exact / AI answer or left a required question unanswered. */
+  lastRunHadInexactAnswer?: boolean;
 }
 
 function parseChatTrainingRule(message: string): { questionPattern: string; answer: string } | null {
@@ -650,10 +664,11 @@ export function resolveLegacyFieldValue(
   req: AgentRequirements,
   trainedRules: AgentTrainedAnswer[] = [],
   platform?: PlatformName,
-): { value: string; fieldLabel: string; ruleId?: string } | null {
+): { value: string; fieldLabel: string; ruleId?: string; source?: 'profile' | 'trained'; exact?: boolean } | null {
   if (control.inSearchOrNavChrome || isHoneypotControl(control)) return null;
-  const ac = (control.autocomplete || '').toLowerCase().trim();
+  const rawLabel = (control.groupLabel || control.label || '').trim();
   const key = `${control.groupLabel || ''} ${control.label} ${control.placeholder} ${control.name} ${control.id} ${control.dataTestId}`.toLowerCase();
+  const ac = (control.autocomplete || '').toLowerCase().trim();
   if (!key.trim() && !ac) return null;
 
   if (
@@ -666,262 +681,174 @@ export function resolveLegacyFieldValue(
     return null;
   }
 
-  // 1. User-trained portal-scoped / high-confidence Q&A instincts take top priority
-  const matchedRule = findMatchingTrainedRule(key, trainedRules, platform);
+  // 1. User-trained Q&A rules take top priority (match against readable label when present to avoid technical-id accidents)
+  const trainedKey = cleanQuestionLabel(rawLabel || control.placeholder || `${control.name} ${control.id}`);
+  const matchedRule = findMatchingTrainedRule(trainedKey, trainedRules, platform);
   if (matchedRule) {
     return {
       value: matchedRule.answer,
       fieldLabel: matchedRule.questionPattern,
       ruleId: matchedRule.id,
+      source: 'trained',
+      exact: matchedRule.matchMode === 'exact' || trainedKey.toLowerCase() === matchedRule.questionPattern.trim().toLowerCase(),
     };
   }
 
-  const geo = deriveLocationParts(req.location || profile.location, profile.phone, profile);
+  const classified = classifyQuestion(control);
+  if (classified.kind !== 'field') {
+    return null;
+  }
+
+  // Step 1.6: location/address ALWAYS comes from the user's saved profile, never the job search city (req.location).
+  const geo = deriveLocationParts(profile.location, profile.phone, profile);
 
   const finalizeSelectMatch = (val: string, fieldLabel: string) => {
     const clean = val.trim();
     if (!clean) return null;
     if (control.tag === 'select' && (control.options?.length ?? 0) > 0) {
-      const picked = matchBestSelectOption(control, clean, key);
-      return picked ? { value: picked.label || picked.value, fieldLabel } : null;
+      const picked = matchBestSelectOption(control, clean, trainedKey);
+      return picked
+        ? { value: picked.label || picked.value, fieldLabel, source: 'profile' as const, exact: classified.exact }
+        : null;
     }
-    return { value: clean, fieldLabel };
+    return { value: clean, fieldLabel, source: 'profile' as const, exact: classified.exact };
   };
 
-  // Date of Birth / Age
-  if (
-    (ac === 'bday' || /(date\s*of\s*birth|\bdob\b|birth\s*date|birthday)/i.test(key)) &&
-    profile.dateOfBirth
-  ) {
-    return { value: formatDobForControl(profile.dateOfBirth, control), fieldLabel: 'Date of Birth' };
-  }
-  if (
-    /(\bage\b|current\s*age|your\s*age)/i.test(key) &&
-    !/(language|package|stage|percentage|average|message|storage|manage|usage|image|page)/i.test(key)
-  ) {
-    const age = calculateAgeFromDob(profile.dateOfBirth);
-    if (age !== null) {
-      return { value: clampNumericToControl(age, control), fieldLabel: 'Age' };
+  const ret = (value: string, fieldLabel: string) =>
+    value ? { value, fieldLabel, source: 'profile' as const, exact: classified.exact } : null;
+
+  switch (classified.field) {
+    case 'dob':
+      return profile.dateOfBirth ? ret(formatDobForControl(profile.dateOfBirth, control), 'Date of Birth') : null;
+    case 'age': {
+      const age = calculateAgeFromDob(profile.dateOfBirth);
+      return age !== null ? ret(clampNumericToControl(age, control), 'Age') : null;
+    }
+    case 'gender':
+      return profile.gender ? finalizeSelectMatch(profile.gender, 'Gender') : null;
+    case 'nationality':
+      return profile.nationality ? finalizeSelectMatch(profile.nationality, 'Nationality') : null;
+    case 'languages':
+      return profile.languagesKnown ? ret(profile.languagesKnown, 'Languages') : null;
+    case 'disability':
+      return profile.disabilityStatus ? finalizeSelectMatch(profile.disabilityStatus, 'Disability Status') : null;
+    case 'veteran':
+      return profile.veteranStatus ? finalizeSelectMatch(profile.veteranStatus, 'Veteran Status') : null;
+    case 'postal_code':
+      return geo.postalCode ? ret(geo.postalCode, 'Postal Code') : null;
+    case 'street_address':
+      return geo.streetAddress ? ret(geo.streetAddress, 'Street Address') : null;
+    case 'state':
+      return geo.state ? finalizeSelectMatch(geo.state, 'State') : null;
+    case 'country':
+      return geo.country ? finalizeSelectMatch(geo.country, 'Country') : null;
+    case 'email':
+      return profile.email ? ret(profile.email, 'Email') : null;
+    case 'phone':
+      return profile.phone ? ret(profile.phone, 'Phone Number') : null;
+    case 'first_name':
+      return profile.fullName ? ret(profile.fullName.split(/\s+/)[0] || profile.fullName, 'First Name') : null;
+    case 'last_name': {
+      if (!profile.fullName) return null;
+      const parts = profile.fullName.trim().split(/\s+/);
+      return parts.length > 1 ? ret(parts.slice(1).join(' '), 'Last Name') : null;
+    }
+    case 'full_name':
+      return profile.fullName ? ret(profile.fullName, 'Full Name') : null;
+    case 'linkedin_url':
+      return profile.linkedinUrl ? ret(profile.linkedinUrl, 'LinkedIn URL') : null;
+    case 'github_url':
+      return profile.githubUrl ? ret(profile.githubUrl, 'GitHub / Code URL') : null;
+    case 'portfolio_url':
+      return profile.portfolioUrl ? ret(profile.portfolioUrl, 'Portfolio URL') : null;
+    case 'current_ctc': {
+      if (!profile.currentCtc) return null;
+      const ctc = parseCtcNumericVariants(profile.currentCtc);
+      const val =
+        ctc && /month|per\s*month|\/mo/i.test(key)
+          ? String(ctc.monthly)
+          : ctc && (control.type === 'number' || /annual|per\s*annum|yearly|rupee|inr/i.test(key))
+            ? String(/lpa|lac|lakh/i.test(key) ? ctc.lakhs : ctc.annual)
+            : control.type === 'number'
+              ? profile.currentCtc.replace(/[^\d.]/g, '')
+              : profile.currentCtc;
+      return val ? ret(val, 'Current CTC') : null;
+    }
+    case 'expected_ctc': {
+      const rawSource = (req.minSalary || profile.expectedCtc || '').trim();
+      if (!rawSource) return null;
+      const ctc = parseCtcNumericVariants(rawSource);
+      const val =
+        ctc && /month|per\s*month|\/mo/i.test(key)
+          ? String(ctc.monthly)
+          : ctc && (control.type === 'number' || /annual|per\s*annum|yearly|rupee|inr/i.test(key))
+            ? String(/lpa|lac|lakh/i.test(key) ? ctc.lakhs : ctc.annual)
+            : control.type === 'number'
+              ? rawSource.replace(/[^\d.]/g, '')
+              : rawSource;
+      return val ? ret(val, 'Expected CTC') : null;
+    }
+    case 'notice_period': {
+      const rawSource = (req.noticePeriod || profile.noticePeriod || '').trim();
+      if (!rawSource) return null;
+      const daysMatch = rawSource.match(/(\d+)/);
+      const val =
+        control.type === 'number' || /\bin\s*days\b/i.test(key)
+          ? (daysMatch?.[1] || rawSource.replace(/[^\d]/g, ''))
+          : /\bin\s*months\b/i.test(key) && daysMatch
+            ? String(Math.max(1, Math.round(Number(daysMatch[1]) / 30)))
+            : rawSource;
+      return val ? ret(val, 'Notice Period') : null;
+    }
+    case 'years_experience':
+      return profile.yearsExperience > 0 ? ret(clampNumericToControl(profile.yearsExperience, control), 'Years of Experience') : null;
+    case 'current_location': {
+      const val = (profile.location || geo.city || '').trim();
+      return val ? ret(val, 'Location') : null;
+    }
+    case 'relocate':
+      return finalizeSelectMatch(profile.willingToRelocate ? 'Yes' : 'No', 'Commute / Relocation');
+    case 'work_authorization':
+      return profile.workAuthorization ? finalizeSelectMatch(profile.workAuthorization, 'Work Authorization') : null;
+    case 'visa_sponsorship':
+      return null;
+    case 'work_mode': {
+      const mode = (profile.workModePreference || req.workMode || '').trim();
+      return mode ? finalizeSelectMatch(mode, 'Work Mode') : null;
+    }
+    case 'current_company':
+      return profile.currentCompany ? ret(profile.currentCompany, 'Current Employer') : null;
+    case 'field_of_study':
+      return profile.fieldOfStudy ? finalizeSelectMatch(profile.fieldOfStudy, 'Field of Study') : null;
+    case 'highest_degree':
+      return profile.highestDegree ? finalizeSelectMatch(profile.highestDegree, 'Education') : null;
+    case 'university':
+      return profile.university ? ret(profile.university, 'University / College') : null;
+    case 'graduation_year':
+      return profile.graduationYear ? ret(profile.graduationYear, 'Graduation Year') : null;
+    case 'cgpa': {
+      if (!profile.cgpaOrPercentage) return null;
+      const val =
+        control.type === 'number'
+          ? profile.cgpaOrPercentage.replace(/[^\d.]/g, '')
+          : profile.cgpaOrPercentage;
+      return val ? ret(val, 'CGPA / Percentage') : null;
+    }
+    case 'role_title': {
+      const val = (profile.headline || profile.preferredRoles[0] || '').trim();
+      return val ? ret(val, 'Role / Title') : null;
+    }
+    case 'start_date':
+    case 'referral_source':
+      return null;
+    case 'achievements':
+      return profile.achievements.length > 0 ? ret(profile.achievements.join(' • '), 'Achievements') : null;
+    case 'summary':
+    case 'cover_letter': {
+      const summaryText = (profile.summary || req.customNotes || '').trim();
+      return summaryText ? ret(summaryText, 'Summary / Cover Note') : null;
     }
   }
-
-  // Gender / EEO / Nationality / Languages — strictly from saved profile only
-  if (ac === 'sex' || /(^|\b)(gender|sex)(\b|$)/i.test(key)) {
-    return profile.gender ? finalizeSelectMatch(profile.gender, 'Gender') : null;
-  }
-  if (/(nationalit|citizen)/i.test(key)) {
-    return profile.nationality ? finalizeSelectMatch(profile.nationality, 'Nationality') : null;
-  }
-  if (
-    /(languages?\s*known|spoken\s*languages|\blanguages?\b)/i.test(key) &&
-    !/(programming|coding|tech|script)/i.test(key)
-  ) {
-    return profile.languagesKnown ? { value: profile.languagesKnown, fieldLabel: 'Languages' } : null;
-  }
-  if (/(disability|disabled|handicap)/i.test(key)) {
-    return profile.disabilityStatus ? finalizeSelectMatch(profile.disabilityStatus, 'Disability Status') : null;
-  }
-  if (/(veteran|military)/i.test(key)) {
-    return profile.veteranStatus ? finalizeSelectMatch(profile.veteranStatus, 'Veteran Status') : null;
-  }
-
-  // Postal / ZIP / Pincode — strictly from saved profile only
-  if (
-    ac === 'postal-code' ||
-    /(postal[_\s-]*code|zip[_\s-]*code|pin[_\s-]*code|\bpincode\b|\bzip\b)/i.test(key)
-  ) {
-    return geo.postalCode ? { value: geo.postalCode, fieldLabel: 'Postal Code' } : null;
-  }
-
-  // Street / Full address line
-  if (
-    ac === 'street-address' ||
-    /(street[_\s-]*address|address[_\s-]*line|street\s*name|\bstreet\b)/i.test(key)
-  ) {
-    return geo.streetAddress ? { value: geo.streetAddress, fieldLabel: 'Street Address' } : null;
-  }
-
-  // State / Province / Region
-  if (
-    ac === 'address-level1' ||
-    (/(^|\b)(state|province|region)(\b|$)/i.test(key) && !/city,\s*state|united\s*states/i.test(key))
-  ) {
-    return geo.state ? finalizeSelectMatch(geo.state, 'State') : null;
-  }
-
-  // Country
-  if (ac === 'country' || ac === 'country-name' || /(^|\b)country(\b|$)/i.test(key)) {
-    return geo.country ? finalizeSelectMatch(geo.country, 'Country') : null;
-  }
-
-  if ((ac === 'email' || /(email|e-mail)/i.test(key)) && profile.email) {
-    return { value: profile.email, fieldLabel: 'Email' };
-  }
-  if ((/^tel/.test(ac) || /(phone|mobile|whatsapp|contact\s*no)/i.test(key)) && profile.phone) {
-    return { value: profile.phone, fieldLabel: 'Phone Number' };
-  }
-  if ((ac === 'given-name' || /(first\s*name)/i.test(key)) && profile.fullName) {
-    return { value: profile.fullName.split(/\s+/)[0] || profile.fullName, fieldLabel: 'First Name' };
-  }
-  if ((ac === 'family-name' || /(last\s*name|surname)/i.test(key)) && profile.fullName) {
-    const parts = profile.fullName.trim().split(/\s+/);
-    return parts.length > 1 ? { value: parts.slice(1).join(' '), fieldLabel: 'Last Name' } : null;
-  }
-  if (
-    (ac === 'name' || /(full\s*name|candidate\s*name|^name$|\bname\b)/i.test(key)) &&
-    !/(company|file|user\s*name|university|college|school|employer|street|father|mother)/i.test(key) &&
-    profile.fullName
-  ) {
-    return { value: profile.fullName, fieldLabel: 'Full Name' };
-  }
-  if (/(linkedin)/i.test(key)) {
-    return profile.linkedinUrl ? { value: profile.linkedinUrl, fieldLabel: 'LinkedIn URL' } : null;
-  }
-  if (/(github|gitlab)/i.test(key)) {
-    return profile.githubUrl ? { value: profile.githubUrl, fieldLabel: 'GitHub / Code URL' } : null;
-  }
-  if (/(portfolio|website|\burl\b)/i.test(key) && !/linkedin|twitter|facebook/i.test(key)) {
-    return profile.portfolioUrl ? { value: profile.portfolioUrl, fieldLabel: 'Portfolio URL' } : null;
-  }
-  if (/(current[\s\w]{0,16}(?:ctc|salary|pay|compensation)|present\s*ctc)/i.test(key) && profile.currentCtc) {
-    const ctc = parseCtcNumericVariants(profile.currentCtc);
-    const val =
-      ctc && /month|per\s*month|\/mo/i.test(key)
-        ? String(ctc.monthly)
-        : ctc && (control.type === 'number' || /annual|per\s*annum|yearly|rupee|inr/i.test(key))
-          ? String(/lpa|lac|lakh/i.test(key) ? ctc.lakhs : ctc.annual)
-          : control.type === 'number'
-            ? profile.currentCtc.replace(/[^\d.]/g, '')
-            : profile.currentCtc;
-    return val ? { value: val, fieldLabel: 'Current CTC' } : null;
-  }
-  if (/(expected[\s\w]{0,16}(?:ctc|salary|pay|compensation)|salary\s*expectation|desired[\s\w]{0,16}(?:ctc|salary|pay))/i.test(key)) {
-    const rawSource = (req.minSalary || profile.expectedCtc || '').trim();
-    if (!rawSource) return null;
-    const ctc = parseCtcNumericVariants(rawSource);
-    const val =
-      ctc && /month|per\s*month|\/mo/i.test(key)
-        ? String(ctc.monthly)
-        : ctc && (control.type === 'number' || /annual|per\s*annum|yearly|rupee|inr/i.test(key))
-          ? String(/lpa|lac|lakh/i.test(key) ? ctc.lakhs : ctc.annual)
-          : control.type === 'number'
-            ? rawSource.replace(/[^\d.]/g, '')
-            : rawSource;
-    return val ? { value: val, fieldLabel: 'Expected CTC' } : null;
-  }
-  if (/(notice)/i.test(key)) {
-    const rawSource = (req.noticePeriod || profile.noticePeriod || '').trim();
-    if (!rawSource) return null;
-    const daysMatch = rawSource.match(/(\d+)/);
-    const val =
-      control.type === 'number' || /\bin\s*days\b/i.test(key)
-        ? (daysMatch?.[1] || rawSource.replace(/[^\d]/g, ''))
-        : /\bin\s*months\b/i.test(key) && daysMatch
-          ? String(Math.max(1, Math.round(Number(daysMatch[1]) / 30)))
-          : rawSource;
-    return val ? { value: val, fieldLabel: 'Notice Period' } : null;
-  }
-  if (/(how\s*many\s*years|years\s*(?:of)?\s*exp|experience|years|\bexp\b)/i.test(key)) {
-    if (!(profile.yearsExperience > 0)) return null;
-    return { value: clampNumericToControl(profile.yearsExperience, control), fieldLabel: 'Years of Experience' };
-  }
-  if (
-    ac === 'address-level2' ||
-    /(city|locality|town|district|state\/territory|current\s*location|\blocation\b)/i.test(key)
-  ) {
-    const val = (req.location || profile.location || geo.city || '').trim();
-    return val ? { value: val, fieldLabel: 'Location' } : null;
-  }
-  if (
-    control.tag === 'input' &&
-    /\baddress\b/i.test(key) &&
-    !/(email|linkedin|portfolio)/i.test(key)
-  ) {
-    return geo.streetAddress ? { value: geo.streetAddress, fieldLabel: 'Address' } : null;
-  }
-  if (
-    /(commut|relocat)/i.test(key) &&
-    !/(^|\b)(?:why|reason|explain|describe|details?|sponsor|visa)(\b|$)/i.test(key) &&
-    (control.tag === 'select' ||
-      control.role === 'combobox' ||
-      /\b(?:willing|able|open|comfortable|can\s+you|are\s+you)\b/i.test(key))
-  ) {
-    return finalizeSelectMatch(profile.willingToRelocate ? 'Yes' : 'No', 'Commute / Relocation');
-  }
-  if (/(work\s*auth|authoriz(?:ed|ation)\s*to\s*work|legal\s*(?:right|status)\s*to\s*work|eligible\s*to\s*work)/i.test(key)) {
-    return profile.workAuthorization ? finalizeSelectMatch(profile.workAuthorization, 'Work Authorization') : null;
-  }
-  if (/(sponsor|visa)/i.test(key)) {
-    return null;
-  }
-  if (/(work\s*mode|work\s*arrangement|remote\s*\/\s*hybrid|hybrid\s*\/\s*onsite)/i.test(key)) {
-    const mode = (profile.workModePreference || req.workMode || '').trim();
-    return mode ? finalizeSelectMatch(mode, 'Work Mode') : null;
-  }
-  if (/(current\s*(?:company|employer|organization)|employer\s*name|organization)/i.test(key)) {
-    return profile.currentCompany ? { value: profile.currentCompany, fieldLabel: 'Current Employer' } : null;
-  }
-  if (/(field\s*of\s*study|major|branch|stream|speciali[sz]ation|discipline|course\s*name)/i.test(key)) {
-    return profile.fieldOfStudy ? finalizeSelectMatch(profile.fieldOfStudy, 'Field of Study') : null;
-  }
-  if (/(degree|qualification|education|highest\s*education)/i.test(key)) {
-    return profile.highestDegree ? finalizeSelectMatch(profile.highestDegree, 'Education') : null;
-  }
-  if (/(university|college|institute|school)/i.test(key)) {
-    return profile.university ? { value: profile.university, fieldLabel: 'University / College' } : null;
-  }
-  if (/(graduation|passing\s*year|passout|year\s*of\s*passing)/i.test(key)) {
-    return profile.graduationYear ? { value: profile.graduationYear, fieldLabel: 'Graduation Year' } : null;
-  }
-  if (/(cgpa|\bgpa\b|percentage|aggregate|marks|grade\s*point)/i.test(key)) {
-    if (!profile.cgpaOrPercentage) return null;
-    const val =
-      control.type === 'number'
-        ? profile.cgpaOrPercentage.replace(/[^\d.]/g, '')
-        : profile.cgpaOrPercentage;
-    return val ? { value: val, fieldLabel: 'CGPA / Percentage' } : null;
-  }
-  if (/(current\s*role|current\s*title|job\s*title|designation|position|skills|headline|\brole\b)/i.test(key)) {
-    const val = (
-      profile.headline ||
-      req.targetRole ||
-      profile.preferredRoles[0] ||
-      profile.skills.slice(0, 5).join(', ')
-    ).trim();
-    return val ? { value: val, fieldLabel: 'Role / Skills' } : null;
-  }
-  if (/(start\s*date|available\s*(?:from|date)|joining\s*date|\bdoj\b)/i.test(key) || control.type === 'date') {
-    return null;
-  }
-  if (/(hear\s*about|source|referral|how\s*did\s*you\s*find)/i.test(key)) {
-    return null;
-  }
-  if (
-    /(achiev|award|honor|accomplish|certif|extracurricular|highlights)/i.test(key) &&
-    profile.achievements.length > 0
-  ) {
-    return { value: profile.achievements.join(' • '), fieldLabel: 'Achievements' };
-  }
-  if (/(cover\s*letter|summary|about\s*you|note|why\s+(?:us|this|you|join)|message|bio|describe\s+yourself|additional\s+info)/i.test(key) || control.tag === 'textarea') {
-    const summaryText = (profile.summary || req.customNotes || '').trim();
-    return summaryText ? { value: summaryText, fieldLabel: 'Summary / Cover Note' } : null;
-  }
-
-  // Only exact-contact typed inputs may use explicit profile values; never guess custom/sensitive/numeric fields.
-  const cleanFieldName = (control.groupLabel || control.label || control.placeholder || control.name || 'Field')
-    .replace(/\*/g, '')
-    .replace(/\s+/g, ' ')
-    .trim()
-    .slice(0, 48);
-
-  if (control.type === 'tel') {
-    return profile.phone ? { value: profile.phone, fieldLabel: cleanFieldName } : null;
-  }
-  if (control.type === 'email') {
-    return profile.email ? { value: profile.email, fieldLabel: cleanFieldName } : null;
-  }
-
-  return null;
 }
 
 export function resolveLegacyRadioDefault(
@@ -1074,6 +1001,47 @@ export function normalizeTargetUrl(raw: string): string | null {
   }
 }
 
+const KNOWN_LOCATION_RE =
+  /\b(?:in|at)\s+(remote|hybrid|on-?site|india|bengaluru|bangalore|mumbai|delhi(?:\s+ncr)?|ncr|hyderabad|pune|chennai|noida|gurgaon|gurugram|kolkata|ahmedabad|jaipur|kochi|indore|chandigarh|san\s+francisco|new\s+york|nyc|austin|seattle|london|berlin|singapore|toronto|dubai)\b/i;
+
+export function extractRequestedJobTarget(message: string): {
+  title?: string;
+  company?: string;
+  excludedCompany?: string;
+} {
+  const cleanMsg = (message || '').replace(/\s+/g, ' ').trim();
+  if (!cleanMsg) return {};
+
+  const excludedMatch = cleanMsg.match(/\(\s*not\s+(?:at\s+)?([^)]+?)\s*\)/i);
+  const excludedCompany = excludedMatch?.[1]?.trim() || undefined;
+  const withoutParens = cleanMsg.replace(/\([^)]*\)/g, ' ').replace(/\s+/g, ' ').trim();
+
+  const openMatch = withoutParens.match(
+    /^(?:open|apply(?:\s+to)?|select|view|pick)\s+(?:the\s+)?(.+?)(?:\s+and\s+(?:fill|pause|apply|submit|review)|$)/i,
+  );
+  let title: string | undefined;
+  let company: string | undefined;
+  if (openMatch?.[1]) {
+    let phrase = openMatch[1]
+      .replace(/\b(?:listing|opening|position|role|job|posting)\b$/i, '')
+      .replace(/[.,;]+$/, '')
+      .trim();
+    const atMatch = phrase.match(/^(.+?)\s+at\s+([A-Za-z0-9][A-Za-z0-9 &.'-]{1,40})$/i);
+    if (atMatch?.[1] && atMatch?.[2]) {
+      phrase = atMatch[1].trim();
+      company = atMatch[2].trim();
+    }
+    if (
+      /^[a-z0-9]/i.test(phrase) &&
+      phrase.length >= 2 &&
+      !/^(?:this|the|form|page|login|screen|portal|jobs?|applications?|next(?:\s+step)?|it|here|apply)$/i.test(phrase)
+    ) {
+      title = phrase;
+    }
+  }
+  return { title, company, excludedCompany };
+}
+
 export function parseRequirementsFromMessage(
   message: string,
   current: AgentRequirements,
@@ -1082,23 +1050,31 @@ export function parseRequirementsFromMessage(
   const changedKeys: string[] = [];
 
   const roleKv = message.match(/(?:role|title|position)\s*[:=]\s*([^,\n;]+)/i);
-  const rolePhrase =
+  const rawRolePhrase =
     roleKv?.[1]?.trim() ||
-    message.match(/looking\s+for\s+([a-z0-9+#.\s/-]{2,45}?)(?:\s+(?:jobs?|roles?|openings?))?(?:\s+in\s+|\s+at\s+|\s+and\s+|,|$)/i)?.[1]?.trim() ||
-    message.match(/(?:search|find)\s+(?:for\s+)?([a-z0-9+#.\s/-]{2,45}?)(?:\s+(?:jobs?|roles?|openings?))(?:\s+in\s+|\s+at\s+|\s+and\s+|,|$)/i)?.[1]?.trim();
+    message.match(/looking\s+for\s+(?:me\s+)?([a-z0-9+#.\s/-]{2,48}?)(?:\s+(?:jobs?|roles?|openings?))?(?:\s+in\s+|\s+at\s+|\s+and\s+|,|$)/i)?.[1]?.trim() ||
+    message.match(/\bapply\s+to\s+([a-z0-9+#.\s/-]{2,48}?)(?:\s+(?:jobs?|roles?|openings?))(?:\s+in\s+|\s+at\s+|\s+and\s+|,|$)/i)?.[1]?.trim() ||
+    message.match(/(?:search|find)\s+(?:for\s+)?(?:me\s+)?([a-z0-9+#.\s/-]{2,48}?)(?:\s+(?:jobs?|roles?|openings?))?(?:\s+in\s+|\s+at\s+|\s+and\s+|,|$)/i)?.[1]?.trim();
+
+  const rolePhrase = rawRolePhrase
+    ? rawRolePhrase
+        .replace(/^(?:me|some|any|all|the|a|an)\s+/i, '')
+        .replace(/^(?:remote|hybrid|on-?site|wfh)\s+/i, '')
+        .replace(/\b(jobs?|roles?|openings?)\b$/i, '')
+        .trim()
+    : '';
 
   if (
     rolePhrase &&
-    !/^(out|the|my|all|any|some|more|matching|related|out\s+the|jobs?|openings?|page|form|login|screen|portal|this)$/i.test(
+    !/^(out|the|my|all|any|some|more|matching|related|out\s+the|jobs?|roles?|openings?|page|form|login|screen|portal|this|here|me|remote|hybrid|on-?site|wfh)$/i.test(
       rolePhrase,
     ) &&
-    !/\b(related\s+to|my\s+profile|and\s+apply|and\s+then|out\s+the)\b/i.test(rolePhrase) &&
+    !/\b(related\s+to|my\s+profile|and\s+apply|and\s+then|out\s+the|this\s+form|fill\s+this)\b/i.test(rolePhrase) &&
     rolePhrase.length >= 2 &&
     rolePhrase.length <= 50
   ) {
-    const cleaned = rolePhrase.replace(/\b(jobs?|roles?|openings?)\b$/i, '').trim();
-    if (cleaned && cleaned !== next.targetRole) {
-      next.targetRole = cleaned;
+    if (rolePhrase !== next.targetRole) {
+      next.targetRole = rolePhrase;
       changedKeys.push('targetRole');
     }
   }
@@ -1106,7 +1082,7 @@ export function parseRequirementsFromMessage(
   const locKv = message.match(/(?:location|city)\s*[:=]\s*([^,\n;]+)/i);
   const locPhrase =
     locKv?.[1]?.trim() ||
-    message.match(/\b(?:in|at)\s+(remote|hybrid|india|bengaluru|bangalore|mumbai|delhi(?:\s+ncr)?|ncr|hyderabad|pune|chennai|noida|gurgaon|gurugram|kolkata|ahmedabad|[A-Z][a-zA-Z]{2,20})\b/i)?.[1]?.trim();
+    message.match(KNOWN_LOCATION_RE)?.[1]?.trim();
   if (locPhrase && locPhrase !== next.location) {
     next.location = locPhrase;
     changedKeys.push('location');
@@ -1140,6 +1116,10 @@ export function parseRequirementsFromMessage(
     if (val.toLowerCase() !== next.workMode.toLowerCase()) {
       next.workMode = val;
       changedKeys.push('workMode');
+    }
+    if (!next.location && /remote/i.test(val)) {
+      next.location = 'remote';
+      changedKeys.push('location');
     }
   }
 
@@ -1226,6 +1206,9 @@ export function classifyAgentIntent(message: string, changedKeys: string[] = [])
   if (wantsApply) {
     return { kind: 'apply_jobs', maxJobs };
   }
+  if (/^open\s+(?:the\s+)?[a-z0-9+#]/i.test(lower) && !/\b(login|settings|account|tab|window|browser)\b/i.test(lower)) {
+    return { kind: 'apply_jobs', maxJobs: 1 };
+  }
   if (/\b(inspect|analyze|analyse|scan|what'?s\s+on|read\s+page|check\s+page|fields)\b/i.test(lower)) {
     return { kind: 'inspect' };
   }
@@ -1309,7 +1292,7 @@ function hasRealApplicationForm(controls: AgentDomControl[]): boolean {
 
 function buildInitialPlan(platformName: string): AgentPlanStep[] {
   return [
-    { id: 'login', title: `Sign in to ${platformName}`, status: 'in_progress' },
+    { id: 'login', title: `Sign in to ${platformName}`, status: 'pending' },
     { id: 'search', title: 'Find matching openings', status: 'pending' },
     { id: 'fill', title: 'Fill application & upload resume', status: 'pending' },
     { id: 'review', title: 'Human CAPTCHA / final review', status: 'pending' },
@@ -1565,8 +1548,25 @@ export class BrowserAgentService {
               : undefined,
           }
         : null,
+      filledReview: session.filledReview ? session.filledReview.map((item) => ({ ...item })) : undefined,
       latestFrame: includeFrame ? session.latestFrame : null,
     };
+  }
+
+  /** Return active sessions for this user without starting any browser (used by the Queue page). */
+  getActiveRuns(userId: string): Array<Omit<AgentSessionSnapshot, 'latestFrame'>> {
+    const out: Array<Omit<AgentSessionSnapshot, 'latestFrame'>> = [];
+    for (const session of this.sessions.values()) {
+      if (session.user.id !== userId) continue;
+      const isBusy =
+        Boolean(session.batchQueue) ||
+        this.isClaudeWorking(session) ||
+        ['working', 'waiting_captcha', 'waiting_login', 'waiting_review'].includes(session.status);
+      if (!isBusy) continue;
+      const { latestFrame: _f, ...rest } = this.toSnapshot(session, false);
+      out.push(rest);
+    }
+    return out;
   }
 
   async syncConfigForUser(userId: string): Promise<void> {
@@ -3478,12 +3478,37 @@ export class BrowserAgentService {
       return this.toSnapshot(session, true);
     }
     if (intent.kind === 'fill_form') {
+      if (session.page && !session.page.isClosed()) {
+        const controls = await this.inspectControls(session.page);
+        const hasForm = hasRealApplicationForm(controls) || Boolean(this.findNextStepControl(controls));
+        const submitCtrl = this.findSubmitControl(controls);
+        if (!hasForm && submitCtrl && submitCtrl.tag !== 'a') {
+          // One-click apply/submit button without inputs — pause cleanly instead of submitting.
+          await this.pauseOnSubmitIfReady(session, controls);
+          return this.toSnapshot(session, true);
+        }
+        if (!hasForm) {
+          const reqTarget = extractRequestedJobTarget(message);
+          await this.applyOpenJobPage(session, {
+            pauseBeforeSubmit: true,
+            jobTitle: reqTarget.title,
+            company: reqTarget.company,
+            excludedCompany: reqTarget.excludedCompany,
+            fromBatchQueue: false,
+          });
+          return this.toSnapshot(session, true);
+        }
+      }
       await this.runFillForm(session);
+      if (!session.pauseReason && !session.abortWork) {
+        await this.pauseOnSubmitIfReady(session);
+      }
       return this.toSnapshot(session, true);
     }
     if (intent.kind === 'apply_jobs') {
       await this.syncProfileIntoSession(session);
-      await this.runApplyCurrentOrQueued(session);
+      const reqTarget = extractRequestedJobTarget(message);
+      await this.runApplyCurrentOrQueued(session, reqTarget);
       return this.toSnapshot(session, true);
     }
     if (intent.kind === 'set_requirements') {
@@ -3926,7 +3951,7 @@ export class BrowserAgentService {
         session.pendingQuestions = controls.map((c) => ({
           ref: c.ref,
           frameUrl: c.frameUrl,
-          questionLabel: (c.groupLabel || c.label || c.placeholder || c.name || 'Question').replace(/\*/g, '').trim(),
+          questionLabel: (c.groupLabel || c.label || c.placeholder || c.name || 'Question').replace(/[\u2731\u2732\uFE61*]/g, '').trim(),
           tag: c.tag,
           type: c.type,
           name: c.name,
@@ -4339,7 +4364,20 @@ export class BrowserAgentService {
     const scope = control.frameUrl ? page.frames().find((f) => f.url() === control.frameUrl) ?? page : page;
     return scope
       .evaluate((ref) => {
-        const btn = ref ? document.querySelector(`[data-ap-ref="${ref}"]`) : null;
+        const findByRef = (root: Document | ShadowRoot, r: string): Element | null => {
+          const direct = root.querySelector(`[data-ap-ref="${r}"]`);
+          if (direct) return direct;
+          const all = root.querySelectorAll('*');
+          for (let i = 0; i < all.length; i++) {
+            const sr = (all[i] as HTMLElement).shadowRoot;
+            if (sr) {
+              const hit = findByRef(sr, r);
+              if (hit) return hit;
+            }
+          }
+          return null;
+        };
+        const btn = ref ? findByRef(document, ref) : null;
         const attrText = btn
           ? `${btn.getAttribute('data-action') || ''} ${btn.getAttribute('data-testid') || ''} ${btn.getAttribute('name') || ''} ${btn.getAttribute('id') || ''} ${btn.getAttribute('aria-label') || ''}`
           : '';
@@ -4787,6 +4825,8 @@ export class BrowserAgentService {
   }
 
   private resetPlanForJobRun(session: ManagedSession): void {
+    session.filledReview = [];
+    session.lastRunHadInexactAnswer = false;
     this.updatePlanStep(session, 'fill', 'pending', 'Scanning job page & form');
     this.updatePlanStep(session, 'review', 'pending', 'Human review / verification');
   }
@@ -5010,7 +5050,28 @@ export class BrowserAgentService {
       const scanned = await frame
         .evaluate(
           ({ framePrefix, baseIdx, maxCount, ox, oy }) => {
-            document.querySelectorAll('[data-ap-ref]').forEach((el) => el.removeAttribute('data-ap-ref'));
+            const roots: Array<Document | ShadowRoot> = [document];
+            const walkShadowRoots = (root: Document | ShadowRoot) => {
+              const all = root.querySelectorAll('*');
+              for (let i = 0; i < all.length; i++) {
+                const sr = (all[i] as HTMLElement).shadowRoot;
+                if (sr) {
+                  roots.push(sr);
+                  walkShadowRoots(sr);
+                }
+              }
+            };
+            walkShadowRoots(document);
+            for (const r of roots) {
+              r.querySelectorAll('[data-ap-ref]').forEach((el) => el.removeAttribute('data-ap-ref'));
+            }
+            const qAll = (sel: string): Element[] => {
+              const out: Element[] = [];
+              for (const r of roots) {
+                r.querySelectorAll(sel).forEach((el) => out.push(el));
+              }
+              return out;
+            };
             const results: Array<{
               index: number;
               ref: string;
@@ -5039,9 +5100,9 @@ export class BrowserAgentService {
             }> = [];
 
             const prioritized = [
-              ...Array.from(document.querySelectorAll('input, textarea, select, [role="combobox"], [aria-haspopup="listbox"], [role="radio"], [role="checkbox"]')),
-              ...Array.from(document.querySelectorAll('button, [role="button"], input[type="submit"], a[id*="apply" i], a[href*="apply" i], a[data-testid*="apply" i]')),
-              ...Array.from(document.querySelectorAll('a[href]')),
+              ...qAll('input, textarea, select, [role="combobox"], [aria-haspopup="listbox"], [role="radio"], [role="checkbox"]'),
+              ...qAll('button, [role="button"], input[type="submit"], a[id*="apply" i], a[href*="apply" i], a[data-testid*="apply" i]'),
+              ...qAll('a[href]'),
             ];
             const seen = new Set<Element>();
             let localIdx = 0;
@@ -5099,32 +5160,58 @@ export class BrowserAgentService {
                     )),
               );
 
+              const rootNode = el.getRootNode() as Document | ShadowRoot;
+              const isButtonOrLink =
+                !(customCombobox || roleAttr === 'combobox' || roleAttr === 'radio' || roleAttr === 'checkbox') &&
+                (tag === 'button' || tag === 'a' || type === 'submit' || type === 'button' || roleAttr === 'button');
               let label = el.getAttribute('aria-label') || '';
               if (!label) {
                 const labelledBy = el.getAttribute('aria-labelledby');
                 if (labelledBy) {
                   label = labelledBy
                     .split(/\s+/)
-                    .map((refId) => document.getElementById(refId)?.textContent?.trim() || '')
+                    .map((refId) => {
+                      const target =
+                        (rootNode && 'getElementById' in rootNode
+                          ? rootNode.getElementById(refId)
+                          : null) ||
+                        document.getElementById(refId);
+                      return target?.textContent?.trim() || '';
+                    })
                     .filter(Boolean)
                     .join(' ');
                 }
               }
-              if (!label && input.id) {
-                const forLabel = document.querySelector(`label[for="${CSS.escape(input.id)}"]`);
-                if (forLabel) label = forLabel.textContent?.trim() || '';
-              }
-              if (!label) {
-                const parentField = el.closest('label, fieldset, .form-group, .field, [class*="field" i], [data-testid*="question" i]');
-                if (parentField) {
-                  const innerLabel = parentField.querySelector('label, legend');
-                  label = (innerLabel?.textContent || parentField.textContent || '').trim().slice(0, 110);
+              if (isButtonOrLink) {
+                if (!label) {
+                  label = (el.textContent || input.value || '').replace(/\s+/g, ' ').trim().slice(0, 110);
                 }
-              }
-              if (!label) {
-                const prevSib = el.previousElementSibling;
-                if (prevSib && !prevSib.querySelector('input, select, textarea')) {
-                  label = (prevSib.textContent || '').trim().slice(0, 110);
+              } else {
+                if (!label && input.id) {
+                  const sel = `label[for="${CSS.escape(input.id)}"]`;
+                  const forLabel = rootNode?.querySelector?.(sel) || document.querySelector(sel);
+                  if (forLabel) label = forLabel.textContent?.trim() || '';
+                }
+                if (!label) {
+                  const parentField = el.closest('label, fieldset, .form-group, .field, [class*="field" i], [data-testid*="question" i]');
+                  if (parentField) {
+                    const innerLabel = parentField.querySelector('label, legend');
+                    if (innerLabel && tag !== 'select') {
+                      label = (innerLabel.textContent || '').trim().slice(0, 110);
+                    } else if (tag === 'select') {
+                      const sourceEl = (innerLabel || parentField).cloneNode(true) as HTMLElement;
+                      sourceEl.querySelectorAll('select, option, optgroup').forEach((n) => n.remove());
+                      label = (sourceEl.textContent || '').trim().slice(0, 110);
+                    } else {
+                      label = (parentField.textContent || '').trim().slice(0, 110);
+                    }
+                  }
+                }
+                if (!label) {
+                  const prevSib = el.previousElementSibling;
+                  if (prevSib && !prevSib.querySelector('input, select, textarea')) {
+                    label = (prevSib.textContent || '').trim().slice(0, 110);
+                  }
                 }
               }
 
@@ -5149,8 +5236,10 @@ export class BrowserAgentService {
               const required = Boolean(
                 input.required ||
                   el.getAttribute('aria-required') === 'true' ||
-                  /(?:^|\s)\*(?:\s|$)/.test(cleanLabel) ||
-                  /(?:^|\s)\*(?:\s|$)/.test(groupLabel),
+                  /(?:^|\s)[\u2731\u2732\uFE61*](?:\s|$)/.test(cleanLabel) ||
+                  /[\u2731\u2732\uFE61*]\s*$/.test(cleanLabel) ||
+                  /(?:^|\s)[\u2731\u2732\uFE61*](?:\s|$)/.test(groupLabel) ||
+                  /[\u2731\u2732\uFE61*]\s*$/.test(groupLabel),
               );
               const isChoice = type === 'checkbox' || type === 'radio' || roleAttr === 'radio' || roleAttr === 'checkbox';
               let options: Array<{ value: string; text: string }> | undefined;
@@ -5220,7 +5309,10 @@ export class BrowserAgentService {
                 max: maxAttr || undefined,
                 customCombobox: customCombobox || undefined,
                 valuePreview,
-                text: (el.closest('label')?.textContent || el.textContent || '').replace(/\s+/g, ' ').trim().slice(0, 60),
+                text: (isButtonOrLink
+                  ? el.textContent || input.value || ''
+                  : el.closest('label')?.textContent || el.textContent || ''
+                ).replace(/\s+/g, ' ').trim().slice(0, 60),
                 inSearchOrNavChrome,
                 box: {
                   x: Math.round(rect.left + ox),
@@ -5244,8 +5336,13 @@ export class BrowserAgentService {
         .catch(() => []);
 
       for (const item of scanned) {
+        const sanitizedLabel =
+          item.tag === 'select' && item.options?.length
+            ? stripSelectOptionText(item.label, item.options)
+            : item.label;
         allControls.push({
           ...item,
+          label: sanitizedLabel,
           ...(isChildFrame ? { frameUrl: frame.url() } : {}),
         });
       }
@@ -5308,145 +5405,46 @@ export class BrowserAgentService {
 
   private async runSearchJobs(session: ManagedSession): Promise<JobOpening[]> {
     if (!session.page || session.page.isClosed()) return [];
-    if (await this.evaluateGateAfterAction(session)) return [];
 
     const adapter = getPlatformAdapter(session.platform);
+    const role = session.requirements.targetRole.trim();
+    if (!role) {
+      this.pushMessage(session, {
+        role: 'agent',
+        kind: 'text',
+        text: 'What role should I search for? Tell me a role (e.g. "search React Developer in Bengaluru").',
+      });
+      this.emitState(session);
+      return [];
+    }
+    const location = session.requirements.location.trim();
+
     session.status = 'working';
-    this.updatePlanStep(session, 'search', 'in_progress', `Searching ${session.requirements.targetRole}`);
+    this.updatePlanStep(session, 'search', 'in_progress', `Searching ${role}`);
     this.emitState(session);
 
-    const role = session.requirements.targetRole || 'Software Engineer';
-    const location = session.requirements.location || 'Bengaluru';
-
-    // Avoid typing into account/settings/auth search boxes — jump directly to portal job search URL.
     const onAccountOrAuthPage = isAuthOrAccountSettingsUrl(session.page.url() || session.currentUrl);
     if (!onAccountOrAuthPage) {
       await this.dismissCookieBannerIfPresent(session.page);
     }
-    const controls = onAccountOrAuthPage ? [] : await this.inspectControls(session.page);
-    const searchInput = controls.find(
-      (c) =>
-        c.tag === 'input' &&
-        ['text', 'search', 'input'].includes(c.type) &&
-        /(keyword|skill|designation|job|search|title|role|query|what)/i.test(
-          `${c.label} ${c.placeholder} ${c.name} ${c.id}`,
-        ),
-    );
-    const locationInput = controls.find(
-      (c) =>
-        c.tag === 'input' &&
-        /(location|city|where|place)/i.test(`${c.label} ${c.placeholder} ${c.name} ${c.id}`),
-    );
 
-    if (searchInput && adapter.supportsSearch && !onAccountOrAuthPage) {
-      const clickedSearch = await this.cursorClickControl(
-        session,
-        searchInput,
-        `Clicking Search (${searchInput.placeholder || 'Keywords'})`,
-      );
-      await session.page.keyboard.press('Control+A').catch(() => undefined);
-      session.cursor = { ...session.cursor, mode: 'typing', label: `Typing "${role}"`, highlightBox: clickedSearch.box };
-      this.emitCursor(session);
-      await session.page.keyboard.insertText(role);
+    this.pushMessage(session, {
+      role: 'agent',
+      kind: 'action',
+      text: `Searching ${adapter.name} for "${role}"${location ? ` in "${location}"` : ''}…`,
+    });
 
-      if (locationInput && !session.abortWork) {
-        const clickedLoc = await this.cursorClickControl(session, locationInput, 'Clicking Location field');
-        await session.page.keyboard.press('Control+A').catch(() => undefined);
-        session.cursor = { ...session.cursor, mode: 'typing', label: `Typing "${location}"`, highlightBox: clickedLoc.box };
-        this.emitCursor(session);
-        await session.page.keyboard.insertText(location);
-      }
-
-      const searchBtn = controls.find(
-        (c) =>
-          (c.tag === 'button' || c.type === 'submit') &&
-          /(search|find\s*jobs|go|explore)/i.test(`${c.text} ${c.label}`),
-      );
-      if (searchBtn && !session.abortWork) {
-        await this.cursorClickControl(session, searchBtn, 'Clicking Search button');
-        await session.page.waitForLoadState('domcontentloaded', { timeout: 12_000 }).catch(() => undefined);
-      } else {
-        await session.page.keyboard.press('Enter').catch(() => undefined);
-      }
-      await session.page.waitForTimeout(900);
-    } else if (adapter.supportsSearch) {
-      const searchUrl = adapter.buildSearchUrl(role, location);
-      this.pushMessage(session, {
-        role: 'agent',
-        kind: 'action',
-        text: `Opening ${adapter.name} search results for "${role}" in "${location}"…`,
-      });
-      await session.page.goto(searchUrl, { waitUntil: 'domcontentloaded', timeout: 25_000 }).catch(() => undefined);
-      session.currentUrl = session.page.url() || searchUrl;
-      session.pageTitle = (await session.page.title().catch(() => '')) || adapter.name;
-      await session.page
-        .waitForSelector(adapter.extraction.cardSelectors.join(', '), { timeout: 3500 })
-        .catch(() => undefined);
-      await session.page.waitForTimeout(500);
-    }
-
+    const result = await executeSharedPortalSearch({
+      page: session.page,
+      adapter,
+      query: role,
+      location,
+      maxResults: 15,
+      allowInteractiveSearchBox: !onAccountOrAuthPage,
+    });
+    session.currentUrl = session.page.url() || session.currentUrl;
+    session.pageTitle = (await session.page.title().catch(() => '')) || adapter.name;
     await this.captureFallbackFrame(session);
-    if (await this.evaluateGateAfterAction(session)) return [];
-
-    // Stage 1 + Stage 2 fallback extraction across portal cards & job links
-    const extracted = await session.page
-      .evaluate((ext) => {
-        const items: Array<{
-          title: string;
-          company: string;
-          location: string;
-          salary: string;
-          jobUrl: string;
-        }> = [];
-        const seen = new Set<string>();
-
-        const cards = Array.from(document.querySelectorAll(ext.cardSelectors.join(', ')));
-        for (const card of cards) {
-          if (items.length >= 15) break;
-          const anchor = card.querySelector(ext.linkSelectors.join(', ')) as HTMLAnchorElement | null;
-          const href = anchor?.href || (card as HTMLAnchorElement).href || '';
-          if (!href || !href.startsWith('http') || seen.has(href)) continue;
-          const titleEl = card.querySelector(ext.titleSelectors.join(', '));
-          const title = (titleEl?.textContent || anchor?.textContent || '').replace(/\s+/g, ' ').trim();
-          if (!title || title.length < 3) continue;
-          seen.add(href);
-          const companyEl = card.querySelector(ext.companySelectors.join(', '));
-          const locEl = card.querySelector(ext.locationSelectors.join(', '));
-          const salEl = ext.salarySelectors.length ? card.querySelector(ext.salarySelectors.join(', ')) : null;
-          items.push({
-            title: title.slice(0, 120),
-            company: (companyEl?.textContent || '').replace(/\s+/g, ' ').trim().slice(0, 80) || 'Hiring Company',
-            location: (locEl?.textContent || '').replace(/\s+/g, ' ').trim().slice(0, 80),
-            salary: (salEl?.textContent || '').replace(/\s+/g, ' ').trim().slice(0, 60),
-            jobUrl: href,
-          });
-        }
-
-        if (items.length < 2 && ext.fallbackHrefPattern) {
-          const fallbackLinks = Array.from(
-            document.querySelectorAll(
-              `a[href*="${ext.fallbackHrefPattern}"], a[href*="/viewjob"], a[href*="job-listings"], a[href*="/jobs/view/"]`,
-            ),
-          ) as HTMLAnchorElement[];
-          for (const a of fallbackLinks) {
-            if (items.length >= 15) break;
-            const href = a.href || '';
-            if (!href || !href.startsWith('http') || seen.has(href)) continue;
-            const text = (a.textContent || a.getAttribute('aria-label') || '').replace(/\s+/g, ' ').trim();
-            if (text.length < 4 || /^(apply|save|report|login|sign in)$/i.test(text)) continue;
-            seen.add(href);
-            items.push({
-              title: text.slice(0, 120),
-              company: 'Hiring Company',
-              location: '',
-              salary: '',
-              jobUrl: href,
-            });
-          }
-        }
-        return items;
-      }, adapter.extraction)
-      .catch(() => []);
 
     session.cursor = {
       ...session.cursor,
@@ -5456,7 +5454,26 @@ export class BrowserAgentService {
       highlightBox: null,
     };
     this.emitCursor(session);
+
+    if (result.blocked === 'captcha' || result.blocked === 'login' || result.blocked === 'blocked') {
+      const gated = await this.evaluateGateAfterAction(session);
+      if (!gated) {
+        if (result.blocked === 'login') {
+          session.status = 'waiting_login';
+          session.pauseReason = 'login';
+          session.pauseMessage = result.message;
+        } else {
+          session.status = 'ready';
+        }
+      }
+      this.updatePlanStep(session, 'search', 'paused', result.blocked);
+      this.pushMessage(session, { role: 'agent', kind: 'text', text: result.message });
+      this.emitState(session);
+      return [];
+    }
+
     session.status = 'ready';
+    const extracted = result.jobs;
 
     let savedJobs: JobOpening[] = [];
     if (extracted.length > 0) {
@@ -5468,7 +5485,9 @@ export class BrowserAgentService {
           company: item.company,
           location: item.location,
           salary: item.salary,
+          recruiterContact: item.recruiterContact ?? '',
           jobUrl: item.jobUrl,
+          externalId: item.externalId ?? '',
           status: 'queued',
         })),
       );
@@ -5479,15 +5498,15 @@ export class BrowserAgentService {
       this.pushMessage(session, {
         role: 'agent',
         kind: 'jobs',
-        text: `Found ${extracted.length} ${role} openings on ${adapter.name} (${created.length} added to queue). Opening the top match next!`,
+        text: `${result.message} (${created.length} added to queue).`,
         jobsPreview: extracted.slice(0, 5).map((item) => ({ ...item, id: idByUrl.get(item.jobUrl) })),
       });
     } else {
-      this.updatePlanStep(session, 'search', 'in_progress', 'Search page loaded');
+      this.updatePlanStep(session, 'search', 'pending', result.blocked || 'No matches');
       this.pushMessage(session, {
         role: 'agent',
         kind: 'text',
-        text: `Navigated to ${adapter.name} search results (${session.currentUrl}). If a verification challenge or filter popup appeared on the left, clear it once and click "Search Jobs" again.`,
+        text: result.message,
       });
     }
     this.emitState(session);
@@ -5500,7 +5519,7 @@ export class BrowserAgentService {
     req: AgentRequirements,
     trainedRules: AgentTrainedAnswer[] = [],
     platform?: PlatformName,
-  ): { value: string; fieldLabel: string; ruleId?: string } | null {
+  ): { value: string; fieldLabel: string; ruleId?: string; source?: 'profile' | 'trained'; exact?: boolean } | null {
     return resolveLegacyFieldValue(control, profile, req, trainedRules, platform);
   }
 
@@ -5810,11 +5829,13 @@ export class BrowserAgentService {
       if (!(c.tag === 'button' || c.tag === 'a' || c.type === 'submit' || c.type === 'button')) {
         return false;
       }
-      const combined = `${c.text} ${c.label}`.replace(/\s+/g, ' ').trim();
+      const rawText = (c.text || '').replace(/\s+/g, ' ').trim();
+      const rawLabel = (c.label || '').replace(/\s+/g, ' ').trim();
+      const combined = rawText || rawLabel;
       if (
         !combined ||
         /\b(submit|back|cancel|previous|filter|activate|sign\s*in|log\s*in|save\s*and\s*close|save\s*job|skip|change)\b/i.test(
-          combined,
+          `${rawText} ${rawLabel}`,
         )
       ) {
         return false;
@@ -6033,6 +6054,38 @@ export class BrowserAgentService {
       this.store.getLocalResumeForPlaywright(session.user),
       this.store.listTrainedAnswers(session.user.id),
     ]);
+    const profileKnownText = serializeCandidateProfileForAgent(profile);
+    const buildLegacyFacts = (
+      control: AgentDomControl,
+      suggested: string | null,
+      tickAllowed = false,
+    ): AnswerFacts => ({
+      known: [
+        profileKnownText,
+        ...trainedRules.map((r) => r.answer),
+        ...Object.values(session.requirements).filter((v) => typeof v === 'string'),
+      ].join('\n'),
+      replies: '',
+      suggested,
+      tickAllowed,
+    });
+    const filledReviewItems: AgentFilledReviewItem[] = [];
+    let hadInexactAnswer = false;
+    const recordReview = (
+      label: string,
+      value: string,
+      source: AgentFilledReviewItem['source'],
+      exact: boolean,
+    ) => {
+      const cleanLabel = cleanQuestionLabel(label).slice(0, 80) || 'Field';
+      const cleanValue = value.replace(/\s+/g, ' ').trim().slice(0, 120);
+      if (!cleanValue) return;
+      const idx = filledReviewItems.findIndex((x) => x.label.toLowerCase() === cleanLabel.toLowerCase());
+      const item: AgentFilledReviewItem = { label: cleanLabel, value: cleanValue, source, exact };
+      if (idx >= 0) filledReviewItems[idx] = item;
+      else filledReviewItems.push(item);
+      if (!exact || source === 'ai') hadInexactAnswer = true;
+    };
 
     let controls = await this.inspectControls(session.page);
     session.lastControlsCount = controls.length;
@@ -6040,274 +6093,386 @@ export class BrowserAgentService {
     const verifiedPrefilled: string[] = [];
     const handledRefs = new Set<string>();
     const handledRadioGroups = new Set<string>();
+    const uploadedResumeKeys = new Set<string>();
+    const filledFieldKeys = new Map<string, string>();
+    let llmAnswers = new Map<string, { value: string; fieldLabel?: string }>();
+    let llmQueried = false;
 
-    // 0. Upload resume file controls FIRST so ATS PDF auto-parse (Lever, iCIMS, Workable) runs before typing text inputs
-    if (resumePath) {
-      const currentUrl = session.page.url() || session.currentUrl;
-      const playbook = matchAtsPlaybook(currentUrl);
-      let uploadedAnyResume = false;
-      for (const control of controls) {
-        if (session.abortWork) break;
-        if (control.tag !== 'input' || control.type !== 'file') continue;
-        const resolved = await this.cursorClickControl(
-          session,
-          control,
-          `Uploading ${profile.resumeFilename || 'resume.pdf'}`,
-          true,
-        );
-        let uploaded = false;
-        try {
-          const safeId = control.id.replace(/["\\]/g, '\\$&');
-          const locator =
-            resolved.locator ??
-            (control.id
-              ? session.page.locator(`[id="${safeId}"]`).first()
-              : session.page.locator('input[type="file"]').first());
-          await locator.setInputFiles(resumePath);
-          uploaded = true;
-        } catch {
-          for (const btnSel of playbook?.resumeButtonSelectors ?? ["[aria-labelledby*='resume' i] button"]) {
-            const btnLoc = session.page.locator(btnSel).first();
-            if ((await btnLoc.count().catch(() => 0)) > 0 && (await btnLoc.isVisible().catch(() => false))) {
-              const chooserPromise = session.page.waitForEvent('filechooser', { timeout: 1200 }).catch(() => null);
-              await btnLoc.click().catch(() => undefined);
-              const chooser = await chooserPromise;
-              if (chooser) {
-                await chooser.setFiles(resumePath).catch(() => undefined);
-                uploaded = true;
-                break;
+    const controlKey = (c: AgentDomControl) =>
+      `${c.frameUrl || ''}::${c.tag}::${c.type}::${c.id || c.name || c.label || c.ref}`;
+
+    for (let pass = 0; pass < 4; pass++) {
+      if (session.abortWork) break;
+      let filledThisPass = 0;
+
+      // 0. Upload resume file controls FIRST so ATS PDF auto-parse (Lever, iCIMS, Workable) runs before typing text inputs
+      if (resumePath) {
+        const currentUrl = session.page.url() || session.currentUrl;
+        const playbook = matchAtsPlaybook(currentUrl);
+        let uploadedAnyResume = false;
+        for (const control of controls) {
+          if (session.abortWork) break;
+          if (control.tag !== 'input' || control.type !== 'file') continue;
+          const rk = controlKey(control);
+          if (uploadedResumeKeys.has(rk)) {
+            handledRefs.add(control.ref);
+            continue;
+          }
+          const resolved = await this.cursorClickControl(
+            session,
+            control,
+            `Uploading ${profile.resumeFilename || 'resume.pdf'}`,
+            true,
+          );
+          let uploaded = false;
+          try {
+            const safeId = control.id.replace(/["\\]/g, '\\$&');
+            const locator =
+              resolved.locator ??
+              (control.id
+                ? session.page.locator(`[id="${safeId}"]`).first()
+                : session.page.locator('input[type="file"]').first());
+            await locator.setInputFiles(resumePath);
+            uploaded = true;
+          } catch {
+            for (const btnSel of playbook?.resumeButtonSelectors ?? ["[aria-labelledby*='resume' i] button"]) {
+              const btnLoc = session.page.locator(btnSel).first();
+              if ((await btnLoc.count().catch(() => 0)) > 0 && (await btnLoc.isVisible().catch(() => false))) {
+                const chooserPromise = session.page.waitForEvent('filechooser', { timeout: 1200 }).catch(() => null);
+                await btnLoc.click().catch(() => undefined);
+                const chooser = await chooserPromise;
+                if (chooser) {
+                  await chooser.setFiles(resumePath).catch(() => undefined);
+                  uploaded = true;
+                  break;
+                }
               }
             }
           }
+          if (uploaded) {
+            uploadedResumeKeys.add(rk);
+            handledRefs.add(control.ref);
+            filledFields.push(`Resume (${profile.resumeFilename})`);
+            recordReview('Resume', profile.resumeFilename || 'resume', 'resume', true);
+            uploadedAnyResume = true;
+            filledThisPass += 1;
+          }
         }
-        if (uploaded) {
+        if (uploadedAnyResume && playbook?.uploadResumeFirst) {
+          await this.waitForSpaFormReady(session.page, 350);
+          controls = await this.inspectControls(session.page);
+          session.lastControlsCount = controls.length;
+        }
+      }
+
+      if (!llmQueried) {
+        llmQueried = true;
+        llmAnswers =
+          options?.askAi === false
+            ? new Map<string, { value: string; fieldLabel?: string }>()
+            : await this.runExternalBatchFieldFiller(session, controls, profile, trainedRules);
+      }
+
+      // 1. Fill radio / choice groups (trained Q&A, resume selection, commute/eligibility, yes/no)
+      const radioGroups = new Map<string, AgentDomControl[]>();
+      for (const c of controls) {
+        if (c.inSearchOrNavChrome) continue;
+        if (c.type === 'radio' || c.role === 'radio') {
+          const gk = (c.name || c.groupLabel || c.label || c.ref).toLowerCase();
+          const arr = radioGroups.get(gk) ?? [];
+          arr.push(c);
+          radioGroups.set(gk, arr);
+        }
+      }
+      for (const [gk, opts] of radioGroups.entries()) {
+        if (session.abortWork) break;
+        if (handledRadioGroups.has(gk)) continue;
+        const sample = opts[0]!;
+        const questionKey = `${sample.groupLabel || ''} ${sample.name || ''} ${sample.label || ''}`.trim();
+        const decision = this.resolveRadioGroupDefault(opts, questionKey, profile, session.requirements, trainedRules, session.platform);
+        if (!decision?.desiredAnswer) continue;
+
+        const { desiredAnswer, displayLabel, ruleId } = decision;
+        const radioRefusal = refuseAnswer(
+          sample,
+          desiredAnswer,
+          buildLegacyFacts(sample, desiredAnswer),
+        );
+        if (radioRefusal) continue;
+
+        const alreadyChecked = opts.find((o) => o.checked);
+        if (
+          alreadyChecked &&
+          alreadyChecked.text.toLowerCase().includes(desiredAnswer.toLowerCase())
+        ) {
+          handledRadioGroups.add(gk);
+          verifiedPrefilled.push(displayLabel);
+          recordReview(displayLabel, desiredAnswer, 'prefilled', true);
+          continue;
+        }
+
+        const targetOpt =
+          opts.find((o) => `${o.text} ${o.label}`.trim().toLowerCase() === desiredAnswer.toLowerCase()) ??
+          opts.find((o) => `${o.text} ${o.label}`.toLowerCase().includes(desiredAnswer.toLowerCase()));
+        if (targetOpt) {
+          const resolvedOpt = await this.cursorClickControl(
+            session,
+            targetOpt,
+            `Selecting ${displayLabel}: ${desiredAnswer}`,
+            true,
+          );
+          if (resolvedOpt.locator) {
+            const isAlreadyChecked = await resolvedOpt.locator.isChecked().catch(() => false);
+            if (!isAlreadyChecked) {
+              await resolvedOpt.locator.check({ force: true }).catch(async () => {
+                await resolvedOpt.locator!.click({ force: true }).catch(() => undefined);
+              });
+            }
+          }
+          handledRadioGroups.add(gk);
+          filledFields.push(displayLabel);
+          filledThisPass += 1;
+          recordReview(displayLabel, desiredAnswer, ruleId ? 'trained' : 'profile', true);
+          if (ruleId) {
+            void this.store.recordTrainedAnswerHit(session.user.id, ruleId);
+          }
+          this.scheduleFallbackFrame(session, 90);
+        }
+      }
+
+      // 2. Check required / consent / terms checkboxes safely (never newsletter/marketing opt-ins)
+      for (const control of controls) {
+        if (session.abortWork) break;
+        if (control.inSearchOrNavChrome) continue;
+        if (control.type !== 'checkbox' && control.role !== 'checkbox') continue;
+
+        const cbDecision = this.resolveCheckboxAction(control, trainedRules, session.platform);
+        if (!cbDecision) continue;
+        if (
+          cbDecision.desiredChecked &&
+          refuseAnswer(control, 'Yes', buildLegacyFacts(control, 'Yes', true))
+        ) {
+          continue;
+        }
+        if (Boolean(control.checked) === cbDecision.desiredChecked) {
           handledRefs.add(control.ref);
-          filledFields.push(`Resume (${profile.resumeFilename})`);
-          uploadedAnyResume = true;
+          if (cbDecision.desiredChecked && !filledFieldKeys.has(controlKey(control))) {
+            filledFieldKeys.set(controlKey(control), 'Checked');
+            verifiedPrefilled.push(cbDecision.fieldLabel);
+            recordReview(cbDecision.fieldLabel, 'Checked', 'prefilled', true);
+          }
+          continue;
         }
-      }
-      if (uploadedAnyResume && playbook?.uploadResumeFirst) {
-        await this.waitForSpaFormReady(session.page, 350);
-        controls = await this.inspectControls(session.page);
-        session.lastControlsCount = controls.length;
-      }
-    }
 
-    const llmAnswers =
-      options?.askAi === false
-        ? new Map<string, { value: string; fieldLabel?: string }>()
-        : await this.runExternalBatchFieldFiller(session, controls, profile, trainedRules);
-
-    // 1. Fill radio / choice groups (trained Q&A, resume selection, commute/eligibility, yes/no)
-    const radioGroups = new Map<string, AgentDomControl[]>();
-    for (const c of controls) {
-      if (c.inSearchOrNavChrome) continue;
-      if (c.type === 'radio' || c.role === 'radio') {
-        const gk = (c.name || c.groupLabel || c.label || c.ref).toLowerCase();
-        const arr = radioGroups.get(gk) ?? [];
-        arr.push(c);
-        radioGroups.set(gk, arr);
-      }
-    }
-    for (const [gk, opts] of radioGroups.entries()) {
-      if (session.abortWork) break;
-      const sample = opts[0]!;
-      const questionKey = `${sample.groupLabel || ''} ${sample.name || ''} ${sample.label || ''}`.trim();
-      const decision = this.resolveRadioGroupDefault(opts, questionKey, profile, session.requirements, trainedRules, session.platform);
-      if (!decision?.desiredAnswer) continue;
-
-      const { desiredAnswer, displayLabel, ruleId } = decision;
-      const alreadyChecked = opts.find((o) => o.checked);
-      if (
-        alreadyChecked &&
-        alreadyChecked.text.toLowerCase().includes(desiredAnswer.toLowerCase())
-      ) {
-        handledRadioGroups.add(gk);
-        verifiedPrefilled.push(displayLabel);
-        continue;
-      }
-
-      const targetOpt =
-        opts.find((o) => `${o.text} ${o.label}`.trim().toLowerCase() === desiredAnswer.toLowerCase()) ??
-        opts.find((o) => `${o.text} ${o.label}`.toLowerCase().includes(desiredAnswer.toLowerCase()));
-      if (targetOpt) {
-        const resolvedOpt = await this.cursorClickControl(
+        const resolvedCb = await this.cursorClickControl(
           session,
-          targetOpt,
-          `Selecting ${displayLabel}: ${desiredAnswer}`,
+          control,
+          `${cbDecision.desiredChecked ? 'Checking' : 'Unchecking'} ${cbDecision.fieldLabel}`,
           true,
         );
-        if (resolvedOpt.locator) {
-          const isAlreadyChecked = await resolvedOpt.locator.isChecked().catch(() => false);
-          if (!isAlreadyChecked) {
-            await resolvedOpt.locator.check({ force: true }).catch(async () => {
-              await resolvedOpt.locator!.click({ force: true }).catch(() => undefined);
+        if (resolvedCb.locator) {
+          if (cbDecision.desiredChecked) {
+            await resolvedCb.locator.check({ force: true }).catch(async () => {
+              await resolvedCb.locator!.click({ force: true }).catch(() => undefined);
+            });
+          } else {
+            await resolvedCb.locator.uncheck({ force: true }).catch(async () => {
+              await resolvedCb.locator!.click({ force: true }).catch(() => undefined);
             });
           }
         }
-        handledRadioGroups.add(gk);
-        filledFields.push(displayLabel);
-        if (ruleId) {
-          void this.store.recordTrainedAnswerHit(session.user.id, ruleId);
+        handledRefs.add(control.ref);
+        filledFieldKeys.set(controlKey(control), cbDecision.desiredChecked ? 'Checked' : 'Unchecked');
+        filledFields.push(cbDecision.fieldLabel);
+        filledThisPass += 1;
+        recordReview(
+          cbDecision.fieldLabel,
+          cbDecision.desiredChecked ? 'Checked' : 'Unchecked',
+          cbDecision.ruleId ? 'trained' : 'profile',
+          true,
+        );
+        if (cbDecision.ruleId) {
+          void this.store.recordTrainedAnswerHit(session.user.id, cbDecision.ruleId);
         }
         this.scheduleFallbackFrame(session, 90);
       }
-    }
 
-    // 2. Check required / consent / terms checkboxes safely (never newsletter/marketing opt-ins)
-    for (const control of controls) {
-      if (session.abortWork) break;
-      if (control.inSearchOrNavChrome) continue;
-      if (control.type !== 'checkbox' && control.role !== 'checkbox') continue;
+      // 3. Fill ALL application text / number / date / select / combobox fields (resumes already attached in step 0)
+      for (const control of controls) {
+        if (session.abortWork) break;
+        if (control.tag === 'input' && control.type === 'file') continue;
+        if (!isApplicationFormControl(control)) continue;
 
-      const cbDecision = this.resolveCheckboxAction(control, trainedRules, session.platform);
-      if (!cbDecision) continue;
-      if (Boolean(control.checked) === cbDecision.desiredChecked) {
-        handledRefs.add(control.ref);
-        if (cbDecision.desiredChecked) verifiedPrefilled.push(cbDecision.fieldLabel);
-        continue;
-      }
-
-      const resolvedCb = await this.cursorClickControl(
-        session,
-        control,
-        `${cbDecision.desiredChecked ? 'Checking' : 'Unchecking'} ${cbDecision.fieldLabel}`,
-        true,
-      );
-      if (resolvedCb.locator) {
-        if (cbDecision.desiredChecked) {
-          await resolvedCb.locator.check({ force: true }).catch(async () => {
-            await resolvedCb.locator!.click({ force: true }).catch(() => undefined);
-          });
-        } else {
-          await resolvedCb.locator.uncheck({ force: true }).catch(async () => {
-            await resolvedCb.locator!.click({ force: true }).catch(() => undefined);
-          });
+        const ck = controlKey(control);
+        if (filledFieldKeys.has(ck) && (control.valuePreview || '').trim()) {
+          handledRefs.add(control.ref);
+          continue;
         }
+
+        const deterministicMatch = this.resolveFieldValue(control, profile, session.requirements, trainedRules, session.platform);
+        const llmAns = llmAnswers.get(control.ref);
+        const isTrainedOrStructuredProfile = Boolean(
+          deterministicMatch?.ruleId ||
+            (deterministicMatch &&
+              [
+                'Email',
+                'Phone Number',
+                'Full Name',
+                'First Name',
+                'Last Name',
+                'Date of Birth',
+                'Age',
+                'Gender',
+                'Nationality',
+                'Languages',
+                'Postal Code',
+                'Street Address',
+                'State',
+                'Country',
+                'Current CTC',
+                'Expected CTC',
+                'Notice Period',
+                'Location',
+                'Current Employer',
+                'Education',
+                'Field of Study',
+                'University / College',
+                'Graduation Year',
+                'CGPA / Percentage',
+                'Work Authorization',
+                'Visa Sponsorship',
+                'Commute / Relocation',
+                'Work Mode',
+                'Disability Status',
+                'Veteran Status',
+                'LinkedIn URL',
+                'GitHub / Code URL',
+                'Portfolio URL',
+                'Achievements',
+              ].includes(deterministicMatch.fieldLabel)),
+        );
+        const match: {
+          value: string;
+          fieldLabel: string;
+          ruleId?: string;
+          source: AgentFilledReviewItem['source'];
+          exact: boolean;
+        } | null =
+          llmAns && llmAns.value && !isTrainedOrStructuredProfile
+            ? {
+                value: llmAns.value,
+                fieldLabel:
+                  llmAns.fieldLabel ||
+                  deterministicMatch?.fieldLabel ||
+                  control.label ||
+                  control.name ||
+                  'Field',
+                ruleId: deterministicMatch?.ruleId,
+                source: 'ai',
+                exact: false,
+              }
+            : deterministicMatch
+              ? {
+                  value: deterministicMatch.value,
+                  fieldLabel: deterministicMatch.fieldLabel,
+                  ruleId: deterministicMatch.ruleId,
+                  source: deterministicMatch.source ?? (deterministicMatch.ruleId ? 'trained' : 'profile'),
+                  exact: deterministicMatch.exact !== false,
+                }
+              : llmAns?.value
+                ? {
+                    value: llmAns.value,
+                    fieldLabel: llmAns.fieldLabel || control.label || control.name || 'Field',
+                    source: 'ai',
+                    exact: false,
+                  }
+                : null;
+        if (!match || !match.value) continue;
+
+        // Step 1.7: Built-in & external-batch fillers pass through the exact same answer-guard rules as Claude.
+        const refusal = refuseAnswer(
+          control,
+          match.value,
+          buildLegacyFacts(control, deterministicMatch?.value ?? null, false),
+        );
+        if (refusal) continue;
+
+        const scope =
+          control.frameUrl
+            ? session.page.frames().find((f) => f.url() === control.frameUrl) ?? session.page
+            : session.page;
+        const currentLiveVal =
+          control.tag === 'select' || control.customCombobox
+            ? control.valuePreview
+            : control.ref
+              ? await scope
+                  .locator(`[data-ap-ref="${control.ref.replace(/["\\]/g, '\\$&')}"]`)
+                  .first()
+                  .inputValue()
+                  .catch(() => control.valuePreview)
+              : control.valuePreview;
+
+        if (this.shouldPreservePrefilledValue(currentLiveVal, match.fieldLabel, match.value)) {
+          handledRefs.add(control.ref);
+          filledFieldKeys.set(ck, currentLiveVal || match.value);
+          if (pass === 0) {
+            verifiedPrefilled.push(match.fieldLabel);
+            recordReview(match.fieldLabel, currentLiveVal || match.value, 'prefilled', true);
+          }
+          continue;
+        }
+
+        const resolved = await this.cursorClickControl(session, control, `Filling ${match.fieldLabel}`, true);
+        if (session.abortWork) break;
+
+        session.cursor = {
+          ...session.cursor,
+          mode: 'typing',
+          label: `Entering ${match.fieldLabel}`,
+          highlightBox: resolved.box,
+        };
+        this.emitCursor(session);
+
+        await this.typeVerifiedInputValue(session.page, resolved.locator, control, match.value);
+        handledRefs.add(control.ref);
+        filledFieldKeys.set(ck, match.value);
+        filledFields.push(match.fieldLabel);
+        filledThisPass += 1;
+        recordReview(match.fieldLabel, match.value, match.source, match.exact);
+        if (match.ruleId) {
+          void this.store.recordTrainedAnswerHit(session.user.id, match.ruleId);
+        }
+        this.scheduleFallbackFrame(session, 90);
       }
-      handledRefs.add(control.ref);
-      filledFields.push(cbDecision.fieldLabel);
-      if (cbDecision.ruleId) {
-        void this.store.recordTrainedAnswerHit(session.user.id, cbDecision.ruleId);
-      }
-      this.scheduleFallbackFrame(session, 90);
+
+      if (filledThisPass === 0 || session.abortWork) break;
+      await session.page.waitForTimeout(80).catch(() => undefined);
+      controls = await this.inspectControls(session.page);
+      session.lastControlsCount = controls.length;
     }
 
-    // 3. Fill ALL application text / number / date / select / combobox fields (resumes already attached in step 0)
-    for (const control of controls) {
-      if (session.abortWork) break;
-      if (control.tag === 'input' && control.type === 'file') continue;
-      if (!isApplicationFormControl(control)) continue;
-
-      const deterministicMatch = this.resolveFieldValue(control, profile, session.requirements, trainedRules, session.platform);
-      const llmAns = llmAnswers.get(control.ref);
-      const isTrainedOrStructuredProfile = Boolean(
-        deterministicMatch?.ruleId ||
-          (deterministicMatch &&
-            [
-              'Email',
-              'Phone Number',
-              'Full Name',
-              'First Name',
-              'Last Name',
-              'Date of Birth',
-              'Age',
-              'Gender',
-              'Nationality',
-              'Languages',
-              'Postal Code',
-              'Street Address',
-              'State',
-              'Country',
-              'Current CTC',
-              'Expected CTC',
-              'Notice Period',
-              'Location',
-              'Current Employer',
-              'Education',
-              'Field of Study',
-              'University / College',
-              'Graduation Year',
-              'CGPA / Percentage',
-              'Work Authorization',
-              'Visa Sponsorship',
-              'Commute / Relocation',
-              'Work Mode',
-              'Disability Status',
-              'Veteran Status',
-              'LinkedIn URL',
-              'GitHub / Code URL',
-              'Portfolio URL',
-              'Achievements',
-            ].includes(deterministicMatch.fieldLabel)),
+    // Merge recorded Q&A items into session.filledReview (Step 1.8)
+    const mergedReview = [...(session.filledReview ?? [])];
+    for (const item of filledReviewItems) {
+      const existingIdx = mergedReview.findIndex(
+        (x) => x.label.toLowerCase() === item.label.toLowerCase(),
       );
-      const match =
-        llmAns && llmAns.value && !isTrainedOrStructuredProfile
-          ? {
-              value: llmAns.value,
-              fieldLabel:
-                llmAns.fieldLabel ||
-                deterministicMatch?.fieldLabel ||
-                control.label ||
-                control.name ||
-                'Field',
-              ruleId: deterministicMatch?.ruleId,
-            }
-          : deterministicMatch ??
-            (llmAns?.value
-              ? {
-                  value: llmAns.value,
-                  fieldLabel: llmAns.fieldLabel || control.label || control.name || 'Field',
-                }
-              : null);
-      if (!match || !match.value) continue;
-
-      const scope =
-        control.frameUrl
-          ? session.page.frames().find((f) => f.url() === control.frameUrl) ?? session.page
-          : session.page;
-      const currentLiveVal =
-        control.tag === 'select' || control.customCombobox
-          ? control.valuePreview
-          : control.ref
-            ? await scope
-                .locator(`[data-ap-ref="${control.ref.replace(/["\\]/g, '\\$&')}"]`)
-                .first()
-                .inputValue()
-                .catch(() => control.valuePreview)
-            : control.valuePreview;
-
-      if (this.shouldPreservePrefilledValue(currentLiveVal, match.fieldLabel, match.value)) {
-        handledRefs.add(control.ref);
-        verifiedPrefilled.push(match.fieldLabel);
-        continue;
-      }
-
-      const resolved = await this.cursorClickControl(session, control, `Filling ${match.fieldLabel}`, true);
-      if (session.abortWork) break;
-
-      session.cursor = {
-        ...session.cursor,
-        mode: 'typing',
-        label: `Entering ${match.fieldLabel}`,
-        highlightBox: resolved.box,
-      };
-      this.emitCursor(session);
-
-      await this.typeVerifiedInputValue(session.page, resolved.locator, control, match.value);
-      handledRefs.add(control.ref);
-      filledFields.push(match.fieldLabel);
-      if (match.ruleId) {
-        void this.store.recordTrainedAnswerHit(session.user.id, match.ruleId);
-      }
-      this.scheduleFallbackFrame(session, 90);
+      if (existingIdx >= 0) mergedReview[existingIdx] = item;
+      else mergedReview.push(item);
+    }
+    session.filledReview = mergedReview.slice(-30);
+    if (hadInexactAnswer) {
+      session.lastRunHadInexactAnswer = true;
     }
 
     const postControls = await this.inspectControls(session.page);
     const postMissing = this.findUnfilledRequiredControls(postControls, handledRefs, handledRadioGroups);
     const missingRequired = postMissing
-      .map((c) => (c.groupLabel || c.label || c.placeholder || c.name || 'Required field').replace(/\*/g, '').trim())
+      .map((c) => (c.groupLabel || c.label || c.placeholder || c.name || 'Required field').replace(/[\u2731\u2732\uFE61*]/g, '').trim())
       .filter(Boolean);
+    if (missingRequired.length > 0) {
+      session.lastRunHadInexactAnswer = true;
+    }
 
     return {
       filledFields,
@@ -6353,7 +6518,7 @@ export class BrowserAgentService {
         session.pendingQuestions = stepResult.missingControls.map((c) => ({
           ref: c.ref,
           frameUrl: c.frameUrl,
-          questionLabel: (c.groupLabel || c.label || c.placeholder || c.name || 'Question').replace(/\*/g, '').trim(),
+          questionLabel: (c.groupLabel || c.label || c.placeholder || c.name || 'Question').replace(/[\u2731\u2732\uFE61*]/g, '').trim(),
           tag: c.tag,
           type: c.type,
           name: c.name,
@@ -6550,7 +6715,7 @@ export class BrowserAgentService {
           ref: c.ref,
           frameUrl: c.frameUrl,
           questionLabel: (c.groupLabel || c.label || c.placeholder || c.name || 'Question')
-            .replace(/\*/g, '')
+            .replace(/[\u2731\u2732\uFE61*]/g, '')
             .replace(/\s+/g, ' ')
             .trim(),
           tag: c.tag,
@@ -6741,6 +6906,7 @@ export class BrowserAgentService {
               const testId = (el.getAttribute('data-testid') || '').toLowerCase();
 
               if (
+                (el.getAttribute('type') || '').toLowerCase() === 'submit' ||
                 /\b(submit|filter|saved|applied|post\s*job|employers|sign\s*in|log\s*in|create\s*account)\b/i.test(
                   lower,
                 )
@@ -6817,6 +6983,8 @@ export class BrowserAgentService {
     page: Page,
     targetJobTitle: string,
     targetRole: string,
+    targetCompany?: string,
+    excludedCompany?: string,
   ): Promise<{
     matchedCta: { ref: string; label: string; matchedHeading: string; box: AgentCursorBox } | null;
     visibleOpenings: string[];
@@ -6833,15 +7001,18 @@ export class BrowserAgentService {
     };
     if (page.isClosed()) return empty;
 
-    const rawTokens = `${targetJobTitle} ${targetRole}`
+    const tokenSource = targetJobTitle.trim() ? targetJobTitle : targetRole;
+    const rawTokens = tokenSource
       .toLowerCase()
       .split(/[^a-z0-9+#]+/)
       .filter((t) => t.length >= 2 && !/^(the|and|for|with|job|role|opening|at|in|full|time)$/i.test(t));
     const titleLower = targetJobTitle.trim().toLowerCase();
+    const companyLower = (targetCompany || '').trim().toLowerCase();
+    const excludedLower = (excludedCompany || '').trim().toLowerCase();
 
     const analysis = await page
       .evaluate(
-        ({ tokens, exactTitle }) => {
+        ({ tokens, exactTitle, wantCompany, skipCompany }) => {
           const headings = Array.from(document.querySelectorAll('h1, h2, h3'))
             .map((h) => (h.textContent || '').replace(/\s+/g, ' ').trim())
             .filter((t) => t.length >= 3 && t.length <= 120)
@@ -6854,6 +7025,7 @@ export class BrowserAgentService {
           let bestMatch: {
             el: HTMLElement;
             score: number;
+            area: number;
             label: string;
             matchedHeading: string;
           } | null = null;
@@ -6868,6 +7040,9 @@ export class BrowserAgentService {
             if (rect.width < 120 || rect.height < 40 || rect.top > 3600) continue;
             const text = (card.innerText || '').replace(/\s+/g, ' ').trim();
             if (text.length < 10 || text.length > 650) continue;
+
+            // Skip wrapper containers that enclose multiple distinct job cards/headings
+            if (card.querySelectorAll('h2, h3, .job-card, .card').length > 1) continue;
 
             const actionEls = Array.from(card.querySelectorAll('a, button, [role="button"]')) as HTMLElement[];
             if (actionEls.length === 0 || actionEls.length > 6) continue;
@@ -6901,6 +7076,8 @@ export class BrowserAgentService {
             }
 
             let score = 0;
+            if (skipCompany && lower.includes(skipCompany)) score -= 25;
+            if (wantCompany && lower.includes(wantCompany)) score += 14;
             if (exactTitle && lower.includes(exactTitle)) score += 6;
             for (const tok of tokens) {
               if (lower.includes(tok)) score += tok.length >= 5 ? 2 : 1;
@@ -6921,12 +7098,16 @@ export class BrowserAgentService {
                 chosenAction = a;
               }
             }
-            if (chosenAction && (!bestMatch || score > bestMatch.score)) {
+            const area = Math.round(rect.width * rect.height);
+            if (
+              chosenAction &&
+              (!bestMatch || score > bestMatch.score || (score === bestMatch.score && area < bestMatch.area))
+            ) {
               const ctaText = (chosenAction.innerText || chosenAction.getAttribute('aria-label') || headingText)
                 .replace(/\s+/g, ' ')
                 .trim()
                 .slice(0, 60);
-              bestMatch = { el: chosenAction, score, label: ctaText, matchedHeading: headingText.slice(0, 80) };
+              bestMatch = { el: chosenAction, score, area, label: ctaText, matchedHeading: headingText.slice(0, 80) };
             }
           }
 
@@ -6945,7 +7126,7 @@ export class BrowserAgentService {
 
           return { matchedCta, visibleOpenings, headings, bodyTextSample, hasMoreBelow };
         },
-        { tokens: rawTokens, exactTitle: titleLower },
+        { tokens: rawTokens, exactTitle: titleLower, wantCompany: companyLower, skipCompany: excludedLower },
       )
       .catch(() => empty);
 
@@ -7059,6 +7240,7 @@ export class BrowserAgentService {
       pauseBeforeSubmit: boolean;
       jobTitle?: string;
       company?: string;
+      excludedCompany?: string;
       fromBatchQueue: boolean;
       /** The job was waiting for the user; this is what they did or answered. */
       resumedWith?: string;
@@ -7154,29 +7336,22 @@ export class BrowserAgentService {
         break;
       }
 
-      const applyTarget = await this.findPortalApplyBox(session, controls);
-      const sig = applyTarget ? `${currentUrl}::${applyTarget.label}` : '';
-      if (applyTarget && !clickedSignatures.has(sig)) {
-        clickedSignatures.add(sig);
-        const ok = await this.clickPortalApplyTarget(session, applyTarget);
-        if (session.abortWork) return 'aborted';
-        if (!ok) return 'gated';
-        clickedApply = true;
-        continue;
-      }
+      const overview =
+        !formOpen && (options.company || options.excludedCompany || options.jobTitle)
+          ? await this.analyzeExternalCareerPage(
+              session.page,
+              options.jobTitle || session.requirements.targetRole,
+              session.requirements.targetRole,
+              options.company,
+              options.excludedCompany,
+            )
+          : null;
 
-      // On external company career portals (e.g. careers.php), search for matching role card / View More / Apply CTA
-      const overview = await this.analyzeExternalCareerPage(
-        session.page,
-        options.jobTitle || session.requirements.targetRole,
-        session.requirements.targetRole,
-      );
-      latestVisibleOpenings = overview.visibleOpenings;
-
-      if (overview.matchedCta) {
+      if (overview?.matchedCta && (options.company || options.excludedCompany || overview.visibleOpenings.length >= 2)) {
         const careerSig = `${currentUrl}::career::${overview.matchedCta.matchedHeading}::${overview.matchedCta.label}`;
         if (!clickedSignatures.has(careerSig)) {
           clickedSignatures.add(careerSig);
+          latestVisibleOpenings = overview.visibleOpenings;
           this.pushMessage(session, {
             role: 'agent',
             kind: 'action',
@@ -7213,7 +7388,70 @@ export class BrowserAgentService {
         }
       }
 
-      if (overview.hasMoreBelow && scrollAttempts < 2) {
+      const applyTarget = await this.findPortalApplyBox(session, controls);
+      const sig = applyTarget ? `${currentUrl}::${applyTarget.label}` : '';
+      if (applyTarget && !clickedSignatures.has(sig)) {
+        clickedSignatures.add(sig);
+        const ok = await this.clickPortalApplyTarget(session, applyTarget);
+        if (session.abortWork) return 'aborted';
+        if (!ok) return 'gated';
+        clickedApply = true;
+        continue;
+      }
+
+      // On external company career portals (e.g. careers.php), search for matching role card / View More / Apply CTA
+      const fallbackOverview =
+        overview ??
+        (await this.analyzeExternalCareerPage(
+          session.page,
+          options.jobTitle || session.requirements.targetRole,
+          session.requirements.targetRole,
+          options.company,
+          options.excludedCompany,
+        ));
+      latestVisibleOpenings = fallbackOverview.visibleOpenings;
+
+      if (fallbackOverview.matchedCta) {
+        const careerSig = `${currentUrl}::career::${fallbackOverview.matchedCta.matchedHeading}::${fallbackOverview.matchedCta.label}`;
+        if (!clickedSignatures.has(careerSig)) {
+          clickedSignatures.add(careerSig);
+          this.pushMessage(session, {
+            role: 'agent',
+            kind: 'action',
+            text: `Found matching opening "${fallbackOverview.matchedCta.matchedHeading}" — clicking "${fallbackOverview.matchedCta.label}"…`,
+          });
+          const prevUrl = session.page.url();
+          const popupPromise = session.page.waitForEvent('popup', { timeout: 3500 }).catch(() => null);
+          await this.cursorClickControl(
+            session,
+            {
+              index: 0,
+              ref: fallbackOverview.matchedCta.ref,
+              tag: 'a',
+              type: 'button',
+              role: 'button',
+              label: fallbackOverview.matchedCta.label,
+              name: '',
+              id: '',
+              placeholder: '',
+              autocomplete: '',
+              dataTestId: '',
+              required: false,
+              valuePreview: '',
+              text: fallbackOverview.matchedCta.label,
+              box: fallbackOverview.matchedCta.box,
+            },
+            `Opening "${fallbackOverview.matchedCta.matchedHeading}"`,
+          );
+          await this.followPopupOrNavigation(session, prevUrl, popupPromise);
+          this.clearCursor(session, 'Inspecting opened role…');
+          await this.captureFallbackFrame(session);
+          clickedApply = true;
+          continue;
+        }
+      }
+
+      if (fallbackOverview.hasMoreBelow && scrollAttempts < 2) {
         scrollAttempts += 1;
         await session.page.mouse.wheel(0, 620).catch(() => undefined);
         await session.page.waitForTimeout(260);
@@ -7271,6 +7509,21 @@ export class BrowserAgentService {
     const postControls = await this.inspectControls(session.page);
     const submitBtn = this.findSubmitControl(postControls);
     if (submitBtn) {
+      // Step 1.9: Never auto-submit when any answer was inexact / AI-generated or required fields remained missing.
+      if (session.lastRunHadInexactAnswer) {
+        session.status = 'waiting_review';
+        session.pauseReason = 'review';
+        session.pauseMessage =
+          'Stopped before sending because one or more answers were not exact matches from your profile or trained answers. Check the list below and submit manually if everything looks right.';
+        this.updatePlanStep(session, 'review', 'paused', 'Check non-exact answers before sending');
+        this.pushMessage(session, {
+          role: 'agent',
+          kind: 'gate',
+          text: 'Stopped automatic send because some answers were not exact profile/trained matches. Review every answer on the left, then submit yourself if correct.',
+        });
+        this.emitState(session);
+        return 'review';
+      }
       await this.cursorClickControl(session, submitBtn, `Submitting "${options.jobTitle || 'application'}"`);
       await session.page.waitForLoadState('domcontentloaded', { timeout: 10_000 }).catch(() => undefined);
       await session.page.waitForTimeout(800);
@@ -7897,7 +8150,10 @@ export class BrowserAgentService {
     }
   }
 
-  private async runApplyCurrentOrQueued(session: ManagedSession): Promise<void> {
+  private async runApplyCurrentOrQueued(
+    session: ManagedSession,
+    target?: { title?: string; company?: string; excludedCompany?: string },
+  ): Promise<void> {
     if (!session.page || session.page.isClosed()) return;
     if (await this.evaluateGateAfterAction(session)) return;
 
@@ -7913,11 +8169,25 @@ export class BrowserAgentService {
     const existingSubmit = this.findSubmitControl(freshControls);
     const applyTarget = onSettingsPage ? null : await this.findPortalApplyBox(session, freshControls);
 
+    // Explicit target role/company (e.g. "Open Senior Backend Engineer at Orbit Systems (NOT at FakeCorp)")
+    if (!onSettingsPage && !hasForm && (target?.company || target?.excludedCompany || target?.title)) {
+      await this.applyOpenJobPage(session, {
+        pauseBeforeSubmit: session.requirements.pauseBeforeSubmit,
+        jobTitle: target.title || session.batchQueue?.activeJobTitle || session.requirements.targetRole,
+        company: target.company,
+        excludedCompany: target.excludedCompany,
+        fromBatchQueue: false,
+      });
+      return;
+    }
+
     // On a job listing page or external careers site, run our multi-hop autonomous engine cleanly!
     if (applyTarget && !(hasForm && existingSubmit)) {
       await this.applyOpenJobPage(session, {
         pauseBeforeSubmit: session.requirements.pauseBeforeSubmit,
-        jobTitle: session.batchQueue?.activeJobTitle || session.requirements.targetRole,
+        jobTitle: target?.title || session.batchQueue?.activeJobTitle || session.requirements.targetRole,
+        company: target?.company,
+        excludedCompany: target?.excludedCompany,
         fromBatchQueue: false,
       });
       return;

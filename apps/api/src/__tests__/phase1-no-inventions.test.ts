@@ -371,7 +371,7 @@ test('1.8 inspectControls clears stale data-ap-ref attributes before each scan',
   );
   assert.match(
     src,
-    /document\.querySelectorAll\('\[data-ap-ref\]'\)\.forEach\(\(el\)\s*=>\s*el\.removeAttribute\('data-ap-ref'\)\)/,
+    /r\.querySelectorAll\('\[data-ap-ref\]'\)\.forEach\(\(el\)\s*=>\s*el\.removeAttribute\('data-ap-ref'\)\)/,
   );
 });
 

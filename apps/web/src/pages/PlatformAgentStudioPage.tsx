@@ -1203,11 +1203,22 @@ export function PlatformAgentStudioPage({
           <div className="flex min-w-0 flex-col gap-4 xl:col-span-5">
             {(snapshot?.status === 'waiting_captcha' ||
               snapshot?.status === 'waiting_login' ||
-              snapshot?.status === 'waiting_review') && (
+              snapshot?.status === 'waiting_review') && (() => {
+              const needsMissingAnswers =
+                snapshot.status === 'waiting_review' &&
+                (Boolean(snapshot.awaitingAnswer) ||
+                  /required field|need your input|answer \(/i.test(snapshot.pauseMessage || ''));
+              const gateHeading =
+                needsMissingAnswers
+                  ? 'Answer these'
+                  : snapshot.status === 'waiting_review'
+                    ? 'Check it before it goes'
+                    : GATE_TITLE[snapshot.status];
+              return (
               <section className="ap-gate space-y-3.5 p-[18px]" aria-label="Waiting for you">
                 <div>
                   <h2 className="text-lg font-semibold">
-                    {snapshot.awaitingAnswer ? 'The agent has a question' : GATE_TITLE[snapshot.status]}
+                    {gateHeading}
                   </h2>
                   <p className="mt-1">
                     {snapshot.pauseMessage ||
@@ -1217,6 +1228,40 @@ export function PlatformAgentStudioPage({
                     <p className="mt-1 text-muted">
                       Answer in the chat below, or do it in the live browser and press the button.
                     </p>
+                  )}
+                  {snapshot.filledReview && snapshot.filledReview.length > 0 && (
+                    <div className="mt-3 rounded-[14px] border border-line bg-white/80 p-3 text-xs">
+                      <div className="mb-1.5 font-semibold text-ink">
+                        Answers filled on this page ({snapshot.filledReview.length})
+                      </div>
+                      <ul className="ap-scroll max-h-40 space-y-1.5 overflow-y-auto pr-1">
+                        {snapshot.filledReview.map((item, idx) => (
+                          <li key={`${item.label}-${idx}`} className="flex items-start justify-between gap-2 border-b border-line/60 pb-1 last:border-b-0 last:pb-0">
+                            <div className="min-w-0">
+                              <span className="font-medium text-ink">{item.label}:</span>{' '}
+                              <span className="break-words text-nav">{item.value}</span>
+                            </div>
+                            <span
+                              className={`shrink-0 rounded-full px-2 py-0.5 text-[11px] font-semibold ${
+                                item.source === 'ai' || !item.exact
+                                  ? 'bg-need text-need-ink'
+                                  : 'bg-soft text-muted'
+                              }`}
+                            >
+                              {item.source === 'trained'
+                                ? 'Saved answer'
+                                : item.source === 'profile'
+                                  ? 'Profile'
+                                  : item.source === 'resume'
+                                    ? 'Resume'
+                                    : item.source === 'prefilled'
+                                      ? 'Already on page'
+                                      : 'AI suggestion'}
+                            </span>
+                          </li>
+                        ))}
+                      </ul>
+                    </div>
                   )}
                 </div>
                 <div className="flex flex-wrap items-center gap-2">
@@ -1252,13 +1297,16 @@ export function PlatformAgentStudioPage({
                     onClick={handleContinue}
                     className="ap-btn ap-btn-sm ap-btn-primary"
                   >
-                    {snapshot.batchQueue && snapshot.status === 'waiting_review' && !snapshot.awaitingAnswer
+                    {snapshot.status === 'waiting_review' && !needsMissingAnswers
                       ? 'I submitted it'
-                      : 'Done, continue'}
+                      : needsMissingAnswers
+                        ? 'Continue'
+                        : 'Done, continue'}
                   </button>
                 </div>
               </section>
-            )}
+              );
+            })()}
 
             {planStep > 0 && (
               <section className="ap-card flex items-center gap-4 p-[18px]" aria-label="Agent progress">

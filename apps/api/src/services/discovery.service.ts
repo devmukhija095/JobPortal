@@ -8,6 +8,7 @@ import {
   type ExtractedOutreachLead,
 } from './email-outreach.service.js';
 import { checkSalaryGuardrail } from './email-safety.service.js';
+import { scoreRoleMatch } from './job-search.service.js';
 import { computeJobMatchScore } from './match-score.service.js';
 
 export type FetchLike = typeof fetch;
@@ -41,13 +42,13 @@ export function isSafePublicHttpUrl(rawUrl: string): boolean {
   }
 }
 
-export async function safeFetchPublicUrl(
+export async function safeFetchPublicUrlWithFinalUrl(
   rawUrl: string,
   init: RequestInit = {},
   options: { fetchFn?: FetchLike; timeoutMs?: number; maxRedirects?: number } = {},
-): Promise<Response> {
+): Promise<{ response: Response; finalUrl: string }> {
   const fetchFn = options.fetchFn ?? fetch;
-  const maxRedirects = Math.max(0, Math.min(5, options.maxRedirects ?? 3));
+  const maxRedirects = Math.max(0, Math.min(6, options.maxRedirects ?? 5));
   let currentUrl = rawUrl;
 
   for (let hop = 0; hop <= maxRedirects; hop++) {
@@ -61,7 +62,7 @@ export async function safeFetchPublicUrl(
     });
     if (res.status >= 300 && res.status < 400) {
       const location = res.headers.get('location');
-      if (!location) return res;
+      if (!location) return { response: res, finalUrl: currentUrl };
       const nextUrl = new URL(location, currentUrl).toString();
       if (!isSafePublicHttpUrl(nextUrl)) {
         throw new Error(`Blocked unsafe redirect destination: ${nextUrl}`);
@@ -69,9 +70,18 @@ export async function safeFetchPublicUrl(
       currentUrl = nextUrl;
       continue;
     }
-    return res;
+    return { response: res, finalUrl: currentUrl };
   }
   throw new Error('Too many redirects.');
+}
+
+export async function safeFetchPublicUrl(
+  rawUrl: string,
+  init: RequestInit = {},
+  options: { fetchFn?: FetchLike; timeoutMs?: number; maxRedirects?: number } = {},
+): Promise<Response> {
+  const { response } = await safeFetchPublicUrlWithFinalUrl(rawUrl, init, options);
+  return response;
 }
 
 function stripHtml(raw: string): string {
@@ -151,8 +161,15 @@ function scoreAndBuildJob(
     minExpectedInrLpa?: number;
     minExpectedUsdAnnual?: number;
     now?: Date;
+    enforceRoleMatch?: boolean;
   } = {},
 ): DiscoveredJobItem | null {
+  if (options.enforceRoleMatch) {
+    const targetRole = (profile.preferredRoles[0] || profile.headline || '').trim();
+    if (targetRole && scoreRoleMatch(targetRole, base.title, base.description) < 1.5) {
+      return null;
+    }
+  }
   // Ghost-job age guard
   const maxAgeDays = options.maxJobAgeDays ?? 30;
   if (maxAgeDays > 0 && base.postedAt) {
@@ -419,7 +436,7 @@ export async function fetchPublicJobFeeds(params: {
               postedAt: comment.created_at ? new Date(comment.created_at).toISOString() : null,
             },
             params.profile,
-            { ...params, maxJobAgeDays: params.maxJobAgeDays ?? 45 },
+            { ...params, maxJobAgeDays: params.maxJobAgeDays ?? 45, enforceRoleMatch: true },
           );
           if (built) {
             jobs.push(built);
@@ -458,7 +475,7 @@ export async function fetchPublicJobFeeds(params: {
               postedAt: item.created_at ? new Date(item.created_at * 1000).toISOString() : null,
             },
             params.profile,
-            params,
+            { ...params, enforceRoleMatch: true },
           );
           if (built && built.title && built.jobUrl) {
             jobs.push(built);
@@ -499,7 +516,7 @@ export async function fetchPublicJobFeeds(params: {
               postedAt: item.publication_date ? new Date(item.publication_date).toISOString() : null,
             },
             params.profile,
-            params,
+            { ...params, enforceRoleMatch: true },
           );
           if (built && built.title && built.jobUrl) {
             jobs.push(built);
@@ -542,7 +559,7 @@ export async function fetchPublicJobFeeds(params: {
               postedAt: item.date ? new Date(item.date).toISOString() : null,
             },
             params.profile,
-            params,
+            { ...params, enforceRoleMatch: true },
           );
           if (built && built.title && built.jobUrl) {
             jobs.push(built);
@@ -619,20 +636,44 @@ export async function findCompanyPublicHiringEmails(params: {
 const CLOSED_MARKERS_RE =
   /\b(no longer accepting applications|job is no longer available|this position has been filled|job closed|listing has expired|page not found|404 not found|posting has been removed)\b/i;
 
+const GENERIC_CAREERS_ROOT_RE =
+  /^\/(?:(?:[a-z]{2}(?:-[a-z]{2})?\/)?(?:jobs|careers|openings|positions|opportunities|join-us|work-with-us))?\/?$/i;
+
+function isGenericCareersRootRedirect(originalUrl: string, finalUrl: string): boolean {
+  try {
+    const orig = new URL(originalUrl);
+    const fin = new URL(finalUrl);
+    if (orig.pathname === fin.pathname && orig.search === fin.search) return false;
+    const origLooksSpecific =
+      orig.pathname.split('/').filter(Boolean).length >= 2 ||
+      /\d{3,}|\/(?:job|posting|listing|viewjob|positions?)\//i.test(`${orig.pathname}${orig.search}`);
+    return origLooksSpecific && GENERIC_CAREERS_ROOT_RE.test(fin.pathname);
+  } catch {
+    return false;
+  }
+}
+
 export async function checkJobLinkHealth(params: {
   url: string;
   fetchFn?: FetchLike;
-}): Promise<{ alive: boolean; status: number; reason: string }> {
+}): Promise<{ alive: boolean; uncertain?: boolean; status: number; reason: string }> {
   if (!isSafePublicHttpUrl(params.url)) {
     return { alive: false, status: 0, reason: 'Invalid or blocked URL.' };
   }
   const fetchFn = params.fetchFn ?? fetch;
   try {
-    const res = await safeFetchPublicUrl(
+    const { response: res, finalUrl } = await safeFetchPublicUrlWithFinalUrl(
       params.url,
       { headers: { 'User-Agent': 'ApplyPilot/1.0' } },
-      { fetchFn, timeoutMs: 6_000, maxRedirects: 3 },
+      { fetchFn, timeoutMs: 6_000, maxRedirects: 5 },
     );
+    if (isGenericCareersRootRedirect(params.url, finalUrl)) {
+      return {
+        alive: false,
+        status: res.status,
+        reason: `Redirected to general careers page (${finalUrl}) — job posting is likely closed.`,
+      };
+    }
     if (res.status === 404 || res.status === 410) {
       return { alive: false, status: res.status, reason: `Job posting removed (HTTP ${res.status}).` };
     }
@@ -646,9 +687,10 @@ export async function checkJobLinkHealth(params: {
     return { alive: true, status: res.status, reason: 'OK' };
   } catch (err) {
     return {
-      alive: true, // Fail open on transient network timeouts so valid jobs aren't dropped
+      alive: false,
+      uncertain: true,
       status: 0,
-      reason: `Skipped dead-link check: ${err instanceof Error ? err.message.slice(0, 80) : 'timeout'}`,
+      reason: `Not sure if link is live: ${err instanceof Error ? err.message.slice(0, 80) : 'timeout'}`,
     };
   }
 }
