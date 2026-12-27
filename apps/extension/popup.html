@@ -83,11 +83,9 @@
   <body>
     <div class="head">
       <svg width="28" height="28" viewBox="0 0 64 64" fill="none" aria-hidden="true">
-        <rect width="64" height="64" rx="16" fill="#204887"></rect>
-        <g transform="translate(3.5 3.5) scale(.89)">
-          <path d="M17.5 49.5 L32 14.5 L46.5 49.5" stroke="#fff" stroke-width="4.4" stroke-linecap="round" stroke-linejoin="round"></path>
-          <path d="M23 37.8 Q32 32.8 41 37.8" stroke="#85B2F9" stroke-width="4" stroke-linecap="round"></path>
-        </g>
+        <defs><linearGradient id="s" x1="0" y1="0" x2="0" y2="1"><stop stop-color="#3F74C9"></stop><stop offset="1" stop-color="#17376D"></stop></linearGradient><linearGradient id="g" x1="0" y1="0" x2="0" y2="1"><stop stop-color="#FFA58C"></stop><stop offset="1" stop-color="#EE6A4B"></stop></linearGradient><clipPath id="c"><circle cx="32" cy="32" r="31"></circle></clipPath></defs>
+        <g clip-path="url(#c)"><path d="M0 0H64V34L0 50Z" fill="url(#s)"></path><path d="M0 49L64 33V64H0Z" fill="url(#g)"></path></g>
+        <path d="M14 47.5L32 15.5L50 47.5" fill="none" stroke="#fff" stroke-width="8" stroke-linecap="round" stroke-linejoin="round"></path>
       </svg>
       <b>ApplyPilot for Chrome</b>
     </div>

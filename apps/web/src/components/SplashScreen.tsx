@@ -15,8 +15,8 @@ const RING = ringArcs(5, 82, 15);
 const FLY_MS = 760;
 
 /**
- * A glass disc draws the five-part ring, the logo appears inside it, then the logo
- * travels to the exact place of the logo on the sign-in page. Click to skip.
+ * A glass disc draws the five-part ring, the ring closes into the round Horizon badge, the
+ * coral ground rises, the A is drawn and the name appears. Then the logo travels to the exact place of the logo on the sign-in page. Click to skip.
  */
 export function SplashScreen({
   message = 'Getting things ready…',

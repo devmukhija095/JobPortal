@@ -5,7 +5,9 @@
   "description": "1-click session cookie sync and send hiring posts directly to your ApplyPilot outreach queue.",
   "permissions": ["cookies", "activeTab", "storage", "scripting"],
   "host_permissions": ["http://*/*", "https://*/*"],
+  "icons": { "16": "icons/icon-16.png", "32": "icons/icon-32.png", "48": "icons/icon-48.png", "128": "icons/icon-128.png" },
   "action": {
+    "default_icon": { "16": "icons/icon-16.png", "32": "icons/icon-32.png", "48": "icons/icon-48.png", "128": "icons/icon-128.png" },
     "default_popup": "popup.html",
     "default_title": "ApplyPilot Companion"
   },

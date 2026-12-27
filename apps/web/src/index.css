@@ -642,12 +642,6 @@ body::before {
     padding: 22px 14px 20px;
     border-right: 1px solid var(--color-line);
   }
-  .ap-word {
-    font-size: 18px;
-    font-weight: 650;
-    letter-spacing: -0.02em;
-    color: var(--color-ink);
-  }
   .ap-nav {
     display: flex;
     flex-direction: column;
@@ -836,8 +830,8 @@ body::before {
   }
   .ap-login-logo {
     flex: none;
-    width: 118px;
-    margin-left: -20px;
+    width: 132px;
+    margin-left: -12px;
   }
   .ap-login-logo svg {
     display: block;
@@ -921,7 +915,7 @@ body::before {
   }
   @media (max-height: 700px) and (min-width: 861px) {
     .ap-login-form { padding-top: 14px; padding-bottom: 14px; }
-    .ap-login-logo { width: 100px; }
+    .ap-login-logo { width: 112px; }
     .ap-login-form h1 { font-size: 28px; }
     .ap-login-form form { gap: 12px; }
     .ap-login-form .ap-field,
@@ -937,11 +931,11 @@ body::before {
     .ap-login-win { grid-template-columns: minmax(0, 1fr); }
     .ap-login-show { display: none; }
     .ap-login-form { padding: 18px 20px; }
-    .ap-login-logo { width: 108px; }
+    .ap-login-logo { width: 122px; }
     .ap-login-form h1 { font-size: 27px; }
   }
 
-  /* ---------- splash: a glass disc draws the ring, then the logo flies to its place ---------- */
+  /* ---------- splash: the ring closes into the badge, then the logo flies to its place ---------- */
   .ap-splash {
     position: fixed;
     inset: 0;
@@ -973,6 +967,7 @@ body::before {
     position: absolute;
     inset: -3%;
     width: 106%;
+    opacity: 0; /* the badge has taken its place once the animation ends */
   }
   .ap-splash-orb path {
     fill: none;
@@ -980,8 +975,6 @@ body::before {
     stroke-width: 8;
     stroke-linecap: round;
     stroke-dasharray: 1;
-    stroke-dashoffset: 1;
-    opacity: 0;
   }
   .ap-splash-orb path:nth-child(3),
   .ap-splash-orb path:nth-child(4) { stroke: #6CCB9E; }
@@ -991,45 +984,46 @@ body::before {
     position: absolute;
     width: var(--w);
     left: calc(50% - var(--w) / 2);
-    top: calc(46% - var(--w) * 0.246);
+    top: calc(46% - var(--w) * 0.312);
     overflow: visible;
     transform-origin: 0 0;
   }
-  .ap-splash-logo path {
-    stroke-dasharray: 1;
-    stroke-dashoffset: 1;
-    opacity: 0;
+  .ap-splash-a { stroke-dasharray: 1; }
+  .ap-splash-badge {
+    transform-box: view-box;
+    transform-origin: 32px 32px;
   }
-  .ap-splash-logo circle,
-  .ap-splash-logo tspan { opacity: 0; }
-  @keyframes apLine { to { stroke-dashoffset: 0; } }
-  @keyframes apSee { to { opacity: 1; } }
+  /* Every part rests in its finished place; the start is only in the keyframes. */
+  @keyframes apLine {
+    0% { stroke-dashoffset: 1; opacity: 0; }
+    1% { opacity: 1; }
+    100% { stroke-dashoffset: 0; opacity: 1; }
+  }
+  @keyframes apClose {
+    0% { transform: none; opacity: 1; }
+    82% { opacity: 1; }
+    100% { transform: translateY(-8.6%) rotate(50deg) scale(0.33); opacity: 0; }
+  }
+  @keyframes apBadge {
+    0% { transform: scale(0.82); opacity: 0; }
+    45% { opacity: 1; }
+    60% { transform: scale(1.05); }
+    100% { transform: none; opacity: 1; }
+  }
+  @keyframes apSunrise { from { transform: translateY(32px); } }
+  @keyframes apLetter { from { transform: translateY(26px); opacity: 0; } }
   @keyframes apOrb {
     0% { transform: scale(0.3); opacity: 0; }
     55% { transform: scale(1.05); opacity: 1; }
     100% { transform: none; opacity: 1; }
   }
   .ap-splash.go .ap-splash-orb { animation: apOrb 0.7s cubic-bezier(0.3, 0.9, 0.3, 1) both; }
-  .ap-splash.go .ap-splash-orb path {
-    animation:
-      apLine 0.3s calc(0.42s + var(--i) * 0.19s) ease-out forwards,
-      apSee 0.01s calc(0.43s + var(--i) * 0.19s) forwards;
-  }
-  .ap-splash.go .ap-splash-a {
-    animation: apLine 0.62s 1.12s cubic-bezier(0.5, 0, 0.2, 1) forwards, apSee 0.01s 1.13s forwards;
-  }
-  .ap-splash.go .ap-splash-b {
-    animation: apLine 0.32s 1.62s ease-out forwards, apSee 0.01s 1.63s forwards;
-  }
-  .ap-splash.go .ap-splash-logo circle { animation: apSee 0.2s 1.36s forwards; }
-  .ap-splash.go .ap-splash-logo tspan { animation: apSee 0.3s calc(1.75s + var(--i) * 0.036s) forwards; }
-  .ap-splash.end path,
-  .ap-splash.end .ap-splash-logo circle,
-  .ap-splash.end .ap-splash-logo tspan {
-    animation: none;
-    opacity: 1;
-    stroke-dashoffset: 0;
-  }
+  .ap-splash.go .ap-splash-orb svg { animation: apClose 0.46s 1.24s cubic-bezier(0.6, 0, 0.3, 1) both; }
+  .ap-splash.go .ap-splash-orb path { animation: apLine 0.3s calc(0.38s + var(--i) * 0.15s) ease-out both; }
+  .ap-splash.go .ap-splash-badge { animation: apBadge 0.42s 1.56s ease-out both; }
+  .ap-splash.go .ap-splash-ground { animation: apSunrise 0.42s 1.66s cubic-bezier(0.2, 0.8, 0.3, 1) both; }
+  .ap-splash.go .ap-splash-a { animation: apLine 0.42s 1.74s cubic-bezier(0.5, 0, 0.2, 1) both; }
+  .ap-splash.go .ap-splash-letter { animation: apLetter 0.3s calc(1.94s + var(--i) * 0.032s) ease-out both; }
   .ap-splash-bg,
   .ap-splash-orb { transition: opacity 0.5s ease, scale 0.6s ease; }
   .ap-splash.land .ap-splash-bg { opacity: 0; }
