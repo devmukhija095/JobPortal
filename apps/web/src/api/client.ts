@@ -30,7 +30,6 @@ import type {
   PlatformSummary,
   PublicFeedId,
   ResumeVariant,
-  RunnerStateSnapshot,
   SmtpPreset,
   WeeklyAnalyticsResponse,
 } from '../types';
@@ -244,7 +243,6 @@ export const api = {
   deleteJob: (id: string) =>
     request<{ deleted: boolean }>(`/api/jobs/${id}`, { method: 'DELETE' }),
 
-  runnerStatus: () => request<RunnerStateSnapshot>('/api/runner/status'),
 
   agentActiveRuns: () =>
     request<{ runs: Array<Omit<AgentSessionSnapshot, 'latestFrame'>> }>('/api/agent/runs'),
@@ -848,7 +846,7 @@ export const api = {
     }>('/api/discovery/company-emails', { method: 'POST', body: JSON.stringify(payload) }),
 
   discoverCheckLink: (url: string) =>
-    request<{ alive: boolean; status: number; reason: string }>('/api/discovery/check-link', {
+    request<{ alive: boolean; uncertain?: boolean; status: number; reason: string }>('/api/discovery/check-link', {
       method: 'POST',
       body: JSON.stringify({ url }),
     }),

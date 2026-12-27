@@ -83,7 +83,7 @@ test('Step 4A: parseRequirementsFromMessage extracts role, city, and work mode f
 
 test('Step 4B: updated search URLs avoid known 404 / redirect-loop paths', () => {
   const hiristUrl = getPlatformAdapter('hirist').buildSearchUrl('React Developer', 'Bengaluru');
-  assert.match(hiristUrl, /hirist\.tech\/k\/react-developer-jobs-in-bengaluru/i);
+  assert.equal(hiristUrl, 'https://www.hirist.com/search/react-developer');
 
   const iimUrl = getPlatformAdapter('iimjobs').buildSearchUrl('Product Manager', '');
   assert.doesNotMatch(iimUrl, /\/candidate\/job-search/i);

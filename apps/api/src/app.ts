@@ -11,7 +11,6 @@ import { registerHealthRoutes } from './routes/health.routes.js';
 import { registerJobRoutes } from './routes/jobs.routes.js';
 import { registerPlatformRoutes } from './routes/platforms.routes.js';
 import { registerProfileRoutes } from './routes/profile.routes.js';
-import { registerRunnerRoutes } from './routes/runner.routes.js';
 import { registerAgentRoutes } from './routes/agent.routes.js';
 import { registerOutreachRoutes } from './routes/outreach.routes.js';
 import { registerDashboardRoutes } from './routes/dashboard.routes.js';
@@ -114,7 +113,6 @@ export async function buildApp(options: BuildAppOptions = {}): Promise<{
   registerProfileRoutes(app, store);
   registerPlatformRoutes(app, store, runner);
   registerJobRoutes(app, store);
-  registerRunnerRoutes(app, store, runner);
   registerAgentRoutes(app, store, agent);
   registerOutreachRoutes(app, store, agent, {
     mailTransportFactory: options.mailTransportFactory,

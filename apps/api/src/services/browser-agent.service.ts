@@ -463,16 +463,41 @@ export function findMatchingTrainedRule(
       .split(/[;|,]+/)
       .map((t) => t.trim())
       .filter((t) => t.length >= 2);
-    if (tokens.some((tok) => normKey.includes(tok))) {
+    if (rule.matchMode === 'exact') {
+      if (containsWholeWords(normKey, rule.questionPattern.trim().toLowerCase())) return rule;
+      continue;
+    }
+    if (tokens.some((tok) => containsWholeWords(normKey, tok))) {
       return rule;
     }
   }
   return null;
 }
 
+/** "sex" is in "sex / gender" but not in "Essex"; "male" is in "Male" but not in "Female". */
+function containsWholeWords(text: string, words: string): boolean {
+  if (!words) return false;
+  return new RegExp(`(^|[^\\p{L}\\p{N}])${escapeRegExp(words)}(?=[^\\p{L}\\p{N}]|$)`, 'iu').test(text);
+}
+
+/** Finds the option that means `desired`. Never guesses: "Male" does not pick "Female", "No" does not pick "Not sure". */
+export function pickChoiceOption<T extends Pick<AgentDomControl, 'text' | 'label'>>(options: T[], desired: string): T | null {
+  const wanted = desired.replace(/\s+/g, ' ').trim().toLowerCase();
+  if (!wanted) return null;
+  const texts = (o: T) => [o.text, o.label].map((t) => (t || '').replace(/\s+/g, ' ').trim().toLowerCase()).filter(Boolean);
+  const exact = options.find((o) => texts(o).includes(wanted));
+  if (exact) return exact;
+  const startsWith = options.filter((o) => texts(o).some((t) => t.startsWith(wanted) && containsWholeWords(t, wanted)));
+  if (startsWith.length === 1) return startsWith[0]!;
+  const contains = options.filter((o) => texts(o).some((t) => containsWholeWords(t, wanted)));
+  return contains.length === 1 ? contains[0]! : null;
+}
+
 const PLACEHOLDER_OPTION_RE = /^(?:select(?:\s+an?)?(?:\s+option)?|choose(?:\s+one|\s+an?)?|please\s+select|none\s+selected|pick\s+one|-+|--.*)$/i;
 const FINAL_SUBMIT_TEXT_RE = /\b(?:submit(?:\s+(?:my\s+)?application)?|send\s+(?:my\s+)?application|finish(?:\s+(?:my\s+)?application)?|complete\s+(?:my\s+)?application|confirm\s+(?:my\s+)?application|apply\s+now)\b/i;
 const NON_SUBMIT_BUTTON_TEXT_RE = /\b(?:search|find\s+jobs?|filter|continue|next|back|previous|cancel|close|save\s+draft|skip|reset|clear)\b/i;
+/** Ashby's "Upload file" is technically a submit button. Only the whole button text counts, so "Upload and submit" still does. */
+const FILE_BUTTON_TEXT_RE = /^(?:upload|attach|choose|browse|replace|remove)(?:\s+(?:a|an|your|new|another))?(?:\s+(?:files?|resume|résumé|cv|documents?|cover\s+letter|photo))?$/i;
 const CONFIRMATION_TEXT_RE = /\b(?:application\s+(?:has\s+been\s+)?submitted|thank\s+you\s+for\s+applying|thanks\s+for\s+applying|we\s+(?:have\s+)?received\s+your\s+application|application\s+received|already\s+applied|successfully\s+applied|your\s+application\s+was\s+sent)\b/i;
 
 function escapeRegExp(value: string): string {
@@ -508,6 +533,7 @@ export function isFinalSubmitControl(
 
   const combined = `${control.text || ''} ${control.label || ''}`.replace(/\s+/g, ' ').trim();
   if (FINAL_SUBMIT_TEXT_RE.test(combined)) return true;
+  if (FILE_BUTTON_TEXT_RE.test((control.text || control.label || '').replace(/\s+/g, ' ').trim())) return false;
   if (control.type === 'submit' && !NON_SUBMIT_BUTTON_TEXT_RE.test(combined)) return true;
   return false;
 }
@@ -808,8 +834,13 @@ export function resolveLegacyFieldValue(
     }
     case 'relocate':
       return finalizeSelectMatch(profile.willingToRelocate ? 'Yes' : 'No', 'Commute / Relocation');
-    case 'work_authorization':
-      return profile.workAuthorization ? finalizeSelectMatch(profile.workAuthorization, 'Work Authorization') : null;
+    case 'work_authorization': {
+      if (!profile.workAuthorization) return null;
+      // "…to work in the country you applied for" or in a country the profile does not name: ask, do not assume.
+      const place = trainedKey.toLowerCase().match(/\bto work in (?:the )?(.+?)\s*\??$/)?.[1];
+      if (place && !containsWholeWords(`${profile.workAuthorization} ${geo.country}`.toLowerCase(), place)) return null;
+      return finalizeSelectMatch(profile.workAuthorization, 'Work Authorization');
+    }
     case 'visa_sponsorship':
       return null;
     case 'work_mode': {
@@ -873,12 +904,13 @@ export function resolveLegacyRadioDefault(
   const qLower = questionKey.toLowerCase();
   const displayLabel = (sample.groupLabel || sample.name || 'Option').replace(/\*/g, '').replace(/\s+/g, ' ').trim();
 
-  if (/(resume|cv)/i.test(qLower) && profile.resumeFilename) {
+  if (/\b(?:resume|cv)\b/i.test(qLower) && profile.resumeFilename) {
     return { desiredAnswer: profile.resumeFilename, displayLabel: 'Resume Selection' };
   }
   if (
-    /(commut|relocat)/i.test(qLower) &&
-    !/(^|\b)(?:why|reason|explain|describe|details?|sponsor|visa)(\b|$)/i.test(qLower)
+    (/\b(?:willing|open|able|comfortable|ready|can you|could you|would you)\b.{0,60}(?:commut|relocat)/i.test(qLower) ||
+      (/(commut|relocat)/i.test(qLower) && displayLabel.split(/\s+/).length <= 4)) &&
+    !/\b(?:why|reason|explain|describe|details?|sponsor|visa|assist\w*|support|package|reimburs\w*|expenses?|costs?|help)\b/i.test(qLower)
   ) {
     return { desiredAnswer: profile.willingToRelocate ? 'Yes' : 'No', displayLabel: 'Commute / Relocation' };
   }
@@ -1252,6 +1284,27 @@ function isAuthenticatedDashboardUrl(rawUrl: string): boolean {
   return /(\/settings\/account|\/account\/settings|\/dashboard|\/mnjuser\/homepage|\/myjobs|my\.indeed\.com)/i.test(
     rawUrl,
   );
+}
+
+const CITY_ALIASES: Record<string, string[]> = {
+  bengaluru: ['Bangalore'],
+  bangalore: ['Bengaluru'],
+  gurugram: ['Gurgaon'],
+  gurgaon: ['Gurugram'],
+  mumbai: ['Bombay'],
+  chennai: ['Madras'],
+};
+
+/** The resume goes only into the resume upload, never into "Cover letter", "Photo" or "Certificates". */
+export function isResumeUpload(control: AgentDomControl, all: AgentDomControl[]): boolean {
+  const describe = (c: AgentDomControl) =>
+    `${c.groupLabel ?? ''} ${c.label} ${c.name} ${c.id} ${c.dataTestId} ${c.placeholder}`.replace(/[_-]+/g, ' ');
+  const isResume = (c: AgentDomControl) => /\b(?:resumes?|cv|curriculum)\b|résumé/i.test(describe(c));
+  if (isResume(control)) return true;
+  if (/\b(?:cover|letter|photo|picture|avatar|portfolio|transcript|certificates?|passport|identity|samples?|additional|other|supporting)\b/i.test(describe(control))) {
+    return false;
+  }
+  return !all.some((c) => c !== control && c.type === 'file' && isResume(c));
 }
 
 function isApplicationFormControl(control: AgentDomControl): boolean {
@@ -1651,9 +1704,14 @@ export class BrowserAgentService {
     status: AgentPlanStep['status'],
     detail?: string,
   ): void {
-    session.plan = session.plan.map((step) =>
-      step.id === stepId ? { ...step, status, detail: detail ?? step.detail } : step,
-    );
+    session.plan = session.plan.map((step) => {
+      if (step.id === stepId) return { ...step, status, detail: detail ?? step.detail };
+      // Company forms are open to everyone: once the work goes on, signing in was not needed.
+      if (session.platform === 'company_ats' && step.id === 'login' && step.status === 'pending' && status !== 'pending') {
+        return { ...step, status: 'done' as const, detail: 'Not needed' };
+      }
+      return step;
+    });
     this.emitState(session);
   }
 
@@ -3245,6 +3303,11 @@ export class BrowserAgentService {
     await this.cleanupParallelWorkers(session, false);
     session.batchQueue = null;
     session.queueNavigatedJobId = null;
+    if (session.pauseReason === 'review') {
+      // The form stays open in the browser, but a stopped run no longer waits for the user.
+      session.pauseReason = null;
+      session.pauseMessage = null;
+    }
     session.status = session.pauseReason ? session.status : 'ready';
     session.cursor = {
       ...session.cursor,
@@ -3479,6 +3542,7 @@ export class BrowserAgentService {
     }
     if (intent.kind === 'fill_form') {
       if (session.page && !session.page.isClosed()) {
+        await this.waitForApplicationFields(session.page);
         const controls = await this.inspectControls(session.page);
         const hasForm = hasRealApplicationForm(controls) || Boolean(this.findNextStepControl(controls));
         const submitCtrl = this.findSubmitControl(controls);
@@ -4780,7 +4844,69 @@ export class BrowserAgentService {
     if (fresh && fresh.width >= 6 && fresh.height >= 6) {
       return { locator, box: this.clampViewportBox(fresh) };
     }
+    if (fresh) {
+      // Dropdowns such as react-select hold a search input 3 pixels wide: click the visible box around it.
+      const around = await locator
+        .evaluate((el) => {
+          const own = el.getBoundingClientRect();
+          let node = el.parentElement;
+          for (let i = 0; node && i < 6; i++, node = node.parentElement) {
+            const r = node.getBoundingClientRect();
+            if (r.width >= 60 && r.height >= 16) {
+              return { dx: r.left - own.left, dy: r.top - own.top, width: r.width, height: r.height };
+            }
+          }
+          return null;
+        })
+        .catch(() => null);
+      if (around) {
+        return {
+          locator,
+          box: this.clampViewportBox({
+            x: Math.round(fresh.x + around.dx),
+            y: Math.round(fresh.y + around.dy),
+            width: Math.round(around.width),
+            height: Math.round(around.height),
+          }),
+        };
+      }
+    }
     return { locator, box: fallbackBox };
+  }
+
+  /** Application pages (Ashby, Workday…) often draw the form seconds after the page has loaded. */
+  private async waitForApplicationFields(page: Page, mayReload = true): Promise<void> {
+    if (page.isClosed()) return;
+    const url = page.url();
+    const isApplicationUrl = /\/(?:application|apply)(?:[/?#]|$)/i.test(url);
+    const isBlank = await page
+      .evaluate(() => (document.body?.innerText || '').trim().length < 120 && document.querySelectorAll('button, input').length < 2)
+      .catch(() => false);
+    if (!isApplicationUrl && !isBlank) return;
+    const isKnownAts = Boolean(matchAtsPlaybook(url)) || /ashbyhq|greenhouse|lever\.co|workable|smartrecruiters|myworkdayjobs/i.test(url);
+    const limitMs = isKnownAts ? 10_000 : 2_500;
+    const deadline = Date.now() + limitMs;
+    const fields = 'input:not([type="hidden"]):not([type="search"]), textarea, select, button[type="submit"]';
+    while (Date.now() < deadline && !page.isClosed()) {
+      for (const frame of page.frames()) {
+        const visible = await frame
+          .locator(fields)
+          .filter({ visible: true })
+          .count()
+          .catch(() => 0);
+        if (visible > 0) {
+          await page.waitForTimeout(350).catch(() => undefined);
+          return;
+        }
+      }
+      await page.waitForTimeout(150).catch(() => undefined);
+    }
+    // Such a page sometimes stays empty on the first load. Nothing is typed yet, so refresh it once, as a person would.
+    if (!mayReload || !isKnownAts || !isApplicationUrl || page.isClosed()) return;
+    const gate = await detectPortalGate(page).catch(() => null);
+    if (gate?.kind !== 'none') return;
+    await page.reload({ waitUntil: 'domcontentloaded', timeout: 15_000 }).catch(() => undefined);
+    await this.waitForApplicationFields(page, false);
   }
 
   private async waitForSpaFormReady(page: Page, timeoutMs = 4500): Promise<void> {
@@ -5044,7 +5170,7 @@ export class BrowserAgentService {
         offsetY = Math.round(frameBox.y);
       }
 
-      const remaining = 120 - allControls.length;
+      const remaining = 400 - allControls.length;
       if (remaining <= 0) break;
 
       const scanned = await frame
@@ -5107,6 +5233,44 @@ export class BrowserAgentService {
             const seen = new Set<Element>();
             let localIdx = 0;
 
+            const FIELD_SELECTOR =
+              'input:not([type="hidden"]), textarea, select, [role="combobox"], [role="radio"], [role="checkbox"]';
+            /** The question written next to a field, when no <label> is linked to it (Lever, custom forms). */
+            const questionNear = (el: Element): string => {
+              const own = el as HTMLInputElement;
+              const isChoiceEl = el.matches('input[type="radio"], input[type="checkbox"], [role="radio"], [role="checkbox"]');
+              let node = el.parentElement;
+              for (let depth = 0; node && depth < 8; depth++, node = node.parentElement) {
+                if (/^(BODY|HTML|FORM|MAIN)$/.test(node.tagName)) break;
+                const holdsOtherQuestion = Array.from(node.querySelectorAll(FIELD_SELECTOR)).some((other) => {
+                  if (other === el || other.contains(el) || el.contains(other)) return false;
+                  if (other.getAttribute('aria-hidden') === 'true') return false;
+                  return !(isChoiceEl && own.name && (other as HTMLInputElement).name === own.name);
+                });
+                if (holdsOtherQuestion) break;
+                const titles = node.querySelectorAll(
+                  'label, legend, h3, h4, h5, [class*="label" i], [class*="question" i], [class*="title" i], [id*="label" i]',
+                );
+                for (const title of Array.from(titles)) {
+                  if (title.contains(el) || title.querySelector(FIELD_SELECTOR)) continue;
+                  if (!(title.compareDocumentPosition(el) & Node.DOCUMENT_POSITION_FOLLOWING)) continue;
+                  if (title.closest('[role="listbox"], [class*="dropdown" i], [class*="option" i]')) continue;
+                  if (title.tagName === 'LABEL' && (title as HTMLLabelElement).htmlFor && (isChoiceEl || own.type === 'file')) continue;
+                  if (isChoiceEl && title.closest('label')?.querySelector(FIELD_SELECTOR)) continue;
+                  const text = (title.textContent || '').replace(/\s+/g, ' ').trim();
+                  if (text.length >= 2 && text.length <= 600) return text.slice(0, 240);
+                }
+              }
+              return '';
+            };
+            const scrolledBy = (el: Element): number => {
+              let total = window.scrollY;
+              for (let node = el.parentElement; node && node !== document.body && node !== document.documentElement; node = node.parentElement) {
+                total += node.scrollTop;
+              }
+              return total;
+            };
+
             for (const el of prioritized) {
               if (seen.has(el)) continue;
               seen.add(el);
@@ -5117,7 +5281,24 @@ export class BrowserAgentService {
               const type = (input.type || tag).toLowerCase();
               if (type === 'hidden' || input.disabled || el.getAttribute('aria-disabled') === 'true') continue;
 
+              const isFormField =
+                /^(input|textarea|select)$/.test(tag)
+                  ? !/^(submit|button|image|reset)$/.test(type)
+                  : /^(combobox|radio|checkbox)$/.test(el.getAttribute('role') || '') || el.getAttribute('aria-haspopup') === 'listbox';
+              // Hidden helper inputs of dropdown widgets repeat the question but can never be filled.
+              if (isFormField && el.getAttribute('aria-hidden') === 'true' && !/^(file|radio|checkbox)$/.test(type)) continue;
+
               let rect = el.getBoundingClientRect();
+              if ((el.getAttribute('role') === 'combobox' || el.getAttribute('aria-autocomplete') === 'list') && rect.width < 60) {
+                let around = el.parentElement;
+                for (let i = 0; around && i < 6; i++, around = around.parentElement) {
+                  const r = around.getBoundingClientRect();
+                  if (r.width >= 60 && r.height >= 16) {
+                    rect = r;
+                    break;
+                  }
+                }
+              }
               if ((type === 'file' || type === 'radio' || type === 'checkbox') && (rect.width < 12 || rect.height < 12)) {
                 const dropzone = el.closest('label, [role="radio"], [role="checkbox"], [role="button"], button, .upload, [class*="upload" i]') || el.parentElement;
                 if (dropzone) rect = dropzone.getBoundingClientRect();
@@ -5128,8 +5309,13 @@ export class BrowserAgentService {
               const isNavAnchor =
                 tag === 'a' &&
                 !/(apply|continue|submit|next|review|proceed)/i.test(`${el.textContent || ''} ${el.getAttribute('data-testid') || ''}`);
-              const maxTop = isNavAnchor ? 1400 : 4200;
-              if (rect.bottom < -150 || rect.top > maxTop || rect.right < 0 || rect.left > 1280) continue;
+              // Long applications go on far below the first screen: a field is never left out for its position on the page.
+              const isFormButton =
+                !isNavAnchor && (type === 'submit' || /\b(submit|next|continue|review)\b/i.test((el.textContent || '').slice(0, 80)));
+              const maxTop = isNavAnchor ? 1400 : isFormField || isFormButton ? 60_000 : 4200;
+              if (rect.top > maxTop || rect.right < 0 || rect.left > 1280) continue;
+              if (rect.bottom < -150 && !(isFormField && rect.bottom + scrolledBy(el) > 0)) continue;
+              if (isNavAnchor && baseIdx + results.length >= 120) continue;
 
               const id = el.getAttribute('id') || '';
               const name = el.getAttribute('name') || '';
@@ -5140,7 +5326,11 @@ export class BrowserAgentService {
               const dataTestId = el.getAttribute('data-testid') || el.getAttribute('data-test') || '';
               const minAttr = el.getAttribute('min') || '';
               const maxAttr = el.getAttribute('max') || '';
+              const cookiePanel = el.closest(
+                '#onetrust-consent-sdk, #CybotCookiebotDialog, [id*="cookie" i], [class*="cookie" i], [aria-label*="cookie" i]',
+              );
               const inSearchOrNavChrome = Boolean(
+                (cookiePanel && !/^(BODY|HTML|MAIN|FORM)$/.test(cookiePanel.tagName)) ||
                 el.closest(
                   'header, nav, footer, aside, [role="search"], form[role="search"], #jobsearch, [id*="search-form" i], [class*="SearchForm" i], [class*="WhatWhere" i], [class*="search-bar" i], .icl-SearchBar, [class*="nI-gNb-sb" i], [class*="qsb-" i], [class*="styles_filter" i], [class*="filter-section" i], [class*="filters-container" i], #filter-container, [data-ga-track*="Filter" i], [class*="JobAlert" i], [id*="jobAlert" i], [data-testid*="alert" i], [class*="newsletter" i]',
                 ) ||
@@ -5196,7 +5386,10 @@ export class BrowserAgentService {
                   const parentField = el.closest('label, fieldset, .form-group, .field, [class*="field" i], [data-testid*="question" i]');
                   if (parentField) {
                     const innerLabel = parentField.querySelector('label, legend');
-                    if (innerLabel && tag !== 'select') {
+                    const near = innerLabel || /^(radio|checkbox)$/.test(type) || /^(radio|checkbox)$/.test(roleAttr) ? '' : questionNear(el);
+                    if (near) {
+                      label = near;
+                    } else if (innerLabel && tag !== 'select') {
                       label = (innerLabel.textContent || '').trim().slice(0, 110);
                     } else if (tag === 'select') {
                       const sourceEl = (innerLabel || parentField).cloneNode(true) as HTMLElement;
@@ -5213,6 +5406,10 @@ export class BrowserAgentService {
                     label = (prevSib.textContent || '').trim().slice(0, 110);
                   }
                 }
+                if (!label && !/^(radio|checkbox)$/.test(type)) label = questionNear(el);
+                if (type === 'file' && /^(?:attach|upload|browse|choose|select|add)?(?:\s*(?:a\s+)?files?)?$/i.test(label.trim())) {
+                  label = questionNear(el) || label;
+                }
               }
 
               let groupLabel = '';
@@ -5223,6 +5420,10 @@ export class BrowserAgentService {
                   const gTitle = groupRoot.querySelector('legend, h3, h4, p, [class*="label" i], [class*="question" i]')?.textContent || '';
                   groupLabel = (gAria || gTitle).replace(/\s+/g, ' ').trim().slice(0, 140);
                 }
+                const isOneOfSeveral =
+                  Boolean(name) &&
+                  (rootNode.querySelectorAll?.(`input[name="${CSS.escape(name)}"]`).length ?? 0) > 1;
+                if (!groupLabel && isOneOfSeveral) groupLabel = questionNear(el);
               }
 
               const cleanLabel = label.replace(/\s+/g, ' ').trim();
@@ -5275,6 +5476,18 @@ export class BrowserAgentService {
                     rawComboText,
                   );
                 valuePreview = isPlaceholderCombo ? '' : rawComboText.slice(0, 60);
+                if (!valuePreview) {
+                  // react-select keeps the chosen option in a sibling element, not in the input.
+                  let around = el.parentElement;
+                  for (let i = 0; around && i < 5; i++, around = around.parentElement) {
+                    if (around.querySelectorAll('[role="combobox"]').length > 1) break;
+                    const chosen = around.querySelector('[class*="single-value" i], [class*="singleValue" i], [class*="multi-value" i], [class*="multiValue" i]');
+                    if (chosen) {
+                      valuePreview = (chosen.textContent || '').replace(/\s+/g, ' ').trim().slice(0, 60);
+                      break;
+                    }
+                  }
+                }
               } else {
                 valuePreview =
                   type === 'password'
@@ -5440,7 +5653,6 @@ export class BrowserAgentService {
       query: role,
       location,
       maxResults: 15,
-      allowInteractiveSearchBox: !onAccountOrAuthPage,
     });
     session.currentUrl = session.page.url() || session.currentUrl;
     session.pageTitle = (await session.page.title().catch(() => '')) || adapter.name;
@@ -5639,11 +5851,61 @@ export class BrowserAgentService {
       'ul[role="listbox"] li',
     ].join(', ');
 
-    const candidateList = page.locator(optionSelector);
-    await candidateList.first().waitFor({ state: 'visible', timeout: 280 }).catch(() => undefined);
+    // A form inside an iframe (career pages with an embedded Greenhouse form) shows its options there too.
+    const root = (control.frameUrl ? page.frames().find((f) => f.url() === control.frameUrl) : null) ?? page;
+    const candidateList = root.locator(optionSelector);
+    // Search-as-you-type lists (city, country) ask their server first.
+    const isTypeAhead = control.role === 'combobox' && !control.customCombobox;
+    if (!isTypeAhead) {
+      await candidateList.first().waitFor({ state: 'visible', timeout: 280 }).catch(() => undefined);
+    }
 
-    const exactOpt = candidateList.filter({ hasText: value }).first();
-    const tokenOpt = token && token !== value ? candidateList.filter({ hasText: token }).first() : null;
+    // Only what the user can see: Greenhouse keeps 245 hidden phone countries in every page.
+    const readOptions = () =>
+      candidateList
+        .evaluateAll((els) =>
+          els
+            .map((el) => {
+              const r = el.getBoundingClientRect();
+              return r.width > 0 && r.height > 0 ? (el.textContent || '').replace(/\s+/g, ' ').trim() : '';
+            })
+            .filter(Boolean),
+        )
+        .catch(() => [] as string[]);
+    // The list moves while the site filters it; a click in that moment lands beside the option.
+    const waitForStillList = async () => {
+      const startedAt = Date.now();
+      for (let last = '', same = 0; same < 2; ) {
+        const now = JSON.stringify(await readOptions());
+        same = now === last ? same + 1 : 0;
+        last = now;
+        if (now === '[]') same = 0; // Still waiting for the site's answer.
+        if (Date.now() - startedAt > 3000) return;
+        await page.waitForTimeout(180).catch(() => undefined);
+      }
+    };
+    if (isTypeAhead) await waitForStillList();
+
+    const findOption = async (wanted: string): Promise<Locator | null> => {
+      const texts = await readOptions();
+      const lower = wanted.toLowerCase();
+      let index = texts.findIndex((t) => t.toLowerCase() === lower);
+      if (index < 0) index = texts.findIndex((t) => t.toLowerCase().startsWith(lower) && containsWholeWords(t, lower));
+      if (index < 0) {
+        const best = matchBestSelectOption(
+          { ...control, options: texts.map((t) => ({ value: t, text: t })) },
+          wanted,
+        );
+        index = best ? texts.indexOf(best.label) : -1;
+      }
+      if (index < 0) return null;
+      // By text, not by position: the list gets shorter while the site filters it.
+      return candidateList
+        .filter({ hasText: new RegExp(`^\\s*${escapeRegExp(texts[index]!)}\\s*$`), visible: true })
+        .first();
+    };
+    const exactOpt = await findOption(value);
+    const tokenOpt = !exactOpt && token && token !== value ? await findOption(token) : null;
     const normValue = value.toLowerCase();
     const normToken = token.toLowerCase();
 
@@ -5652,7 +5914,9 @@ export class BrowserAgentService {
       return triggerLocator
         .evaluate((el) => {
           const inp = el as HTMLInputElement;
-          return (typeof inp.value === 'string' && inp.value.trim() ? inp.value : el.textContent || '')
+          // react-select empties its input after a choice and shows the chosen text beside it.
+          const chosen = el.closest('[class*="control"]')?.querySelector('[class*="single-value"], [class*="singleValue"]');
+          return (typeof inp.value === 'string' && inp.value.trim() ? inp.value : el.textContent || chosen?.textContent || '')
             .replace(/\s+/g, ' ')
             .trim()
             .toLowerCase();
@@ -5660,6 +5924,21 @@ export class BrowserAgentService {
         .catch(() => '');
     };
     const beforeTrigger = await readTriggerText();
+    /** The chosen text of a react-select style dropdown; null for other controls. Typed text is not a choice. */
+    const readChosen = async (): Promise<string | null> => {
+      if (!triggerLocator) return null;
+      return triggerLocator
+        .evaluate((el) => {
+          const box = el.closest('[class*="select__control" i], [class*="-control"]');
+          if (!box || el === box) return null;
+          return Array.from(box.querySelectorAll('[class*="single-value" i], [class*="singleValue"], [class*="multi-value" i], [class*="multiValue"]'))
+            .map((v) => v.textContent || '')
+            .join(' ')
+            .replace(/\s+/g, ' ')
+            .trim();
+        })
+        .catch(() => null);
+    };
 
     const tryClickOpt = async (optLoc: Locator | null): Promise<boolean> => {
       if (!optLoc) return false;
@@ -5672,12 +5951,14 @@ export class BrowserAgentService {
         .catch(() => true);
       if (!pointerEnabled) return false;
       const clicked = await optLoc
-        .click({ timeout: 350 })
+        .click({ timeout: 1000 })
         .then(() => true)
         .catch(() => false);
       if (!clicked) return false;
       if (!triggerLocator) return true;
       await page.waitForTimeout(35).catch(() => undefined);
+      const chosen = await readChosen();
+      if (chosen !== null) return chosen.length > 0;
       const afterTrigger = await readTriggerText();
       return (
         afterTrigger.includes(normValue) ||
@@ -5688,6 +5969,24 @@ export class BrowserAgentService {
 
     if (await tryClickOpt(exactOpt)) return true;
     if (await tryClickOpt(tokenOpt)) return true;
+    if (isTypeAhead && triggerLocator && (exactOpt || tokenOpt) && (await readChosen()) === '') {
+      await triggerLocator.click({ timeout: 800, force: true }).catch(() => undefined);
+      await triggerLocator.fill('').catch(() => undefined);
+      await triggerLocator.type(exactOpt ? value : token, { delay: 8 }).catch(() => undefined);
+      await waitForStillList();
+      if (await tryClickOpt(await findOption(exactOpt ? value : token))) return true;
+    }
+
+    // "Bengaluru, Karnataka" can give no result where "Bengaluru" does.
+    if (isTypeAhead && triggerLocator && token && token !== value && !exactOpt && !tokenOpt) {
+      await triggerLocator.fill('').catch(() => undefined);
+      await triggerLocator.type(token, { delay: 8 }).catch(() => undefined);
+      await waitForStillList();
+      if (await tryClickOpt(await findOption(token))) return true;
+      for (const alias of CITY_ALIASES[normToken] ?? []) {
+        if (await tryClickOpt(await findOption(alias))) return true;
+      }
+    }
 
     // Keyboard ArrowDown + aria-activedescendant fallback (adapted from AIHawk menus.md)
     if (triggerLocator) {
@@ -5695,7 +5994,7 @@ export class BrowserAgentService {
     }
     for (let step = 0; step < 10; step++) {
       await page.keyboard.press('ArrowDown').catch(() => undefined);
-      const activeText = await page
+      const activeText = await root
         .evaluate((ctrlId) => {
           const trigger =
             (ctrlId ? document.getElementById(ctrlId) : null) ||
@@ -5711,14 +6010,21 @@ export class BrowserAgentService {
         }, control.id)
         .catch(() => '');
       const cleanActive = activeText.toLowerCase();
-      if (cleanActive && (cleanActive.includes(normValue) || (normToken && cleanActive.includes(normToken)))) {
+      if (cleanActive && (containsWholeWords(cleanActive, normValue) || (normToken && containsWholeWords(cleanActive, normToken)))) {
         await page.keyboard.press('Enter').catch(() => undefined);
         return true;
       }
     }
 
-    if (await tryClickOpt(candidateList.first())) return true;
+    // No option means the answer: leave the question open for the user. Taking the first option would be a guess.
     await page.keyboard.press('Escape').catch(() => undefined);
+    if (isTypeAhead && triggerLocator) {
+      const onlyAcceptsOptions = await triggerLocator
+        .evaluate((el) => Boolean(el.closest('[class*="select__control" i], [class*="select__input" i], [class*="-control"]')))
+        .catch(() => false);
+      if (onlyAcceptsOptions) await triggerLocator.fill('').catch(() => undefined);
+      else return true; // A normal text box with suggestions keeps the typed text.
+    }
     return false;
   }
 
@@ -5727,7 +6033,7 @@ export class BrowserAgentService {
     locator: Locator | null,
     control: AgentDomControl,
     value: string,
-  ): Promise<void> {
+  ): Promise<boolean> {
     if (control.tag === 'select') {
       const targetLoc =
         locator ??
@@ -5764,12 +6070,11 @@ export class BrowserAgentService {
         }
       }
       await page.keyboard.press('Escape').catch(() => undefined);
-      return;
+      return true;
     }
 
     if (control.customCombobox) {
-      await this.selectListboxOptionWithFallback(page, locator, control, value);
-      return;
+      return this.selectListboxOptionWithFallback(page, locator, control, value);
     }
 
     if (locator) {
@@ -5787,7 +6092,7 @@ export class BrowserAgentService {
       } else {
         await page.keyboard.insertText(value).catch(() => undefined);
       }
-      return;
+      return true;
     }
 
     if (control.role === 'combobox') {
@@ -5798,8 +6103,7 @@ export class BrowserAgentService {
       } else {
         await page.keyboard.insertText(value).catch(() => undefined);
       }
-      await this.selectListboxOptionWithFallback(page, locator, control, value);
-      return;
+      return this.selectListboxOptionWithFallback(page, locator, control, value);
     }
 
     await page.keyboard.insertText(value).catch(() => undefined);
@@ -5821,6 +6125,7 @@ export class BrowserAgentService {
         });
       }
     }
+    return true;
   }
 
   private findNextStepControl(controls: AgentDomControl[]): AgentDomControl | undefined {
@@ -6000,24 +6305,37 @@ export class BrowserAgentService {
 
   private findUnfilledRequiredControls(
     controls: AgentDomControl[],
-    handledRefs: Set<string>,
-    handledRadioGroups: Set<string>,
+    isAttached: (control: AgentDomControl) => boolean,
   ): AgentDomControl[] {
+    // Judged only by what the page shows now. References change every time the page is read,
+    // so "I filled e12 before" says nothing about today's e12.
+    const isCheckbox = (c: AgentDomControl) => c.type === 'checkbox' || c.role === 'checkbox';
     const seenGroups = new Set<string>();
     const missing: AgentDomControl[] = [];
     for (const c of controls) {
-      if (!c.required || c.inSearchOrNavChrome || handledRefs.has(c.ref)) continue;
+      if (!c.required || c.inSearchOrNavChrome || isAttached(c)) continue;
       if (isApplicationFormControl(c)) {
         if (!(c.valuePreview || '').trim()) missing.push(c);
         continue;
       }
-      if (c.type === 'checkbox' || c.role === 'checkbox') {
-        if (!c.checked) missing.push(c);
+      if (isCheckbox(c)) {
+        // "Which languages do you speak?" with 40 boxes is one question, answered by any box.
+        const sameName = c.name ? controls.filter((o) => isCheckbox(o) && o.name === c.name) : [];
+        const sameQuestion = c.groupLabel ? controls.filter((o) => isCheckbox(o) && o.groupLabel === c.groupLabel) : [];
+        const group = sameName.length > 1 ? sameName : sameQuestion.length > 2 ? sameQuestion : null;
+        if (!group) {
+          if (!c.checked) missing.push(c);
+          continue;
+        }
+        const gk = `boxes:${sameName.length > 1 ? c.name : c.groupLabel}`;
+        if (seenGroups.has(gk)) continue;
+        seenGroups.add(gk);
+        if (!group.some((o) => o.checked)) missing.push(c);
         continue;
       }
       if (c.type === 'radio' || c.role === 'radio') {
         const gk = (c.name || c.groupLabel || c.ref).toLowerCase();
-        if (seenGroups.has(gk) || handledRadioGroups.has(gk)) continue;
+        if (seenGroups.has(gk)) continue;
         seenGroups.add(gk);
         const anyChecked = controls.some(
           (other) =>
@@ -6095,6 +6413,8 @@ export class BrowserAgentService {
     const handledRadioGroups = new Set<string>();
     const uploadedResumeKeys = new Set<string>();
     const filledFieldKeys = new Map<string, string>();
+    /** Dropdowns without an option that means the answer. They go to the user. */
+    const unansweredKeys = new Set<string>();
     let llmAnswers = new Map<string, { value: string; fieldLabel?: string }>();
     let llmQueried = false;
 
@@ -6113,6 +6433,7 @@ export class BrowserAgentService {
         for (const control of controls) {
           if (session.abortWork) break;
           if (control.tag !== 'input' || control.type !== 'file') continue;
+          if (!isResumeUpload(control, controls)) continue;
           const rk = controlKey(control);
           if (uploadedResumeKeys.has(rk)) {
             handledRefs.add(control.ref);
@@ -6203,7 +6524,7 @@ export class BrowserAgentService {
         const alreadyChecked = opts.find((o) => o.checked);
         if (
           alreadyChecked &&
-          alreadyChecked.text.toLowerCase().includes(desiredAnswer.toLowerCase())
+          pickChoiceOption(opts, desiredAnswer) === alreadyChecked
         ) {
           handledRadioGroups.add(gk);
           verifiedPrefilled.push(displayLabel);
@@ -6211,9 +6532,7 @@ export class BrowserAgentService {
           continue;
         }
 
-        const targetOpt =
-          opts.find((o) => `${o.text} ${o.label}`.trim().toLowerCase() === desiredAnswer.toLowerCase()) ??
-          opts.find((o) => `${o.text} ${o.label}`.toLowerCase().includes(desiredAnswer.toLowerCase()));
+        const targetOpt = pickChoiceOption(opts, desiredAnswer);
         if (targetOpt) {
           const resolvedOpt = await this.cursorClickControl(
             session,
@@ -6304,6 +6623,7 @@ export class BrowserAgentService {
         if (!isApplicationFormControl(control)) continue;
 
         const ck = controlKey(control);
+        if (unansweredKeys.has(ck)) continue;
         if (filledFieldKeys.has(ck) && (control.valuePreview || '').trim()) {
           handledRefs.add(control.ref);
           continue;
@@ -6402,7 +6722,7 @@ export class BrowserAgentService {
             ? session.page.frames().find((f) => f.url() === control.frameUrl) ?? session.page
             : session.page;
         const currentLiveVal =
-          control.tag === 'select' || control.customCombobox
+          control.tag === 'select' || control.customCombobox || (control.role === 'combobox' && control.valuePreview)
             ? control.valuePreview
             : control.ref
               ? await scope
@@ -6433,8 +6753,12 @@ export class BrowserAgentService {
         };
         this.emitCursor(session);
 
-        await this.typeVerifiedInputValue(session.page, resolved.locator, control, match.value);
+        const entered = await this.typeVerifiedInputValue(session.page, resolved.locator, control, match.value);
         handledRefs.add(control.ref);
+        if (!entered) {
+          unansweredKeys.add(ck);
+          continue;
+        }
         filledFieldKeys.set(ck, match.value);
         filledFields.push(match.fieldLabel);
         filledThisPass += 1;
@@ -6466,7 +6790,10 @@ export class BrowserAgentService {
     }
 
     const postControls = await this.inspectControls(session.page);
-    const postMissing = this.findUnfilledRequiredControls(postControls, handledRefs, handledRadioGroups);
+    const postMissing = this.findUnfilledRequiredControls(
+      postControls,
+      (c) => c.type === 'file' && uploadedResumeKeys.has(controlKey(c)),
+    );
     const missingRequired = postMissing
       .map((c) => (c.groupLabel || c.label || c.placeholder || c.name || 'Required field').replace(/[\u2731\u2732\uFE61*]/g, '').trim())
       .filter(Boolean);
@@ -6681,7 +7008,8 @@ export class BrowserAgentService {
   }
 
   private findSubmitControl(controls: AgentDomControl[]): AgentDomControl | undefined {
-    return controls.find((c) => isFinalSubmitControl(c));
+    const all = controls.filter((c) => isFinalSubmitControl(c));
+    return all.find((c) => FINAL_SUBMIT_TEXT_RE.test(`${c.text || ''} ${c.label || ''}`)) ?? all[0];
   }
 
   private findApplyActionControl(controls: AgentDomControl[]): AgentDomControl | undefined {
@@ -6831,6 +7159,24 @@ export class BrowserAgentService {
   private async dismissCookieBannerIfPresent(page: Page): Promise<void> {
     await page
       .evaluate(() => {
+        // Optional cookies are refused when the banner has a button for it. "Accept" is only the last way to get it off the page.
+        const refuseButtons = Array.from(
+          document.querySelectorAll(
+            '#onetrust-reject-all-handler, #CybotCookiebotDialogBodyButtonDecline, [id*="onetrust" i] button, [id*="cookie" i] button, [class*="cookie" i] button, [class*="consent" i] button',
+          ),
+        ) as HTMLElement[];
+        for (const btn of refuseButtons) {
+          const rect = btn.getBoundingClientRect();
+          if (rect.width < 12 || rect.height < 12) continue;
+          if (
+            /^(?:reject|decline|refuse|deny)(?:\s+(?:all|cookies|all\s+cookies|optional(?:\s+cookies)?|non[-\s]?essential(?:\s+cookies)?))?$|^(?:only|use|accept|allow)\s+(?:only\s+)?(?:strictly\s+)?(?:necessary|essential|required)(?:\s+cookies)?(?:\s+only)?$|^(?:necessary|essential)\s+(?:cookies\s+)?only$/i.test(
+              (btn.innerText || '').trim(),
+            )
+          ) {
+            btn.click();
+            return;
+          }
+        }
         const direct = document.querySelector('#onetrust-accept-btn-handler') as HTMLElement | null;
         if (direct && direct.getBoundingClientRect().width > 10) {
           direct.click();
@@ -7248,6 +7594,7 @@ export class BrowserAgentService {
   ): Promise<'gated' | 'review' | 'needs_confirmation' | 'applied' | 'skipped' | 'aborted' | 'done'> {
     if (!session.page || session.page.isClosed()) return 'aborted';
     this.clearCursor(session, 'Scanning page…');
+    await this.waitForApplicationFields(session.page);
     if (await this.evaluateGateAfterAction(session)) return 'gated';
 
     const agentCfg = await this.store.getDecryptedAgentConfig(session.user.id);
@@ -8162,6 +8509,7 @@ export class BrowserAgentService {
     // 1. Dismiss cookie consent overlays and check for an Apply button BEFORE trying to fill forms
     const onSettingsPage = isAuthOrAccountSettingsUrl(session.page.url() || session.currentUrl);
     if (!onSettingsPage) {
+      await this.waitForApplicationFields(session.page);
       await this.dismissCookieBannerIfPresent(session.page);
     }
     const freshControls = onSettingsPage ? [] : await this.inspectControls(session.page);
@@ -8238,6 +8586,17 @@ export class BrowserAgentService {
         return;
       }
 
+      const isEmptyPage = await session.page
+        .evaluate(() => (document.body?.innerText || '').trim().length === 0)
+        .catch(() => false);
+      if (isEmptyPage) {
+        this.pushMessage(session, {
+          role: 'agent',
+          kind: 'text',
+          text: `The page ${session.currentUrl} stayed empty, even after I refreshed it. Nothing was filled. The site may be busy: wait a minute and try again.`,
+        });
+        return;
+      }
       this.pushMessage(session, {
         role: 'agent',
         kind: 'text',

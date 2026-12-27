@@ -28,16 +28,6 @@ export type JobStatus =
   | 'skipped'
   | 'failed';
 
-export type RunStatus =
-  | 'idle'
-  | 'running'
-  | 'waiting_captcha'
-  | 'waiting_login'
-  | 'waiting_review'
-  | 'completed'
-  | 'stopped'
-  | 'error';
-
 export interface AuthSession {
   id: string;
   email: string;
@@ -136,39 +126,6 @@ export interface JobOpening {
   appliedAt: string | null;
   createdAt: string;
   updatedAt: string;
-}
-
-export interface ApplyRun {
-  id: string;
-  userId: string;
-  platform: PlatformName;
-  status: RunStatus;
-  totalJobs: number;
-  completedJobs: number;
-  appliedCount: number;
-  captchaPausedCount: number;
-  currentJobId: string | null;
-  startedAt: string;
-  finishedAt: string | null;
-}
-
-export interface ApplyEvent {
-  id: string;
-  runId: string;
-  jobId: string | null;
-  userId: string;
-  level: 'info' | 'warn' | 'error' | 'success';
-  eventType: string;
-  message: string;
-  createdAt: string;
-}
-
-export interface RunnerStateSnapshot {
-  run: ApplyRun | null;
-  currentJob: JobOpening | null;
-  pauseReason: 'captcha' | 'login' | 'review' | null;
-  pauseMessage: string | null;
-  events: ApplyEvent[];
 }
 
 export type AgentSessionStatus =

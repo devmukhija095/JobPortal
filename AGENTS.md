@@ -22,8 +22,7 @@ Canonical project instructions for coding agents (Antigravity, Cursor, Claude Co
   - `profile.routes.ts` — `GET/PUT /api/profile`, `POST /api/profile/resume`, `/resume/analyze`, `GET /api/profile/resume/download`
   - `platforms.routes.ts` — `GET /api/platforms`, `POST /api/platforms/:platform/{select,open-login,save-session,search-jobs}`
   - `jobs.routes.ts` — `GET/POST /api/jobs`, `POST /api/jobs/import-csv`, `PATCH/DELETE /api/jobs/:id`
-  - `runner.routes.ts` — `GET /api/runner/{status,events}`, `POST /api/runner/{start,resume,skip,stop}`
-  - `agent.routes.ts` — `GET/PUT /api/agent/config`, `POST /api/agent/config/test`, `GET/POST /api/agent/training`, `DELETE /api/agent/training/:id`, `GET /api/agent/:platform/ws` (WebSocket), `POST/GET/PATCH/DELETE /api/agent/:platform/...`
+  - `agent.routes.ts` — `GET/PUT /api/agent/config`, `POST /api/agent/config/test`, `GET/POST /api/agent/training`, `DELETE /api/agent/training/:id`, `GET /api/agent/runs` (every run in progress, shown on the queue page), `GET /api/agent/:platform/ws` (WebSocket), `POST/GET/PATCH/DELETE /api/agent/:platform/...`
   - `outreach.routes.ts` — `GET/PUT /api/outreach/settings`, `POST /api/outreach/settings/test`, `GET /api/outreach/items`, `POST /api/outreach/items/{manual,import-text,import-csv}`, `POST /api/outreach/scan`, `POST /api/outreach/items/:id/draft`, `PATCH/DELETE /api/outreach/items/:id`, `POST /api/outreach/send`, `POST /api/outreach/sync-replies`, `POST /api/outreach/digest/test`, `GET /api/outreach/phone-leads`, `POST /api/outreach/phone-leads/manual`, `PATCH/DELETE /api/outreach/phone-leads/:id`
   - `dashboard.routes.ts` — `GET /api/dashboard/summary` (date-wise email + portal applications, reports, phone leads, automation status), `PUT /api/automation/config`, `POST /api/automation/run`
   - `power.routes.ts` — `POST /api/outreach/follow-ups/run`, `POST /api/outreach/verify-email`, `GET/POST/DELETE /api/resumes` (+ `/:id/download`), `GET/POST/DELETE /api/projects`, `POST /api/outreach/items/:id/cover-letter`, `POST /api/discovery/{ats,feeds,company-emails,check-link,job-alerts}`, `POST /api/qa/generate`, `GET /api/analytics/weekly`, `GET /api/recall`, `GET /api/interviews/:id/{calendar.ics,prep}`, `GET/POST /api/referrals` (+ `/import`, `/match`), `GET /api/action-sheet`, `POST /api/alerts/test`
@@ -31,12 +30,14 @@ Canonical project instructions for coding agents (Antigravity, Cursor, Claude Co
   - `claude-loop.ts` — official `@anthropic-ai/sdk`, streaming tool loop, stop, limits. **The conversation is append-only**: changing or removing earlier messages makes Claude reject its own thinking blocks
   - `browser-tools.ts` — the tools Claude can call, on top of a `BrowserHost` (implemented by `createClaudeHost` in `browser-agent.service.ts`)
   - `answer-guard.ts` — refuses guessed facts, passwords/codes, honeypots and consent boxes before anything is typed. Safety rules belong here or in the action runner, never only in the prompt
+  - `question-match.ts` — decides which profile detail a form question asks for; unclear questions stay unanswered and go to the user (used by both agents)
   - `prompt.ts` — frozen system prompt and the opening message
 - Core services (`services/`):
   - `data-store.service.ts`, `postgres-store.service.ts`, `data-store.helpers.ts`
   - `platform-registry.ts` (14 platform definitions: `linkedin`, `workatastartup`, `instahyre`, `wellfound`, `cutshort`, `weekday`, `naukri`, `indeed`, `iimjobs`, `internshala`, `foundit`, `hirist`, `glassdoor`, `company_ats`)
   - `browser-agent.service.ts` (large monolith — 6,400+ lines; edit surgically)
-  - `playwright-runner.service.ts`
+  - `playwright-runner.service.ts` (portal sign-in windows and queue-page search only; applying is always done by `browser-agent.service.ts`)
+  - `job-search.service.ts` (the one job search used by the queue page and the agent: role filter, company names, honest messages)
   - `agent-llm.service.ts` (providers: `builtin`, `claude`, `antigravity`, `cursor`, `openai`, `custom`)
   - `som-dom-indexer.ts` (Set-of-Marks DOM indexer for Vision ReAct loop)
   - `ats-playbooks.ts` (ATS playbooks + honeypot guards)
@@ -49,7 +50,7 @@ Canonical project instructions for coding agents (Antigravity, Cursor, Claude Co
   - `automation-scheduler.service.ts` (per-account background scheduler enabled by toggle with DB-backed lease locks `automation_scheduler_locks`: scans in `scanStartHour`–`scanEndHour`, auto-applies after `scanEndHour`, sends optional digest/gate alerts, runs optional periodic IMAP reply sync; `buildApp` defaults `enableScheduler: false`, `server.ts` passes `enableScheduler: true`)
   - `resume-parser.service.ts`
   - Power automation suite services: `email-safety.service.ts` (typo/MX pre-flight, warm-up ramp, send window, salary guardrail), `whatsapp-projects.service.ts` (pre-filled `wa.me` links, dynamic GitHub/project proof picker), `cover-letter-pdf.service.ts` (zero-dep PDF 1.4 cover letters), `reply-intelligence.service.ts` (reply classifier, suggested replies, RFC-5545 `.ics`, 1-page prep sheet), `alert-notifier.service.ts` (Telegram/webhook/email push alerts), `qa-pitch.service.ts` (universal Q&A memory + project pitch), `referral.service.ts` (LinkedIn `Connections.csv` parser + DM drafts), `discovery.service.ts` (SSRF-safe Greenhouse/Lever/Ashby crawlers, HN/Arbeitnow/Remotive/RemoteOK feeds, public hiring email finder, ghost-job link check, job-alert email parser), `analytics.service.ts` (weekly conversion insights + 5-min daily action sheet)
-- Tests: `apps/api/src/__tests__/api.test.ts`, `apps/api/src/__tests__/email-outreach.test.ts`, `apps/api/src/__tests__/dashboard-automation.test.ts`, `apps/api/src/__tests__/upgrades.test.ts`, `apps/api/src/__tests__/power-suite.test.ts`, and `apps/api/src/__tests__/claude-agent.test.ts` (fake Claude server + real browser) (Node built-in test runner via `tsx --test`).
+- Tests: `apps/api/src/__tests__/api.test.ts`, `apps/api/src/__tests__/email-outreach.test.ts`, `apps/api/src/__tests__/dashboard-automation.test.ts`, `apps/api/src/__tests__/upgrades.test.ts`, `apps/api/src/__tests__/power-suite.test.ts`, `apps/api/src/__tests__/claude-agent.test.ts` (fake Claude server + real browser), and the fix-plan tests `step1-question-match`, `step2-forms`, `step4-search`, `step5-fixes`, `step6-real-forms` (forms built like Greenhouse, Lever and Ashby) (Node built-in test runner via `tsx --test`).
 
 ### Frontend (`apps/web/src/`)
 - Routes (`App.tsx`):
@@ -78,6 +79,7 @@ npm run dev                       # API (:4000) + Web (:5173)
 npm run typecheck                 # Type-checks @jobportal/api and @jobportal/web
 npm run build                     # Builds API dist + Web dist
 npm run test                      # Runs node:test suites via tsx in both workspaces
+npm run check:sites               # Searches every job site once and reports which ones stopped working (real sites, about 1 minute)
 ```
 
 Single workspace commands: `npm --workspace=@jobportal/api run <script>` or `npm --workspace=@jobportal/web run <script>`.

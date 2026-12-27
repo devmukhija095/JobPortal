@@ -1,4 +1,4 @@
-import type { Page } from 'playwright';
+import type { Page, Response as PlaywrightResponse } from 'playwright';
 import type { PlatformName } from '../types.js';
 import { detectPortalGate, isAccessDeniedGateReason } from './captcha-detector.js';
 import type { PlatformAdapter } from './platform-registry.js';
@@ -37,6 +37,13 @@ const STOP_WORDS = new Set([
   'from', 'home', 'full', 'time', 'part', 'contract', 'fresher', 'freshers',
 ]);
 
+const CITY_NAMES: Record<string, string[]> = {
+  bengaluru: ['bangalore'],
+  bangalore: ['bengaluru'],
+  gurugram: ['gurgaon'],
+  gurgaon: ['gurugram'],
+};
+
 const GENERIC_ROLE_WORDS = new Set([
   'engineer', 'engineering', 'developer', 'dev', 'software', 'programmer', 'coder',
   'lead', 'senior', 'sr', 'junior', 'jr', 'staff', 'principal', 'associate', 'intern',
@@ -55,6 +62,45 @@ const MENU_TITLE_RE =
 
 const BAD_PATH_RE =
   /^\/(?:|jobs|job|companies|company|startups|login|signin|sign-in|signup|sign-up|register|about|about-us|blog|faq|pricing|careers|contact|help|support|terms|privacy|search|employers|post-job|dashboard|profile|settings|messages|notifications|saved)\/?$/i;
+
+const ROLE_LIKE_RE =
+  /\b(?:engineer(?:ing)?|developer|architect|designer|analyst|scientist|manager|lead|head|director|president|officer|chief|executive|consultant|specialist|associate|intern(?:ship)?|trainee|administrator|programmer|tester|testing|qa|assurance|sde|sdet|recruiter|accountant|writer|editor|sales|marketing|finance|operations|support|full[-\s]?stack|front[-\s]?end|back[-\s]?end|software|data|product|senior|junior|remote|urgent|hiring)\b/i;
+
+/** Hirist, IIMJobs and Instahyre write "Company - Job title" in one line. */
+export function splitCompanyFromTitle(raw: string): { company: string; title: string } {
+  const clean = (raw || '').replace(/\s+/g, ' ').trim();
+  const m = clean.match(/^(.{2,60}?)\s+[-–|]\s+(.{3,})$/);
+  if (!m?.[1] || !m[2] || ROLE_LIKE_RE.test(m[1])) return { company: '', title: clean };
+  return { company: m[1].trim(), title: m[2].trim() };
+}
+
+/** The employer named in the job page's own structured data. */
+export function companyFromJobPageHtml(html: string): string {
+  for (const m of html.matchAll(/<script[^>]*application\/ld\+json[^>]*>([\s\S]*?)<\/script>/gi)) {
+    const org = (m[1] || '').match(/"hiringOrganization"\s*:\s*(?:"([^"]{2,100})"|\{[^{}]*?"name"\s*:\s*"([^"]{2,100})")/);
+    const name = (org?.[1] || org?.[2] || '').replace(/\\u0026/g, '&').replace(/&amp;/g, '&').trim();
+    if (name && !/^(?:confidential|n\/?a|undefined|null)$/i.test(name)) return name;
+  }
+  return '';
+}
+
+/** Reads the employer from the job page for rows where the result list does not show it. */
+async function fillMissingCompanies(page: Page, jobs: RawSearchJob[], domain: string): Promise<void> {
+  const missing = jobs.filter((j) => !j.company.trim());
+  const readOne = async (job: RawSearchJob) => {
+    try {
+      const host = new URL(job.jobUrl).hostname;
+      if (host !== domain && !host.endsWith(`.${domain}`)) return;
+      const res = await page.context().request.get(job.jobUrl, { timeout: 7000, maxRedirects: 3 });
+      if (res.ok()) job.company = companyFromJobPageHtml(await res.text()).slice(0, 100);
+    } catch {
+      // The row is left without a company and is not saved.
+    }
+  };
+  for (let i = 0; i < missing.length; i += 5) {
+    await Promise.all(missing.slice(i, i + 5).map(readOne));
+  }
+}
 
 function tokenize(text: string): string[] {
   return (text || '')
@@ -217,7 +263,7 @@ export function splitHiristTitleMeta(rawTitle: string): { title: string; locatio
 export function scoreAndFilterJobResults<T extends RawSearchJob>(
   items: T[],
   roleQuery: string,
-  options: { platform?: PlatformName; requireCompany?: boolean; minScore?: number } = {},
+  options: { platform?: PlatformName; requireCompany?: boolean; minScore?: number; location?: string } = {},
 ): { kept: T[]; droppedCount: number } {
   const minScore = options.minScore ?? (roleQuery.trim() ? 1.5 : 0);
   const seenUrls = new Set<string>();
@@ -250,7 +296,11 @@ export function scoreAndFilterJobResults<T extends RawSearchJob>(
       droppedCount += 1;
       continue;
     }
-    scored.push({ item, score });
+    // Same role, but in the city that was asked for: show it first. This never lets an unrelated job in.
+    const city = (options.location || '').split(',')[0]!.trim().toLowerCase();
+    const cityNames = city ? [city, ...(CITY_NAMES[city] ?? [])] : [];
+    const near = cityNames.some((c) => (item.location || '').toLowerCase().includes(c));
+    scored.push({ item, score: near ? score + 1 : score });
   }
 
   scored.sort((a, b) => b.score - a.score);
@@ -296,7 +346,6 @@ export async function executeSharedPortalSearch(params: {
   query: string;
   location: string;
   maxResults: number;
-  allowInteractiveSearchBox?: boolean;
 }): Promise<SharedSearchResult> {
   const { page, adapter, query, location, maxResults } = params;
 
@@ -309,26 +358,46 @@ export async function executeSharedPortalSearch(params: {
     };
   }
 
-  const searchUrl = adapter.buildSearchUrl(query, location);
+  // Hirist and IIMJobs leave the employer out of the list but receive it with the results.
+  const companyById = new Map<string, string>();
+  const onResponse = (res: PlaywrightResponse) => {
+    if (!/\/job\/search\?/.test(res.url())) return;
+    void res
+      .json()
+      .then((body: { data?: Array<{ id?: number | string; companyData?: { companyName?: string } }> }) => {
+        for (const row of body?.data ?? []) {
+          const name = (row.companyData?.companyName || '').trim();
+          if (row.id && name) companyById.set(String(row.id), name);
+        }
+      })
+      .catch(() => undefined);
+  };
+  page.on('response', onResponse);
+
   try {
-    await page.goto(searchUrl, { waitUntil: 'domcontentloaded', timeout: 30_000 });
+    let response = await page.goto(adapter.buildSearchUrl(query, location), {
+      waitUntil: 'domcontentloaded',
+      timeout: 30_000,
+    });
+    for (const url of adapter.buildFallbackSearchUrls?.(query, location) ?? []) {
+      if (response?.status() !== 404) break;
+      response = await page.goto(url, { waitUntil: 'domcontentloaded', timeout: 30_000 });
+    }
   } catch (err) {
+    page.off('response', onResponse);
     const info = classifySearchPageError(err, adapter.name);
     return { ...info, jobs: [], droppedCount: 0 };
   }
 
-  // Some sites (Weekday, Cutshort) ignore URL params and expect typing into the role box.
-  if (
-    query.trim() &&
-    (adapter.id === 'weekday' || adapter.id === 'cutshort' || params.allowInteractiveSearchBox)
-  ) {
+  // Cutshort ignores the address and expects typing into its search box.
+  if (query.trim() && adapter.id === 'cutshort') {
     const inputLocator = page
       .locator(
         'input[placeholder*="role" i], input[placeholder*="job" i], input[placeholder*="search" i], input[placeholder*="skill" i], input[type="search"]',
       )
       .first();
     const hasSearchBox = await inputLocator.isVisible({ timeout: 2000 }).catch(() => false);
-    if (hasSearchBox && (adapter.id === 'weekday' || adapter.id === 'cutshort')) {
+    if (hasSearchBox) {
       await inputLocator.click({ timeout: 2000 }).catch(() => undefined);
       await inputLocator.fill(query).catch(() => undefined);
       await page.keyboard.press('Enter').catch(() => undefined);
@@ -344,9 +413,25 @@ export async function executeSharedPortalSearch(params: {
     .filter(Boolean)
     .join(', ');
   if (cardWaitSel) {
-    await page.locator(cardWaitSel).first().waitFor({ state: 'attached', timeout: 6500 }).catch(() => undefined);
+    await page.locator(cardWaitSel).first().waitFor({ state: 'attached', timeout: 14_000 }).catch(() => undefined);
   }
-  await page.waitForTimeout(350).catch(() => undefined);
+  // The first card is often an empty frame: go on only when the list has stopped growing.
+  let lastState = '';
+  const settleUntil = Date.now() + 12_000;
+  for (let i = 0, same = 0; cardWaitSel && Date.now() < settleUntil && same < 2; i++) {
+    await page.waitForTimeout(300).catch(() => undefined);
+    const state = await page
+      .evaluate((sel) => {
+        const found = Array.from(document.querySelectorAll(sel));
+        const usable = found.some((el) => el.id || el.matches('a[href]') || el.querySelector('a[href], [id]'));
+        return `${usable ? found.length : 'x'}:${found.reduce((sum, el) => sum + (el.textContent || '').trim().length, 0)}`;
+      }, cardWaitSel)
+      .catch(() => '');
+    same = state === lastState && !/^[0x]:|:0$/.test(state) ? same + 1 : 0;
+    if (/^0:/.test(state) && i > 1) break;
+    lastState = state;
+  }
+  page.off('response', onResponse);
 
   const gate = await detectPortalGate(page);
   if (gate.kind === 'captcha') {
@@ -360,8 +445,14 @@ export async function executeSharedPortalSearch(params: {
       droppedCount: 0,
     };
   }
-  // LinkedIn public job search works signed out — only pause if LinkedIn actually blocks with authwall.
-  if (gate.kind === 'login') {
+  // LinkedIn keeps a sign-in window in the page while its public job list is already there.
+  // Only ask for sign-in when the site shows no jobs without it.
+  const hasPublicJobs =
+    gate.kind === 'login' && cardWaitSel
+      ? !/\/(?:login|authwall|checkpoint|uas)\b/i.test(page.url()) &&
+        (await page.locator(cardWaitSel).count().catch(() => 0)) > 2
+      : false;
+  if (gate.kind === 'login' && !hasPublicJobs) {
     return {
       blocked: 'login',
       message: `${adapter.name} requires signing in before showing job results. Sign in once in ${adapter.name} (Save login) and search again.`,
@@ -412,13 +503,14 @@ export async function executeSharedPortalSearch(params: {
           if (items.length >= limit * 2) break;
           let link: HTMLAnchorElement | null = null;
           for (const sel of cfg.linkSelectors) {
-            const candidate = card.querySelector(sel) as HTMLAnchorElement | null;
+            const candidate = (card.matches(sel) ? card : card.querySelector(sel)) as HTMLAnchorElement | null;
             if (candidate?.href) {
               link = candidate;
               break;
             }
           }
-          const href = link?.href ?? '';
+          const cardId = cfg.cardIdLink ? card.querySelector(cfg.cardIdLink.selector)?.id ?? '' : '';
+          const href = link?.href || (cfg.cardIdLink && /^\d{4,}$/.test(cardId) ? `${cfg.cardIdLink.urlPrefix}${cardId}` : '');
           if (!href || !href.startsWith('http') || seen.has(href)) continue;
           if (platformId === 'workatastartup' && !/\/jobs\/\d+/.test(href)) continue;
           seen.add(href);
@@ -431,7 +523,8 @@ export async function executeSharedPortalSearch(params: {
               break;
             }
           }
-          title = title || link?.textContent?.replace(/\s+/g, ' ').trim() || '';
+          // A card that is one big link: the first line is the title, the rest is the description.
+          title = title || (link?.innerText || '').split('\n').map((t) => t.trim()).find(Boolean) || '';
           if (!title) continue;
 
           let company = '';
@@ -511,7 +604,14 @@ export async function executeSharedPortalSearch(params: {
             if (title.length < 4) continue;
             const container = anchor.closest('article, li, tr, [class*="card" i], [class*="job" i], [class*="row" i], div');
             let company = '';
-            if (container) {
+            // Wellfound writes the company once, above all of its jobs.
+            let above = anchor.parentElement;
+            for (let i = 0; above && i < 8 && !company; i++, above = above.parentElement) {
+              const names = Array.from(above.querySelectorAll('a[href*="/company/"], a[href*="/companies/"]'));
+              if (new Set(names.map((n) => n.getAttribute('href'))).size > 1) break;
+              company = names.map((n) => (n.textContent || '').replace(/\s+/g, ' ').trim()).find((t) => t.length >= 2) ?? '';
+            }
+            if (container && !company) {
               for (const sel of cfg.companySelectors) {
                 const txt = container.querySelector(sel)?.textContent?.replace(/\s+/g, ' ').trim() ?? '';
                 if (txt && txt.length >= 2) {
@@ -540,33 +640,54 @@ export async function executeSharedPortalSearch(params: {
     )
     .catch(() => [] as RawSearchJob[]);
 
-  // Platform-specific cleanup (Hirist packs title + years + city into one line)
-  const normalized: RawSearchJob[] = extractedRaw.map((job) => {
-    if (adapter.id === 'hirist') {
-      const split = splitHiristTitleMeta(job.title);
-      return {
-        ...job,
-        title: split.title,
-        location: job.location || split.location,
-      };
+  const normalized: RawSearchJob[] = extractedRaw.map((raw) => {
+    // Glassdoor glues its star rating to the company name: "CloudEagle2.7".
+    const job = { ...raw, company: raw.company.replace(/\s*\d\.\d\s*★?\s*$/, '').trim() };
+    if (adapter.id !== 'hirist' && adapter.id !== 'iimjobs' && adapter.id !== 'instahyre') return job;
+    if (job.company === job.title) job.company = '';
+    if (!job.company) {
+      const id = job.jobUrl.split(/[?#]/)[0]!.match(/-(\d{4,})(?:\.html)?\/?$/)?.[1] ?? '';
+      const split = splitCompanyFromTitle(job.title);
+      job.company = companyById.get(id) || split.company;
+      if (split.company) job.title = split.title;
+    }
+    if (adapter.id === 'hirist' && !job.location) {
+      const meta = splitHiristTitleMeta(job.title);
+      job.title = meta.title;
+      job.location = meta.location;
     }
     return job;
   });
 
   const { kept, droppedCount } = scoreAndFilterJobResults(normalized, query, {
     platform: adapter.id,
-    requireCompany: false, // keep valid links from fallback when board lacks company selector; filter menu links strictly
     minScore: query.trim() ? 1.5 : 0,
+    location,
   });
 
-  const finalJobs = kept.slice(0, maxResults);
+  const candidates = kept.slice(0, maxResults);
+  await fillMissingCompanies(page, candidates, adapter.domain);
+  const finalJobs = candidates.filter((job) => isValidJobListingRow(job, adapter.id, { requireCompany: true }));
+  const withoutCompany = candidates.length - finalJobs.length;
+  if (finalJobs.length === 0 && withoutCompany > 0) {
+    return {
+      blocked: 'site_changed',
+      message: `${adapter.name} showed ${withoutCompany} matching job(s) without a company name, so none was saved. Sign in to ${adapter.name} and try again.`,
+      jobs: [],
+      droppedCount: droppedCount + withoutCompany,
+    };
+  }
   if (finalJobs.length > 0) {
-    const dropNote = droppedCount > 0 ? ` (${droppedCount} unrelated or menu link(s) filtered out)` : '';
+    const notes = [
+      droppedCount > 0 ? `${droppedCount} unrelated or menu link(s) filtered out` : '',
+      withoutCompany > 0 ? `${withoutCompany} left out because no company was shown` : '',
+    ].filter(Boolean);
+    const dropNote = notes.length > 0 ? ` (${notes.join('; ')})` : '';
     return {
       blocked: null,
       message: `Found ${finalJobs.length} matching job(s) on ${adapter.name}${dropNote}.`,
       jobs: finalJobs,
-      droppedCount,
+      droppedCount: droppedCount + withoutCompany,
     };
   }
 

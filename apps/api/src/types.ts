@@ -213,14 +213,6 @@ export interface ApplyEvent {
   createdAt: string;
 }
 
-export interface RunnerStateSnapshot {
-  run: ApplyRun | null;
-  currentJob: JobOpening | null;
-  pauseReason: 'captcha' | 'login' | 'review' | null;
-  pauseMessage: string | null;
-  events: ApplyEvent[];
-}
-
 export const AGENT_PROVIDER_IDS = [
   'builtin',
   'claude',

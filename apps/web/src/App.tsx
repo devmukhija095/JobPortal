@@ -27,7 +27,6 @@ import type {
   JobOpening,
   PlatformName,
   PlatformSummary,
-  RunnerStateSnapshot,
 } from './types';
 
 const KNOWN_PLATFORMS: PlatformName[] = [
@@ -46,14 +45,6 @@ const KNOWN_PLATFORMS: PlatformName[] = [
   'glassdoor',
   'company_ats',
 ];
-
-const EMPTY_RUNNER: RunnerStateSnapshot = {
-  run: null,
-  currentJob: null,
-  pauseReason: null,
-  pauseMessage: null,
-  events: [],
-};
 
 const PAGE_TITLES: Record<AppStep, string> = {
   dashboard: 'Dashboard — ApplyPilot',
@@ -191,22 +182,18 @@ function PlatformStudioRoute({
 interface UnifiedQueueRouteProps {
   platforms: PlatformSummary[];
   profile: CandidateProfile;
-  runnerState: RunnerStateSnapshot;
   activeAgentRuns: Array<Omit<AgentSessionSnapshot, 'latestFrame'>>;
   selectedPlatform: PlatformName | null;
   onSwitchPlatform: (platform: PlatformName) => Promise<void>;
-  onRunnerSnapshot: (snapshot: RunnerStateSnapshot) => void;
   onAgentRunsRefresh: () => Promise<void>;
 }
 
 function UnifiedQueueRoute({
   platforms,
   profile,
-  runnerState,
   activeAgentRuns,
   selectedPlatform,
   onSwitchPlatform,
-  onRunnerSnapshot,
   onAgentRunsRefresh,
 }: UnifiedQueueRouteProps) {
   const [searchParams, setSearchParams] = useSearchParams();
@@ -222,7 +209,6 @@ function UnifiedQueueRoute({
       filterSite={activeSite}
       platforms={platforms}
       profile={profile}
-      runnerState={runnerState}
       activeAgentRuns={activeAgentRuns}
       onChangePlatform={(p) => {
         setSearchParams({ site: p }, { replace: true });
@@ -235,7 +221,6 @@ function UnifiedQueueRoute({
           setSearchParams({ site }, { replace: true });
         }
       }}
-      onRunnerSnapshot={onRunnerSnapshot}
       onAgentRunsRefresh={onAgentRunsRefresh}
     />
   );
@@ -251,7 +236,6 @@ export function App() {
   const [profile, setProfile] = useState<CandidateProfile | null>(null);
   const [platforms, setPlatforms] = useState<PlatformSummary[]>([]);
   const [selectedPlatform, setSelectedPlatform] = useState<PlatformName | null>(null);
-  const [runnerState, setRunnerState] = useState<RunnerStateSnapshot>(EMPTY_RUNNER);
   const [activeAgentRuns, setActiveAgentRuns] = useState<Array<Omit<AgentSessionSnapshot, 'latestFrame'>>>([]);
   const [waitingCount, setWaitingCount] = useState(0);
   const [draftsCount, setDraftsCount] = useState(0);
@@ -302,16 +286,14 @@ export function App() {
     async function loadUserWorkspace(retryCount = 0) {
       setBootstrapping(true);
       try {
-        const [, profileRes, platformsRes, statusRes] = await Promise.all([
+        const [, profileRes, platformsRes] = await Promise.all([
           api.me(),
           api.getProfile(),
           api.getPlatforms(),
-          api.runnerStatus(),
         ]);
         if (cancelled) return;
         setProfile(profileRes.profile);
         setPlatforms(platformsRes.platforms);
-        setRunnerState(statusRes);
 
         const activePlat = platformsRes.platforms.find((p) => p.isSelected)?.platform ?? null;
         setSelectedPlatform(activePlat);
@@ -405,7 +387,6 @@ export function App() {
     setProfile(null);
     setPlatforms([]);
     setSelectedPlatform(null);
-    setRunnerState(EMPTY_RUNNER);
     setActiveAgentRuns([]);
     setWaitingCount(0);
     setDraftsCount(0);
@@ -533,11 +514,9 @@ export function App() {
                   <UnifiedQueueRoute
                     platforms={platforms}
                     profile={profile}
-                    runnerState={runnerState}
                     activeAgentRuns={activeAgentRuns}
                     selectedPlatform={selectedPlatform}
                     onSwitchPlatform={handleQuickSwitchPlatform}
-                    onRunnerSnapshot={setRunnerState}
                     onAgentRunsRefresh={refreshAgentRuns}
                   />
                 }

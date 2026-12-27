@@ -24,7 +24,6 @@ import type {
   JobStatus,
   PlatformName,
   PlatformSummary,
-  RunnerStateSnapshot,
 } from '../types';
 import { StatusChip } from '../ui/StatusChip';
 
@@ -33,11 +32,9 @@ interface WorkspacePageProps {
   filterSite?: PlatformName | 'all';
   platforms: PlatformSummary[];
   profile: CandidateProfile;
-  runnerState: RunnerStateSnapshot;
   activeAgentRuns?: Array<Omit<AgentSessionSnapshot, 'latestFrame'>>;
   onChangePlatform: (platform: PlatformName) => void;
   onChangeFilterSite?: (site: PlatformName | 'all') => void;
-  onRunnerSnapshot?: (snapshot: RunnerStateSnapshot) => void;
   onAgentRunsRefresh?: () => Promise<void>;
 }
 
@@ -78,11 +75,9 @@ export function WorkspacePage({
   filterSite = 'all',
   platforms,
   profile,
-  runnerState,
   activeAgentRuns = [],
   onChangePlatform,
   onChangeFilterSite,
-  onRunnerSnapshot: _onRunnerSnapshot,
   onAgentRunsRefresh,
 }: WorkspacePageProps) {
   const [targetPlatform, setTargetPlatform] = useState<PlatformName>(platform);
@@ -918,19 +913,6 @@ export function WorkspacePage({
                       })()}
                 </span>
               </button>
-            )}
-
-            {runnerState.events.length > 0 && (
-              <div className="ap-scroll max-h-44 space-y-1 overflow-y-auto rounded-[16px] bg-well p-3 text-xs text-muted">
-                {runnerState.events
-                  .slice()
-                  .reverse()
-                  .map((evt) => (
-                    <div key={evt.id} className={evt.level === 'error' ? 'text-bad-ink' : 'text-muted'}>
-                      [{new Date(evt.createdAt).toLocaleTimeString()}] {evt.message}
-                    </div>
-                  ))}
-              </div>
             )}
           </div>
         </div>

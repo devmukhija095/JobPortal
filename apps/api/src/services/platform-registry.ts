@@ -4,6 +4,8 @@ export type PlatformCategory = 'recruiter_outreach' | 'job_board' | 'company_ats
 
 export interface PlatformExtractionConfig {
   cardSelectors: string[];
+  /** For cards without a link: the id inside the card gives the job address. */
+  cardIdLink?: { selector: string; urlPrefix: string };
   linkSelectors: string[];
   titleSelectors: string[];
   companySelectors: string[];
@@ -27,6 +29,8 @@ export interface PlatformAdapter {
   supportsSearch: boolean;
   supportsLogin: boolean;
   buildSearchUrl: (query: string, location: string) => string;
+  /** Tried in order when the first search address answers "page not found". */
+  buildFallbackSearchUrls?: (query: string, location: string) => string[];
   extraction: PlatformExtractionConfig;
   applyButtonSelectors: string[];
 }
@@ -37,6 +41,14 @@ function slugify(input: string): string {
     .toLowerCase()
     .replace(/[^a-z0-9]+/g, '-')
     .replace(/^-+|-+$/g, '');
+}
+
+/** Some sites only know the older city name in their addresses. */
+function olderCityName(location: string): string {
+  const city = location.trim();
+  if (/^bengaluru$/i.test(city)) return 'Bangalore';
+  if (/^gurugram$/i.test(city)) return 'Gurgaon';
+  return city;
 }
 
 export const PLATFORM_REGISTRY: Record<PlatformName, PlatformAdapter> = {
@@ -116,16 +128,21 @@ export const PLATFORM_REGISTRY: Record<PlatformName, PlatformAdapter> = {
     supportsLogin: true,
     buildSearchUrl: (query, location) => {
       const slug = slugify(query);
-      const loc = slugify(location);
+      const loc = slugify(olderCityName(location));
       if (slug && loc) return `https://www.instahyre.com/${slug}-jobs-in-${loc}/`;
-      if (slug) return `https://www.instahyre.com/jobs/${slug}-jobs/`;
+      if (slug) return `https://www.instahyre.com/${slug}-jobs/`;
       return 'https://www.instahyre.com/search-jobs/';
+    },
+    buildFallbackSearchUrls: (query) => {
+      const slug = slugify(query);
+      return slug ? [`https://www.instahyre.com/${slug}-jobs/`] : [];
     },
     extraction: {
       cardSelectors: [
         '.employer-block',
         '.opportunity-row',
         '[ng-repeat*="opportunity"]',
+        'a[href*="/job-"]',
         '.job-card',
       ],
       linkSelectors: [
@@ -169,7 +186,6 @@ export const PLATFORM_REGISTRY: Record<PlatformName, PlatformAdapter> = {
       cardSelectors: [
         '[data-test="StartupResult"]',
         '[data-test="JobListing"]',
-        '.styles_component__UCLp3',
         'div[class*="JobListing"]',
       ],
       linkSelectors: ['a[href*="/jobs/"]', 'a[href*="/l/"]'],
@@ -339,11 +355,12 @@ export const PLATFORM_REGISTRY: Record<PlatformName, PlatformAdapter> = {
       return `https://www.foundit.in/srp/results?${params.toString()}`;
     },
     extraction: {
-      cardSelectors: ['.card-apply-content', '.srpResultCardContainer', '[data-job-id]'],
+      cardSelectors: ['.srpResultCardContainer', '.card-apply-content', '[data-job-id]'],
+      cardIdLink: { selector: '.cardContainer[id]', urlPrefix: 'https://www.foundit.in/job/' },
       linkSelectors: ['a[href*="/job/"]', '.jobTitle a'],
       titleSelectors: ['.jobTitle a', '.jobTitle', 'h3'],
       companySelectors: ['.companyName a', '.companyName'],
-      locationSelectors: ['.details .bodyRow', '.location'],
+      locationSelectors: ['.details.location', '.location'],
       salarySelectors: ['.package', '.salary'],
       recruiterSelectors: ['.postedBy', '.recruiterName'],
       fallbackHrefPattern: '/job/',
@@ -358,29 +375,26 @@ export const PLATFORM_REGISTRY: Record<PlatformName, PlatformAdapter> = {
   hirist: {
     id: 'hirist',
     name: 'Hirist',
-    domain: 'hirist.tech',
+    domain: 'hirist.com',
     category: 'job_board',
     categoryLabel: 'Verified Job Portal',
     tagline: 'Focused tech & engineering portal (InfoEdge) with direct recruiter shortlisting.',
     outreachNote: 'Tech recruiters post verified engineering roles and track application status transparently.',
-    baseUrl: 'https://www.hirist.tech',
-    loginUrl: 'https://www.hirist.tech/',
-    sampleJobUrl: 'https://www.hirist.tech/j/example',
+    baseUrl: 'https://www.hirist.com',
+    loginUrl: 'https://www.hirist.com/',
+    sampleJobUrl: 'https://www.hirist.com/j/example',
     supportsSearch: true,
     supportsLogin: true,
-    buildSearchUrl: (query, location) => {
+    buildSearchUrl: (query) => {
       const slug = slugify(query);
-      const loc = slugify(location);
-      if (slug && loc) return `https://www.hirist.tech/k/${slug}-jobs-in-${loc}`;
-      if (slug) return `https://www.hirist.tech/k/${slug}-jobs`;
-      return 'https://www.hirist.tech/';
+      return slug ? `https://www.hirist.com/search/${slug}` : 'https://www.hirist.com/';
     },
     extraction: {
-      cardSelectors: ['.job-card', '.jobList', '[data-job-id]'],
-      linkSelectors: ['a[href*="/j/"]', 'a.job-title', 'a'],
-      titleSelectors: ['.job-title', 'h3', 'a[href*="/j/"]'],
+      cardSelectors: ['.joblist-card-v2', '.job-card', '[data-job-id]'],
+      linkSelectors: ['a[href*="/j/"]'],
+      titleSelectors: ['[data-testid="job_title"]', '.job-title', 'h3'],
       companySelectors: ['.company-name', '.org-name'],
-      locationSelectors: ['.job-location', '.location'],
+      locationSelectors: ['[data-testid="job_location"]', '.job-location', '.location'],
       salarySelectors: ['.salary'],
       recruiterSelectors: ['.recruiter-name', '.posted-by'],
       fallbackHrefPattern: '/j/',
@@ -451,10 +465,10 @@ export const PLATFORM_REGISTRY: Record<PlatformName, PlatformAdapter> = {
       return `https://www.workatastartup.com/jobs?query=${encodeURIComponent(clean)}`;
     },
     extraction: {
-      cardSelectors: ['.directory-list .job-listing', '.jobs-list > div', '[data-job-id]'],
+      cardSelectors: ['.directory-list .job-listing', '.jobs-list > div', '[data-job-id]', 'a[href*="/jobs/"]:has(h3)'],
       linkSelectors: ['a[href*="/jobs/"]'],
-      titleSelectors: ['a[href*="/jobs/"]', '.job-name', 'h3'],
-      companySelectors: ['.company-name', 'a[href*="/companies/"]'],
+      titleSelectors: ['h3', '.job-name', 'a[href*="/jobs/"]'],
+      companySelectors: ['.company-name', 'a[href*="/companies/"]', 'p'],
       locationSelectors: ['.job-details', '.location'],
       salarySelectors: ['.salary'],
       recruiterSelectors: ['.founder-name', '.hiring-contact'],
@@ -479,16 +493,21 @@ export const PLATFORM_REGISTRY: Record<PlatformName, PlatformAdapter> = {
     sampleJobUrl: 'https://jobs.weekday.works/job-example',
     supportsSearch: true,
     supportsLogin: true,
-    buildSearchUrl: () => 'https://jobs.weekday.works/',
+    buildSearchUrl: (query) =>
+      query.trim()
+        ? `https://jobs.weekday.works/?filters=${encodeURIComponent(
+            JSON.stringify({ locations: ['India'], standardizedRole: [query.trim()] }),
+          )}`
+        : 'https://jobs.weekday.works/',
     extraction: {
       cardSelectors: ['.MuiCard-root', '[data-testid="job-card"]', 'article', '.job-card'],
-      linkSelectors: ['a[href*="weekday.works"]', 'a[href*="/job"]', 'a'],
-      titleSelectors: ['h2', 'h3', 'a[href*="/job"]'],
-      companySelectors: ['.company-name', 'h4', 'p'],
+      linkSelectors: ['h3 a[href]', 'a[href*="jobs.weekday.works/"]'],
+      titleSelectors: ['h3', 'h2'],
+      companySelectors: ['.company-name', 'strong'],
       locationSelectors: ['.location'],
       salarySelectors: ['.salary'],
       recruiterSelectors: ['.recruiter', '.referral'],
-      fallbackHrefPattern: 'weekday.works/',
+      fallbackHrefPattern: '',
     },
     applyButtonSelectors: [
       'button:has-text("Easy Apply")',
@@ -513,14 +532,14 @@ export const PLATFORM_REGISTRY: Record<PlatformName, PlatformAdapter> = {
     buildSearchUrl: (query) => {
       const slug = slugify(query);
       if (!slug) return 'https://www.iimjobs.com/';
-      return `https://www.iimjobs.com/k/${slug}-jobs`;
+      return `https://www.iimjobs.com/search/${slug}`;
     },
     extraction: {
-      cardSelectors: ['.jobRow', '.job-card', '[data-job-id]', '.list-group-item'],
-      linkSelectors: ['a[href*="/j/"]', 'a.mrmob', 'a'],
-      titleSelectors: ['a[href*="/j/"]', '.job-title', 'h3'],
+      cardSelectors: ['a[href*="/j/"]:has([data-testid="job_title"])', '.jobRow', '.job-card', '[data-job-id]'],
+      linkSelectors: ['a[href*="/j/"]'],
+      titleSelectors: ['[data-testid="job_title"]', '.job-title', 'h3'],
       companySelectors: ['.company-name', '.org-name'],
-      locationSelectors: ['.loc', '.location'],
+      locationSelectors: ['[data-testid="job_location"]', '.loc', '.location'],
       salarySelectors: ['.sal', '.salary'],
       recruiterSelectors: ['.recruiter-name', '.posted-by'],
       fallbackHrefPattern: '/j/',

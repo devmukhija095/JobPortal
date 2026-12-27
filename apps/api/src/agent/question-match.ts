@@ -119,6 +119,10 @@ const GENERIC_YES_NO_RE =
 const SKILL_SPECIFIC_EXP_RE =
   /(?:\byears?\s+(?:of\s+)?(?:hands[-\s]?on\s+)?(?:experience|exp)?\s*(?:with|in|using|on)\s+[a-z0-9+#.-]+|\bhow\s+many\s+years?\s+(?:of\s+)?(?!of\b|total\b|relevant\b|work\b|professional\b|overall\b|experience\b|exp\b)[a-z0-9+#.-]+(?:\s+(?!of\b|total\b|relevant\b|work\b|professional\b|overall\b)[a-z0-9+#.-]+)?\s+(?:experience|exp)\b|\b(?:experience|exp)\s+(?:with|in|using|building|working\s+with)\s+[a-z0-9+#.-]+)/i;
 
+/** Words that show the question is about another person or an organisation, not about the candidate. */
+const OTHER_PARTY_RE =
+  /\b(?:managers?|manager's|supervisors?|recruiters?|referees?|references?|referrer|referred|referral|emergency|hr|company|employers?|organi[sz]ation|school|college|university|parents?|father|mother|spouse|guardian|next\s+of\s+kin|nominee|friend|colleague|preferred|previous|former|maiden|middle)\b/i;
+
 const AUTOCOMPLETE_MAP: Record<string, KnownFieldId> = {
   email: 'email',
   tel: 'phone',
@@ -149,7 +153,7 @@ const EXACT_FIELD_PATTERNS: Array<{ field: KnownFieldId; re: RegExp }> = [
   },
   {
     field: 'gender',
-    re: /^(?:(?:what is your )?(?:gender|sex)(?: identity)?|pronouns?)$/,
+    re: /^(?:(?:what is your )?(?:gender|sex)(?: identity)?)$/,
   },
   {
     field: 'nationality',
@@ -181,7 +185,7 @@ const EXACT_FIELD_PATTERNS: Array<{ field: KnownFieldId; re: RegExp }> = [
   },
   {
     field: 'country',
-    re: /^(?:country|country\/region|country \/ region|country of residence)$/,
+    re: /^(?:country|country\/region|country \/ region|(?:what is your )?(?:current )?country(?: of residence)?)$/,
   },
   {
     field: 'email',
@@ -322,9 +326,6 @@ export function isSummaryLabel(rawLabel: string): boolean {
 
 export function classifyQuestion(control: QuestionControlLike): QuestionMatchResult {
   const ac = (control.autocomplete || '').toLowerCase().trim();
-  if (ac && ac in AUTOCOMPLETE_MAP) {
-    return { kind: 'field', field: AUTOCOMPLETE_MAP[ac]!, exact: true };
-  }
 
   // Strip leaked <option> text from <select> labels before classifying.
   const rawLabel = stripSelectOptionText(
@@ -345,7 +346,11 @@ export function classifyQuestion(control: QuestionControlLike): QuestionMatchRes
 
   // Never let a human-readable question be overridden by technical name/id tokens.
   const textToInspect = primaryText || nameIdFallback;
-  if (!textToInspect) return { kind: 'unknown' };
+  if (!textToInspect) {
+    return ac in AUTOCOMPLETE_MAP
+      ? { kind: 'field', field: AUTOCOMPLETE_MAP[ac]!, exact: true }
+      : { kind: 'unknown' };
+  }
 
   const norm = normalizeForMatch(textToInspect);
   const wordCount = norm.split(/\s+/).filter(Boolean).length;
@@ -358,7 +363,17 @@ export function classifyQuestion(control: QuestionControlLike): QuestionMatchRes
   // 2. Check exact canonical patterns first (covers allowed yes/no like relocate/work auth/sponsorship & "What is your notice period?").
   const exactFromPrimary = matchExactLabel(norm);
   if (exactFromPrimary) {
+    // A large text box called only "Experience" or "Education" asks for a description, not for "3" or a degree.
+    if (control.tag === 'textarea' && /^(?:(?:work |professional )?experience|education)$/.test(norm)) {
+      return { kind: 'open_text' };
+    }
     return { kind: 'field', field: exactFromPrimary, exact: true };
+  }
+
+  // The browser's autocomplete hint helps with short, unclear labels. It never overrides the visible question:
+  // "Manager's email" can carry autocomplete="email" too.
+  if (ac in AUTOCOMPLETE_MAP && wordCount <= 5 && !OTHER_PARTY_RE.test(norm)) {
+    return { kind: 'field', field: AUTOCOMPLETE_MAP[ac]!, exact: true };
   }
 
   // 3. Long prompts, open-ended questions, and generic yes/no questions are never matched by stray words.
@@ -387,10 +402,10 @@ export function classifyQuestion(control: QuestionControlLike): QuestionMatchRes
   }
 
   // 5. Fallback strictly by HTML input type ONLY for unambiguous contact inputs.
-  if (control.type === 'email' && !/\b(company|manager|recruiter|referee|reference|hr|manager's)\b/i.test(norm)) {
+  if (control.type === 'email' && !OTHER_PARTY_RE.test(norm)) {
     return { kind: 'field', field: 'email', exact: false };
   }
-  if (control.type === 'tel' && !/\b(emergency|reference|manager|company)\b/i.test(norm)) {
+  if (control.type === 'tel' && !OTHER_PARTY_RE.test(norm)) {
     return { kind: 'field', field: 'phone', exact: false };
   }
 

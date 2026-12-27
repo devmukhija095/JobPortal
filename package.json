@@ -12,6 +12,7 @@
     "dev:web": "npm --workspace=@jobportal/web run dev",
     "build": "npm --workspace=@jobportal/api run build && npm --workspace=@jobportal/web run build",
     "start": "npm --workspace=@jobportal/api run start",
+    "check:sites": "npm --workspace=@jobportal/api run check:sites --",
     "typecheck": "npm --workspace=@jobportal/api run typecheck && npm --workspace=@jobportal/web run typecheck",
     "test": "npm --workspace=@jobportal/api run test && npm --workspace=@jobportal/web run test"
   },

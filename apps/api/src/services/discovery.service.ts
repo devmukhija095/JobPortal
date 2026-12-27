@@ -96,6 +96,7 @@ function stripHtml(raw: string): string {
     .replace(/&gt;/gi, '>')
     .replace(/&quot;/gi, '"')
     .replace(/&#x27;|&#39;/gi, "'")
+    .replace(/&#x2F;|&#47;/gi, '/')
     .replace(/&nbsp;/gi, ' ')
     .replace(/\s+/g, ' ')
     .trim();
@@ -231,7 +232,7 @@ export async function crawlPublicAtsBoards(params: {
     try {
       if (board.provider === 'greenhouse') {
         const url = `https://boards-api.greenhouse.io/v1/boards/${encodeURIComponent(board.slug)}/jobs?content=true`;
-        const res = await fetchFn(url, { signal: AbortSignal.timeout(10_000) });
+        const res = await fetchFn(url, { signal: AbortSignal.timeout(25_000) });
         if (!res.ok) throw new Error(`HTTP ${res.status}`);
         const data = (await res.json()) as {
           jobs?: Array<{
@@ -268,7 +269,7 @@ export async function crawlPublicAtsBoards(params: {
         }
       } else if (board.provider === 'lever') {
         const url = `https://api.lever.co/v0/postings/${encodeURIComponent(board.slug)}?mode=json`;
-        const res = await fetchFn(url, { signal: AbortSignal.timeout(10_000) });
+        const res = await fetchFn(url, { signal: AbortSignal.timeout(25_000) });
         if (!res.ok) throw new Error(`HTTP ${res.status}`);
         const data = (await res.json()) as Array<{
           text?: string;
@@ -308,7 +309,7 @@ export async function crawlPublicAtsBoards(params: {
         }
       } else if (board.provider === 'ashby') {
         const url = `https://api.ashbyhq.com/posting-api/job-board/${encodeURIComponent(board.slug)}`;
-        const res = await fetchFn(url, { signal: AbortSignal.timeout(10_000) });
+        const res = await fetchFn(url, { signal: AbortSignal.timeout(25_000) });
         if (!res.ok) throw new Error(`HTTP ${res.status}`);
         const data = (await res.json()) as {
           jobs?: Array<{
@@ -459,7 +460,9 @@ export async function fetchPublicJobFeeds(params: {
             created_at?: number;
           }>;
         };
-        for (const item of (json.data ?? []).slice(0, maxPerFeed)) {
+        let added = 0;
+        for (const item of (json.data ?? [])) {
+          if (added >= maxPerFeed) break;
           const desc = stripHtml(String(item.description ?? '')).slice(0, 1500);
           const built = scoreAndBuildJob(
             {
@@ -478,6 +481,7 @@ export async function fetchPublicJobFeeds(params: {
             { ...params, enforceRoleMatch: true },
           );
           if (built && built.title && built.jobUrl) {
+            added += 1;
             jobs.push(built);
             pushEmails(built);
           }
@@ -500,7 +504,9 @@ export async function fetchPublicJobFeeds(params: {
             publication_date?: string;
           }>;
         };
-        for (const item of (json.jobs ?? []).slice(0, maxPerFeed)) {
+        let added = 0;
+        for (const item of (json.jobs ?? [])) {
+          if (added >= maxPerFeed) break;
           const desc = stripHtml(String(item.description ?? '')).slice(0, 1500);
           const built = scoreAndBuildJob(
             {
@@ -519,6 +525,7 @@ export async function fetchPublicJobFeeds(params: {
             { ...params, enforceRoleMatch: true },
           );
           if (built && built.title && built.jobUrl) {
+            added += 1;
             jobs.push(built);
             pushEmails(built);
           }
@@ -539,7 +546,9 @@ export async function fetchPublicJobFeeds(params: {
           description?: string;
           date?: string;
         }>;
-        for (const item of (Array.isArray(json) ? json : []).slice(1, maxPerFeed + 1)) {
+        let added = 0;
+        for (const item of (Array.isArray(json) ? json : []).slice(1)) {
+          if (added >= maxPerFeed) break;
           const desc = stripHtml(String(item.description ?? '')).slice(0, 1500);
           const sal =
             item.salary_min || item.salary_max
@@ -562,6 +571,7 @@ export async function fetchPublicJobFeeds(params: {
             { ...params, enforceRoleMatch: true },
           );
           if (built && built.title && built.jobUrl) {
+            added += 1;
             jobs.push(built);
             pushEmails(built);
           }
@@ -637,7 +647,7 @@ const CLOSED_MARKERS_RE =
   /\b(no longer accepting applications|job is no longer available|this position has been filled|job closed|listing has expired|page not found|404 not found|posting has been removed)\b/i;
 
 const GENERIC_CAREERS_ROOT_RE =
-  /^\/(?:(?:[a-z]{2}(?:-[a-z]{2})?\/)?(?:jobs|careers|openings|positions|opportunities|join-us|work-with-us))?\/?$/i;
+  /^\/(?:(?:[a-z]{2}(?:-[a-z]{2})?\/)?(?:jobs|careers|openings|positions|opportunities|join-us|work-with-us)(?:\/(?:search|jobs|all|all-jobs|results|openings|open-positions|open-roles|positions|listing))?)?\/?$/i;
 
 function isGenericCareersRootRedirect(originalUrl: string, finalUrl: string): boolean {
   try {
@@ -683,6 +693,14 @@ export async function checkJobLinkHealth(params: {
       if (closed) {
         return { alive: false, status: res.status, reason: `Closed posting detected ("${closed[0]}").` };
       }
+    }
+    if (!res.ok) {
+      return {
+        alive: false,
+        uncertain: true,
+        status: res.status,
+        reason: `Not sure if link is live: the site answered with HTTP ${res.status}.`,
+      };
     }
     return { alive: true, status: res.status, reason: 'OK' };
   } catch (err) {
