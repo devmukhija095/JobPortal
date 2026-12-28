@@ -825,6 +825,7 @@ test('Gap fixes: SSRF redirect block, job-alert salary/age filters, and follow-u
       sent: 1,
       failed: 0,
       skipped: 0,
+      awaitingApproval: 0,
       limitReached: false,
       sentToday: 1,
       dailyLimit: 20,

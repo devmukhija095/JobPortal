@@ -118,6 +118,8 @@ async function buildDashboardSummary(
 
   let emailSentTotal = 0;
   let emailQueuedTotal = 0;
+  let emailApprovedTotal = 0;
+  let emailDraftTotal = 0;
   let emailFailedTotal = 0;
   let emailSkippedTotal = 0;
   let repliedTotal = 0;
@@ -143,6 +145,8 @@ async function buildDashboardSummary(
       bucket.emailSkipped++;
     } else {
       emailQueuedTotal++;
+      if (item.status === 'approved') emailApprovedTotal++;
+      else if (item.status === 'draft') emailDraftTotal++;
       bucket.emailQueued++;
     }
 
@@ -271,6 +275,8 @@ async function buildDashboardSummary(
       emailSent: emailSentTotal,
       portalApplied: portalAppliedTotal,
       emailQueued: emailQueuedTotal,
+      emailApproved: emailApprovedTotal,
+      emailDraft: emailDraftTotal,
       emailFailed: emailFailedTotal,
       emailSkipped: emailSkippedTotal,
       repliedCount: repliedTotal,
@@ -335,6 +341,7 @@ async function buildDashboardSummary(
       hasResume: Boolean(profile.resumeFilename),
       resumeFilename: profile.resumeFilename,
       dailyLimit: settings.dailyLimit,
+      sendMode: settings.sendMode,
       minDelaySeconds: settings.minDelaySeconds,
       attachResume: settings.attachResume,
       useLlmPersonalize: settings.useLlmPersonalize,

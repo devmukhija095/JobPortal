@@ -303,12 +303,26 @@ test('end-to-end upgrades: minMatchScore filter, IMAP reply/bounce sync, and lea
       phoneLeads: [],
     });
 
-    // Run full cycle -> should send ReactShop and skip ColdCall (low_match)
+    // Scan first, explicitly approve drafted items, then apply (review-first never sends unapproved drafts)
+    const scanRes = await app.inject({
+      method: 'POST',
+      url: '/api/automation/run',
+      headers,
+      payload: { action: 'scan', skipDelay: true },
+    });
+    assert.equal(scanRes.statusCode, 200);
+    assert.equal(sentMessages.length, 0);
+    const u = (await store.verifyToken(token))!;
+    for (const item of await store.listEmailOutreachItems(u.id)) {
+      await store.updateEmailOutreachItem(u.id, item.id, { status: 'approved' });
+    }
+
+    // Apply approved items -> should send ReactShop and skip ColdCall (low_match)
     const runRes = await app.inject({
       method: 'POST',
       url: '/api/automation/run',
       headers,
-      payload: { action: 'full', skipDelay: true },
+      payload: { action: 'apply', skipDelay: true },
     });
     assert.equal(runRes.statusCode, 200);
     const { report } = runRes.json();

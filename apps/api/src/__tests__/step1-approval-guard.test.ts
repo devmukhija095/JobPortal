@@ -1,0 +1,257 @@
+import assert from 'node:assert/strict';
+import fs from 'node:fs/promises';
+import os from 'node:os';
+import path from 'node:path';
+import test from 'node:test';
+import { buildApp } from '../app.js';
+import type { MailTransportFactory, OutreachMailMessage } from '../services/email-outreach.service.js';
+import { buildAutomationRunReportPayload, sendOutreachBatch } from '../services/outreach-runner.js';
+
+function createMockTransport() {
+  const sent: OutreachMailMessage[] = [];
+  let seq = 0;
+  const factory: MailTransportFactory = () => ({
+    async verify() {
+      return true;
+    },
+    async sendMail(msg) {
+      seq++;
+      sent.push(msg);
+      return { messageId: `<s1-${seq}@applypilot.test>` };
+    },
+    close() {},
+  });
+  return { sent, factory };
+}
+
+test('Step 1: review-first sends ONLY approved emails via Run and apply, never drafts or failed', async () => {
+  const dataDir = await fs.mkdtemp(path.join(os.tmpdir(), 'applypilot-step1-review-'));
+  const mail = createMockTransport();
+  const { app, agent, store } = await buildApp({
+    logger: false,
+    dataDir,
+    mailTransportFactory: mail.factory,
+    mxResolver: async () => [{ exchange: 'mx.valid.local', priority: 10 }],
+    enableScheduler: false,
+  });
+
+  try {
+    const signup = await app.inject({
+      method: 'POST',
+      url: '/api/auth/signup',
+      payload: { email: 'step1-review@example.com', password: 'Password123!' },
+    });
+    const token = signup.json().user.accessToken as string;
+    const headers = { authorization: `Bearer ${token}` };
+
+    await app.inject({
+      method: 'PUT',
+      url: '/api/outreach/settings',
+      headers,
+      payload: {
+        smtpHost: 'smtp.gmail.com',
+        smtpPort: 465,
+        smtpSecure: true,
+        smtpUser: 'me@gmail.com',
+        smtpPass: 'app-pass',
+        fromEmail: 'me@gmail.com',
+        fromName: 'Tester',
+        sendMode: 'review',
+        dailyLimit: 10,
+        minDelaySeconds: 0,
+      },
+    });
+
+    // Seed 1 approved, 2 drafts, and 1 previously failed email
+    const approvedRes = await app.inject({
+      method: 'POST',
+      url: '/api/outreach/items/manual',
+      headers,
+      payload: { recipientEmail: 'approved@ok.io', company: 'OkCo', role: 'Dev', approveNow: true },
+    });
+    const draft1Res = await app.inject({
+      method: 'POST',
+      url: '/api/outreach/items/manual',
+      headers,
+      payload: { recipientEmail: 'draft1@wait.io', company: 'Wait1', role: 'Dev', approveNow: false },
+    });
+    const draft2Res = await app.inject({
+      method: 'POST',
+      url: '/api/outreach/items/manual',
+      headers,
+      payload: { recipientEmail: 'draft2@wait.io', company: 'Wait2', role: 'Dev', approveNow: false },
+    });
+    const failedRes = await app.inject({
+      method: 'POST',
+      url: '/api/outreach/items/manual',
+      headers,
+      payload: { recipientEmail: 'failed@retry.io', company: 'FailCo', role: 'Dev', approveNow: false },
+    });
+    const user = (await store.verifyToken(token))!;
+    await store.updateEmailOutreachItem(user.id, failedRes.json().item.id, {
+      status: 'failed',
+      errorMessage: 'Temporary SMTP error',
+    });
+
+    agent.scanOutreachEmails = async () => ({
+      url: 'https://www.linkedin.com/feed/',
+      gate: 'none',
+      gateReason: '',
+      leads: [],
+      phoneLeads: [],
+    });
+
+    // Dashboard KPIs expose exact approved vs draft counts
+    const dashBefore = await app.inject({ method: 'GET', url: '/api/dashboard/summary', headers });
+    assert.equal(dashBefore.statusCode, 200);
+    assert.equal(dashBefore.json().kpis.emailApproved, 1);
+    assert.equal(dashBefore.json().kpis.emailDraft, 2);
+    assert.equal(dashBefore.json().automation.sendMode, 'review');
+
+    // Run and apply must send ONLY approved@ok.io
+    const runRes = await app.inject({
+      method: 'POST',
+      url: '/api/automation/run',
+      headers,
+      payload: { action: 'full', skipDelay: true },
+    });
+    assert.equal(runRes.statusCode, 200);
+    assert.equal(mail.sent.length, 1, `Expected only 1 sent email, got ${mail.sent.map((m) => m.to).join(', ')}`);
+    assert.equal(mail.sent[0]!.to, 'approved@ok.io');
+
+    const report = runRes.json().report;
+    assert.match(report.summary, /2 waiting for your approval/i, `Got summary: ${report.summary}`);
+
+    const afterItems = await store.listEmailOutreachItems(user.id);
+    const byId = new Map(afterItems.map((i) => [i.id, i]));
+    assert.equal(byId.get(approvedRes.json().item.id)?.status, 'sent');
+    assert.equal(byId.get(draft1Res.json().item.id)?.status, 'draft');
+    assert.equal(byId.get(draft2Res.json().item.id)?.status, 'draft');
+    assert.equal(byId.get(failedRes.json().item.id)?.status, 'failed');
+
+    // Direct batch send without itemIds or force option must also leave drafts alone
+    const directRes = await sendOutreachBatch({
+      store,
+      user,
+      transportFactory: mail.factory,
+      allowAutoDrafts: true,
+      skipDelay: true,
+      mxResolver: async () => [{ exchange: 'mx.valid.local', priority: 10 }],
+    });
+    assert.equal(directRes.sent, 0);
+    assert.equal(directRes.awaitingApproval, 2);
+    assert.equal(mail.sent.length, 1);
+
+    // Report helper includes waiting-for-approval wording
+    const builtReport = buildAutomationRunReportPayload({
+      runDate: '2026-12-28',
+      triggerType: 'manual_apply',
+      phase: 'completed',
+      startedAt: new Date().toISOString(),
+      finishedAt: new Date().toISOString(),
+      scanKeywords: [],
+      platformsScanned: [],
+      emailsFound: 0,
+      draftsAdded: 0,
+      phoneLeads: [],
+      duplicatesSkipped: 0,
+      batch: directRes,
+      gateNotes: [],
+    });
+    assert.match(builtReport.summary, /2 waiting for your approval/i);
+  } finally {
+    await app.close();
+    await fs.rm(dataDir, { recursive: true, force: true }).catch(() => undefined);
+  }
+});
+
+test('Step 1: auto mode sends approved + drafts up to daily limit, never failed items', async () => {
+  const dataDir = await fs.mkdtemp(path.join(os.tmpdir(), 'applypilot-step1-auto-'));
+  const mail = createMockTransport();
+  const { app, agent, store } = await buildApp({
+    logger: false,
+    dataDir,
+    mailTransportFactory: mail.factory,
+    mxResolver: async () => [{ exchange: 'mx.valid.local', priority: 10 }],
+    enableScheduler: false,
+  });
+
+  try {
+    const signup = await app.inject({
+      method: 'POST',
+      url: '/api/auth/signup',
+      payload: { email: 'step1-auto@example.com', password: 'Password123!' },
+    });
+    const token = signup.json().user.accessToken as string;
+    const headers = { authorization: `Bearer ${token}` };
+
+    await app.inject({
+      method: 'PUT',
+      url: '/api/outreach/settings',
+      headers,
+      payload: {
+        smtpHost: 'smtp.gmail.com',
+        smtpPort: 465,
+        smtpSecure: true,
+        smtpUser: 'me@gmail.com',
+        smtpPass: 'app-pass',
+        fromEmail: 'me@gmail.com',
+        fromName: 'Tester',
+        sendMode: 'auto',
+        dailyLimit: 3,
+        minDelaySeconds: 0,
+      },
+    });
+
+    await app.inject({
+      method: 'POST',
+      url: '/api/outreach/items/manual',
+      headers,
+      payload: { recipientEmail: 'a@ok.io', company: 'A', role: 'Dev', approveNow: true },
+    });
+    await app.inject({
+      method: 'POST',
+      url: '/api/outreach/items/manual',
+      headers,
+      payload: { recipientEmail: 'd1@ok.io', company: 'D1', role: 'Dev', approveNow: false },
+    });
+    await app.inject({
+      method: 'POST',
+      url: '/api/outreach/items/manual',
+      headers,
+      payload: { recipientEmail: 'd2@ok.io', company: 'D2', role: 'Dev', approveNow: false },
+    });
+    const failedRes = await app.inject({
+      method: 'POST',
+      url: '/api/outreach/items/manual',
+      headers,
+      payload: { recipientEmail: 'f@nope.io', company: 'F', role: 'Dev', approveNow: false },
+    });
+    const user = (await store.verifyToken(token))!;
+    await store.updateEmailOutreachItem(user.id, failedRes.json().item.id, {
+      status: 'failed',
+      errorMessage: 'Previous failure',
+    });
+
+    agent.scanOutreachEmails = async () => ({
+      url: 'https://www.linkedin.com/feed/',
+      gate: 'none',
+      gateReason: '',
+      leads: [],
+      phoneLeads: [],
+    });
+
+    const runRes = await app.inject({
+      method: 'POST',
+      url: '/api/automation/run',
+      headers,
+      payload: { action: 'full', skipDelay: true },
+    });
+    assert.equal(runRes.statusCode, 200);
+    const recipients = mail.sent.map((m) => m.to).sort();
+    assert.deepEqual(recipients, ['a@ok.io', 'd1@ok.io', 'd2@ok.io']);
+  } finally {
+    await app.close();
+    await fs.rm(dataDir, { recursive: true, force: true }).catch(() => undefined);
+  }
+});

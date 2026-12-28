@@ -506,7 +506,6 @@ export class AutomationSchedulerService {
       user,
       transportFactory: this.transportFactory,
       allowAutoDrafts: true,
-      forceIncludeDrafts: true,
       minMatchScore: options.minMatchScore,
       skipDelay: options.skipDelay,
       mxResolver: this.mxResolver,

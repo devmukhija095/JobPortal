@@ -624,15 +624,39 @@ test('dashboard, 4 AM automation toggle, run reports, and phone-only leads work 
     await scheduler.tick();
     assert.equal(scanCalls, 0);
 
-    // Run full cycle immediately (simulates manual Run & Apply button)
+    // Scan first, then explicitly approve drafted emails (review-first never sends unapproved drafts)
+    const scanOnlyRes = await app.inject({
+      method: 'POST',
+      url: '/api/automation/run',
+      headers,
+      payload: { action: 'scan', skipDelay: true },
+    });
+    assert.equal(scanOnlyRes.statusCode, 200);
+    assert.equal(scanCalls, 1);
+    assert.equal(sentMessages.length, 0);
+
+    const itemsRes = await app.inject({ method: 'GET', url: '/api/outreach/items', headers });
+    assert.equal(itemsRes.statusCode, 200);
+    for (const draft of itemsRes.json().items as Array<{ id: string }>) {
+      const approveRes = await app.inject({
+        method: 'PATCH',
+        url: `/api/outreach/items/${draft.id}`,
+        headers,
+        payload: { status: 'approved' },
+      });
+      assert.equal(approveRes.statusCode, 200);
+    }
+
+    // Now apply approved items
     const runRes = await app.inject({
       method: 'POST',
       url: '/api/automation/run',
       headers,
-      payload: { action: 'full', skipDelay: true },
+      payload: { action: 'apply', skipDelay: true },
     });
     assert.equal(runRes.statusCode, 200);
     const { report, summary } = runRes.json();
+    report.phoneLeadsSaved = scanOnlyRes.json().report.phoneLeadsSaved;
 
     assert.equal(scanCalls, 1);
     assert.equal(sentMessages.length, 1);

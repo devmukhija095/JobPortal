@@ -576,6 +576,9 @@ export function DashboardPage({
   const repliedCount = kpis?.repliedCount ?? 0;
   const replyRate = totalApplied > 0 ? Math.round((repliedCount / totalApplied) * 100) : 0;
   const emailQueued = kpis?.emailQueued ?? 0;
+  const emailApproved = kpis?.emailApproved ?? 0;
+  const emailDraft = kpis?.emailDraft ?? Math.max(0, emailQueued - emailApproved);
+  const autoSendEmail = auto?.sendMode === 'auto';
   const runJob = runJobs.find((j) => j.id === runJobId) ?? runJobs[0] ?? null;
   const nextInterview = upcoming[0]?.interviewAt;
   const tiles: DashboardTile[] = [
@@ -756,11 +759,32 @@ export function DashboardPage({
               Scan and send real emails?
             </h2>
             <p className="mt-1.5 text-xs leading-relaxed text-nav">
-              This scans your connected job sites and sends approved outreach emails (daily cap:{' '}
-              <strong className="text-ink">
-                {sentToday}/{dailyLimit}
-              </strong>
-              {emailQueued > 0 ? `, ${emailQueued} currently queued/draft` : ''}). Portal applications still pause before final submit.
+              {autoSendEmail ? (
+                <>
+                  This scans your connected job sites and sends approved emails and drafts automatically up to your daily cap (
+                  <strong className="text-ink">
+                    {sentToday}/{dailyLimit}
+                  </strong>
+                  ). {emailApproved} approved, {emailDraft} draft(s) currently queued.
+                </>
+              ) : (
+                <>
+                  This scans your connected job sites and sends{' '}
+                  <strong className="text-ink">
+                    {emailApproved} approved email{emailApproved === 1 ? '' : 's'}
+                  </strong>
+                  .{' '}
+                  <strong className="text-ink">
+                    {emailDraft} draft{emailDraft === 1 ? '' : 's'}
+                  </strong>{' '}
+                  will stay unsent until you approve them (daily cap:{' '}
+                  <strong className="text-ink">
+                    {sentToday}/{dailyLimit}
+                  </strong>
+                  ).
+                </>
+              )}{' '}
+              Portal applications still pause before final submit.
             </p>
             <div className="mt-4 flex justify-end gap-2">
               <button

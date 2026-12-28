@@ -116,6 +116,7 @@ export interface SendOutreachBatchResult {
   sent: number;
   failed: number;
   skipped: number;
+  awaitingApproval: number;
   limitReached: boolean;
   sentToday: number;
   dailyLimit: number;
@@ -133,7 +134,6 @@ export async function sendOutreachBatch(params: {
   transportFactory: MailTransportFactory;
   itemIds?: string[];
   allowAutoDrafts?: boolean;
-  forceIncludeDrafts?: boolean;
   minMatchScore?: number;
   skipDelay?: boolean;
   mxResolver?: MxResolver;
@@ -154,6 +154,7 @@ export async function sendOutreachBatch(params: {
       sent: 0,
       failed: 0,
       skipped: 0,
+      awaitingApproval: allItems.filter((item) => item.status === 'draft').length,
       limitReached: false,
       sentToday,
       dailyLimit: effectiveDailyLimit,
@@ -165,9 +166,7 @@ export async function sendOutreachBatch(params: {
   }
 
   const idFilter = params.itemIds && params.itemIds.length > 0 ? new Set(params.itemIds) : null;
-  const allowDrafts = Boolean(
-    params.forceIncludeDrafts || (params.allowAutoDrafts && settings.sendMode === 'auto'),
-  );
+  const allowDrafts = Boolean(params.allowAutoDrafts && settings.sendMode === 'auto');
 
   const candidates = allItems.filter((item) => {
     if (item.status === 'sent' || item.status === 'skipped' || item.status === 'sending') {
@@ -186,6 +185,7 @@ export async function sendOutreachBatch(params: {
       sent: 0,
       failed: 0,
       skipped: 0,
+      awaitingApproval: allItems.filter((item) => item.status === 'draft').length,
       limitReached: sentToday >= effectiveDailyLimit,
       sentToday,
       dailyLimit: effectiveDailyLimit,
@@ -447,10 +447,12 @@ export async function sendOutreachBatch(params: {
   }
 
   const updatedItems = await params.store.listEmailOutreachItems(params.user.id);
+  const awaitingApproval = updatedItems.filter((item) => item.status === 'draft').length;
   return {
     sent,
     failed,
     skipped,
+    awaitingApproval,
     limitReached,
     sentToday,
     dailyLimit: effectiveDailyLimit,
@@ -626,8 +628,9 @@ export function buildAutomationRunReportPayload(params: {
     if (params.batch.error) {
       parts.push(`Apply paused: ${params.batch.error}`);
     } else {
+      const awaiting = params.batch.awaitingApproval ?? 0;
       parts.push(
-        `Applied to ${appliedCount} company(ies), ${failedCount} failed, ${skippedCount} skipped${dailyCapHit ? ' (daily cap reached)' : ''}.`,
+        `Applied to ${appliedCount} company(ies), ${failedCount} failed, ${skippedCount} skipped${dailyCapHit ? ' (daily cap reached)' : ''}${awaiting > 0 ? `, ${awaiting} waiting for your approval` : ''}.`,
       );
       if ((params.batch.followUpsSent ?? 0) > 0 || (params.batch.followUpsFailed ?? 0) > 0) {
         parts.push(

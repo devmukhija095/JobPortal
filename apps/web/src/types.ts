@@ -597,6 +597,7 @@ export interface DashboardAutomationState {
   hasResume: boolean;
   resumeFilename: string;
   dailyLimit: number;
+  sendMode?: EmailSendMode;
   minDelaySeconds: number;
   attachResume: boolean;
   useLlmPersonalize: boolean;
@@ -613,6 +614,8 @@ export interface DashboardSummaryResponse {
     emailSent: number;
     portalApplied: number;
     emailQueued: number;
+    emailApproved?: number;
+    emailDraft?: number;
     emailFailed: number;
     emailSkipped: number;
     repliedCount: number;
@@ -633,6 +636,7 @@ export interface EmailOutreachSendSummary {
   sent: number;
   failed: number;
   skipped: number;
+  awaitingApproval?: number;
   limitReached: boolean;
   sentToday: number;
   dailyLimit: number;
