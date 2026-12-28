@@ -234,6 +234,7 @@ export function registerPowerRoutes(
       maxJobAgeDays: settings.maxJobAgeDays,
       minExpectedInrLpa: settings.minExpectedInrLpa,
       minExpectedUsdAnnual: settings.minExpectedUsdAnnual,
+      minMatchScore: settings.minMatchScore,
       fetchFn: options.fetchFn,
     });
 
@@ -248,7 +249,9 @@ export function registerPowerRoutes(
           location: j.location,
           salary: j.salary,
           jobUrl: j.jobUrl,
-          description: j.description,
+          description: j.fitVerdict
+            ? `[Fit: ${j.fitVerdict}${j.fitReason ? ` — ${j.fitReason}` : ''}]\n${j.description}`
+            : j.description,
           status: 'queued' as const,
         })),
       );
@@ -304,6 +307,7 @@ export function registerPowerRoutes(
       maxJobAgeDays: settings.maxJobAgeDays,
       minExpectedInrLpa: settings.minExpectedInrLpa,
       minExpectedUsdAnnual: settings.minExpectedUsdAnnual,
+      minMatchScore: settings.minMatchScore,
       fetchFn: options.fetchFn,
     });
 
@@ -318,7 +322,9 @@ export function registerPowerRoutes(
           location: j.location,
           salary: j.salary,
           jobUrl: j.jobUrl,
-          description: j.description,
+          description: j.fitVerdict
+            ? `[Fit: ${j.fitVerdict}${j.fitReason ? ` — ${j.fitReason}` : ''}]\n${j.description}`
+            : j.description,
           status: 'queued' as const,
         })),
       );

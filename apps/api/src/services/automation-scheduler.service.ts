@@ -349,6 +349,7 @@ export class AutomationSchedulerService {
         maxJobAgeDays: settings.maxJobAgeDays,
         minExpectedInrLpa: settings.minExpectedInrLpa,
         minExpectedUsdAnnual: settings.minExpectedUsdAnnual,
+        minMatchScore: settings.minMatchScore,
         fetchFn: this.fetchFn,
       });
       if (atsRes.jobs.length > 0) {
@@ -361,7 +362,9 @@ export class AutomationSchedulerService {
             location: j.location,
             salary: j.salary,
             jobUrl: j.jobUrl,
-            description: j.description,
+            description: j.fitVerdict
+              ? `[Fit: ${j.fitVerdict}${j.fitReason ? ` — ${j.fitReason}` : ''}]\n${j.description}`
+              : j.description,
             status: 'queued' as const,
           })),
         );
@@ -404,6 +407,7 @@ export class AutomationSchedulerService {
           maxJobAgeDays: settings.maxJobAgeDays,
           minExpectedInrLpa: settings.minExpectedInrLpa,
           minExpectedUsdAnnual: settings.minExpectedUsdAnnual,
+          minMatchScore: settings.minMatchScore,
           fetchFn: this.fetchFn,
         });
         if (feedRes.jobs.length > 0) {
@@ -416,7 +420,9 @@ export class AutomationSchedulerService {
               location: j.location,
               salary: j.salary,
               jobUrl: j.jobUrl,
-              description: j.description,
+              description: j.fitVerdict
+                ? `[Fit: ${j.fitVerdict}${j.fitReason ? ` — ${j.fitReason}` : ''}]\n${j.description}`
+                : j.description,
               status: 'queued' as const,
             })),
           );

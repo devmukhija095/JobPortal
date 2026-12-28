@@ -24,8 +24,8 @@ export function AtsFeedsCard({
 }: {
   onComplete: (notice: { kind: 'success' | 'warning' | 'error'; text: string }) => Promise<void> | void;
 }) {
-  const [targetsText, setTargetsText] = useState('greenhouse:stripe, lever:postman, ashby:linear');
-  const [selectedFeeds, setSelectedFeeds] = useState<PublicFeedId[]>(['hn_hiring', 'arbeitnow', 'remotive']);
+  const [targetsText, setTargetsText] = useState('Stripe, Postman, Linear');
+  const [selectedFeeds, setSelectedFeeds] = useState<PublicFeedId[]>([]);
   const [busy, setBusy] = useState<'ats' | 'feeds' | 'alerts' | null>(null);
 
   const toggleFeed = (id: PublicFeedId) => {
@@ -99,7 +99,7 @@ export function AtsFeedsCard({
 
       <form onSubmit={handleCrawlAts} className="space-y-2">
         <label htmlFor="ats-targets" className="block text-xs font-semibold text-nav">
-          Public ATS board targets (<code>greenhouse:slug</code>, <code>lever:slug</code>, <code>ashby:slug</code>, or URL)
+          Company name, careers page URL, or board target (e.g. <code>Stripe</code>, <code>greenhouse:slug</code>)
         </label>
         <div className="flex flex-col gap-2 sm:flex-row">
           <input
@@ -121,7 +121,10 @@ export function AtsFeedsCard({
       </form>
 
       <div className="space-y-2.5 border-t border-line pt-3.5">
-        <div className="text-xs font-semibold text-nav">Public job feeds</div>
+        <div className="space-y-0.5">
+          <div className="text-xs font-semibold text-nav">Public job feeds</div>
+          <p className="text-xs text-muted">Mostly remote and foreign jobs. Off by default.</p>
+        </div>
         <div className="flex flex-wrap gap-1.5">
           {PUBLIC_FEEDS.map((f) => {
             const on = selectedFeeds.includes(f.id);
@@ -200,7 +203,7 @@ export function DomainAndSafetyToolsCard({
         text:
           res.emails.length > 0
             ? `Found ${res.emails.length} public hiring email(s) on ${res.domain}${res.draftedCount ? ` (${res.draftedCount} drafted)` : ''}.`
-            : `No public hiring emails found on ${res.domain || domain}.`,
+            : `No public hiring emails found on ${res.domain || domain}.${res.note ? ` ${res.note}` : ' Most large companies do not show one.'}`,
       });
     } catch (err) {
       await onDrafted({ kind: 'error', text: err instanceof Error ? err.message : 'Domain lookup failed.' });
@@ -240,8 +243,11 @@ export function DomainAndSafetyToolsCard({
   return (
     <div className="ap-card space-y-4 p-4">
       <form onSubmit={handleFindEmails} className="space-y-2.5">
-        <div className="flex items-center gap-2 text-sm font-semibold text-ink">
-          <Globe className="h-4 w-4 text-nav" /> Company domain email finder
+        <div className="space-y-0.5">
+          <div className="flex items-center gap-2 text-sm font-semibold text-ink">
+            <Globe className="h-4 w-4 text-nav" /> Company domain email finder
+          </div>
+          <p className="text-xs text-muted">Manual tool. Most large companies do not show one.</p>
         </div>
         <div className="grid gap-2 sm:grid-cols-2">
           <input

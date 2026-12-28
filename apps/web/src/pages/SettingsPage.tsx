@@ -829,11 +829,12 @@ export function SettingsPage({ platforms, profile }: SettingsPageProps) {
                         <input id="settings-scroll-depth" type="number" min={0} max={6} value={maxScrolls} onChange={(e) => setMaxScrolls(Number(e.target.value))} className="ap-field bg-white" />
                       </div>
                       <div className="sm:col-span-2">
-                        <label htmlFor="settings-ats-targets" className="mb-1 block text-xs font-semibold text-nav">ATS Board Targets (greenhouse:stripe, lever:postman, ashby:linear)</label>
-                        <input id="settings-ats-targets" type="text" value={atsTargetsText} onChange={(e) => setAtsTargetsText(e.target.value)} placeholder="greenhouse:stripe, ashby:linear" className="ap-field bg-white" />
+                        <label htmlFor="settings-ats-targets" className="mb-1 block text-xs font-semibold text-nav">Company Boards (company name, careers URL, or greenhouse:slug)</label>
+                        <input id="settings-ats-targets" type="text" value={atsTargetsText} onChange={(e) => setAtsTargetsText(e.target.value)} placeholder="Stripe, https://linear.app/careers" className="ap-field bg-white" />
                       </div>
                       <div className="sm:col-span-3">
-                        <div className="mb-1 text-xs font-semibold text-nav">Public Job Feeds</div>
+                        <div className="mb-0.5 text-xs font-semibold text-nav">Public Job Feeds</div>
+                        <p className="mb-1.5 text-xs text-muted">Mostly remote and foreign jobs. Off by default.</p>
                         <div className="flex flex-wrap gap-1.5">
                           {(['hn_hiring', 'arbeitnow', 'remotive', 'remoteok'] as const).map((feed) => {
                             const active = publicFeedsEnabled.includes(feed);

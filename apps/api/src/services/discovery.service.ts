@@ -206,6 +206,86 @@ function scoreAndBuildJob(
 
 // ---- Public ATS Crawlers (CAPTCHA-free, no cookies!) ----
 
+export async function resolveAtsTargetByCompanyOrUrl(
+  raw: string,
+  options: { fetchFn?: FetchLike; timeoutMs?: number } = {},
+): Promise<AtsTargetBoard | null> {
+  const direct = parseAtsTargetInput(raw);
+  if (direct) return direct;
+
+  const trimmed = raw.trim();
+  if (!trimmed) return null;
+
+  const slugCandidates: string[] = [];
+  const pushSlug = (candidate: string) => {
+    const clean = candidate.trim().toLowerCase().replace(/^-+|-+$/g, '');
+    if (clean && clean.length >= 2 && clean.length <= 80 && /^[a-z0-9][a-z0-9._-]*$/.test(clean)) {
+      if (!slugCandidates.includes(clean)) slugCandidates.push(clean);
+    }
+  };
+
+  if (/^https?:\/\//i.test(trimmed) || /^[a-z0-9.-]+\.[a-z]{2,}(?:\/|$)/i.test(trimmed)) {
+    try {
+      const u = new URL(/^https?:\/\//i.test(trimmed) ? trimmed : `https://${trimmed}`);
+      const host = u.hostname.toLowerCase().replace(/^(?:www|careers|jobs|apply|join)\./, '');
+      const firstLabel = host.split('.')[0] ?? '';
+      pushSlug(firstLabel);
+      const pathPart = u.pathname.split('/').filter(Boolean)[0] ?? '';
+      if (pathPart && !/^(?:careers|jobs|openings|en|en-us|about|company|teams|join|work-with-us)$/i.test(pathPart)) {
+        pushSlug(pathPart);
+      }
+    } catch {
+      return null;
+    }
+  } else {
+    const hyphenated = trimmed.toLowerCase().replace(/[^a-z0-9]+/g, '-');
+    const compact = trimmed.toLowerCase().replace(/[^a-z0-9]+/g, '');
+    pushSlug(compact);
+    pushSlug(hyphenated);
+  }
+
+  const fetchFn = options.fetchFn ?? fetch;
+  const timeoutMs = options.timeoutMs ?? 8_000;
+
+  for (const slug of slugCandidates) {
+    const probes: Array<{
+      provider: AtsTargetBoard['provider'];
+      url: string;
+      valid: (data: unknown) => boolean;
+    }> = [
+      {
+        provider: 'greenhouse',
+        url: `https://boards-api.greenhouse.io/v1/boards/${encodeURIComponent(slug)}/jobs`,
+        valid: (data) => Boolean(data && typeof data === 'object' && Array.isArray((data as { jobs?: unknown }).jobs)),
+      },
+      {
+        provider: 'lever',
+        url: `https://api.lever.co/v0/postings/${encodeURIComponent(slug)}?mode=json`,
+        valid: (data) => Array.isArray(data),
+      },
+      {
+        provider: 'ashby',
+        url: `https://api.ashbyhq.com/posting-api/job-board/${encodeURIComponent(slug)}`,
+        valid: (data) => Boolean(data && typeof data === 'object' && Array.isArray((data as { jobs?: unknown }).jobs)),
+      },
+    ];
+    for (const probe of probes) {
+      try {
+        const res = await fetchFn(probe.url, { signal: AbortSignal.timeout(timeoutMs) });
+        if (!res.ok) continue;
+        const json = await res.json();
+        if (probe.valid(json)) {
+          return { provider: probe.provider, slug };
+        }
+      } catch {
+        // try next provider/slug
+      }
+    }
+  }
+
+  return null;
+}
+
 export async function crawlPublicAtsBoards(params: {
   targets: string[];
   profile: CandidateProfile;
@@ -213,6 +293,8 @@ export async function crawlPublicAtsBoards(params: {
   maxJobAgeDays?: number;
   minExpectedInrLpa?: number;
   minExpectedUsdAnnual?: number;
+  minMatchScore?: number;
+  existingApplications?: ExistingApplicationRef[];
   limitPerBoard?: number;
   fetchFn?: FetchLike;
 }): Promise<{ jobs: DiscoveredJobItem[]; errors: string[] }> {
@@ -222,12 +304,17 @@ export async function crawlPublicAtsBoards(params: {
   const limit = Math.max(1, Math.min(50, params.limitPerBoard ?? 20));
 
   for (const rawTarget of params.targets.slice(0, 20)) {
-    const board = parseAtsTargetInput(rawTarget);
+    const board =
+      parseAtsTargetInput(rawTarget) ??
+      (await resolveAtsTargetByCompanyOrUrl(rawTarget, { fetchFn }));
     if (!board) {
-      errors.push(`Invalid ATS board target: "${rawTarget}" (use greenhouse:slug, lever:slug, or ashby:slug).`);
+      errors.push(
+        `Could not find a public Greenhouse, Lever, or Ashby board for "${rawTarget}".`,
+      );
       continue;
     }
 
+    const boardJobs: DiscoveredJobItem[] = [];
     try {
       if (board.provider === 'greenhouse') {
         const url = `https://boards-api.greenhouse.io/v1/boards/${encodeURIComponent(board.slug)}/jobs?content=true`;
@@ -242,7 +329,7 @@ export async function crawlPublicAtsBoards(params: {
             updated_at?: string;
           }>;
         };
-        for (const item of (data.jobs ?? []).slice(0, limit)) {
+        for (const item of data.jobs ?? []) {
           const title = String(item.title ?? '').trim();
           const jobUrl = String(item.absolute_url ?? '').trim();
           if (!title || !jobUrl) continue;
@@ -264,7 +351,7 @@ export async function crawlPublicAtsBoards(params: {
             params.profile,
             params,
           );
-          if (built) jobs.push(built);
+          if (built) boardJobs.push(built);
         }
       } else if (board.provider === 'lever') {
         const url = `https://api.lever.co/v0/postings/${encodeURIComponent(board.slug)}?mode=json`;
@@ -278,7 +365,7 @@ export async function crawlPublicAtsBoards(params: {
           salaryRange?: { min?: number; max?: number; currency?: string };
           createdAt?: number;
         }>;
-        for (const item of (Array.isArray(data) ? data : []).slice(0, limit)) {
+        for (const item of Array.isArray(data) ? data : []) {
           const title = String(item.text ?? '').trim();
           const jobUrl = String(item.hostedUrl ?? '').trim();
           if (!title || !jobUrl) continue;
@@ -304,7 +391,7 @@ export async function crawlPublicAtsBoards(params: {
             params.profile,
             params,
           );
-          if (built) jobs.push(built);
+          if (built) boardJobs.push(built);
         }
       } else if (board.provider === 'ashby') {
         const url = `https://api.ashbyhq.com/posting-api/job-board/${encodeURIComponent(board.slug)}`;
@@ -319,7 +406,7 @@ export async function crawlPublicAtsBoards(params: {
             publishedAt?: string;
           }>;
         };
-        for (const item of (data.jobs ?? []).slice(0, limit)) {
+        for (const item of data.jobs ?? []) {
           const title = String(item.title ?? '').trim();
           const jobUrl = String(item.jobUrl ?? '').trim();
           if (!title || !jobUrl) continue;
@@ -341,9 +428,10 @@ export async function crawlPublicAtsBoards(params: {
             params.profile,
             params,
           );
-          if (built) jobs.push(built);
+          if (built) boardJobs.push(built);
         }
       }
+      jobs.push(...boardJobs.sort((a, b) => b.matchScore - a.matchScore).slice(0, limit));
     } catch (err) {
       errors.push(`${board.provider}:${board.slug} — ${err instanceof Error ? err.message : 'fetch failed'}`);
     }
@@ -362,6 +450,8 @@ export async function fetchPublicJobFeeds(params: {
   maxJobAgeDays?: number;
   minExpectedInrLpa?: number;
   minExpectedUsdAnnual?: number;
+  minMatchScore?: number;
+  existingApplications?: ExistingApplicationRef[];
   fetchFn?: FetchLike;
 }): Promise<{ jobs: DiscoveredJobItem[]; emailLeads: ExtractedOutreachLead[]; errors: string[] }> {
   const fetchFn = params.fetchFn ?? fetch;
@@ -594,7 +684,7 @@ export async function findCompanyPublicHiringEmails(params: {
   domainOrUrl: string;
   excludeEmails?: string[];
   fetchFn?: FetchLike;
-}): Promise<{ domain: string; emails: string[]; checkedUrls: string[] }> {
+}): Promise<{ domain: string; emails: string[]; checkedUrls: string[]; note?: string }> {
   const raw = params.domainOrUrl.trim();
   const baseUrl = /^https?:\/\//i.test(raw) ? raw : `https://${raw}`;
   if (!isSafePublicHttpUrl(baseUrl)) {
@@ -637,7 +727,9 @@ export async function findCompanyPublicHiringEmails(params: {
   // Sort preferred hiring prefixes first
   const priority = /^(careers|jobs|hr|talent|hiring|recruit|recruiting|people|founders?)@/i;
   const emails = Array.from(found).sort((a, b) => Number(priority.test(b)) - Number(priority.test(a)));
-  return { domain, emails, checkedUrls };
+  return emails.length === 0
+    ? { domain, emails, checkedUrls, note: 'Most large companies do not show one.' }
+    : { domain, emails, checkedUrls };
 }
 
 // ---- Ghost-Job & Dead-Link Filter ----

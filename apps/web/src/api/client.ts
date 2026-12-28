@@ -824,6 +824,7 @@ export const api = {
       domain: string;
       emails: string[];
       checkedUrls: string[];
+      note?: string;
       draftedCount: number;
     }>('/api/discovery/company-emails', { method: 'POST', body: JSON.stringify(payload) }),
 
