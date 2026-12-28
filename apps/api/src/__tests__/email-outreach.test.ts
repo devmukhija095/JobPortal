@@ -335,6 +335,22 @@ test('Email outreach API flow: encrypted SMTP, import, dedupe, resume attachment
     });
     assert.equal(uploadRes.statusCode, 200);
 
+    await app.inject({
+      method: 'PUT',
+      url: '/api/profile',
+      headers,
+      payload: {
+        fullName: 'Candidate User',
+        email: 'candidate@gmail.com',
+        location: 'Bengaluru',
+        country: 'India',
+        yearsExperience: 3,
+        preferredRoles: ['Frontend Engineer', 'Backend Engineer', 'Full Stack Engineer'],
+        preferredLocations: ['Bengaluru', 'Remote'],
+        skills: ['React', 'TypeScript', 'Node.js'],
+      },
+    });
+
     // Save SMTP settings & verify password is encrypted and never returned
     const saveRes = await app.inject({
       method: 'PUT',
@@ -388,11 +404,11 @@ test('Email outreach API flow: encrypted SMTP, import, dedupe, resume attachment
       payload: {
         platform: 'linkedin',
         text: [
-          'Hiring for Frontend Engineer at AlphaCorp. Send CV to hr@alphacorp.io',
+          'Hiring for Frontend Engineer at AlphaCorp in Bengaluru. Send CV to hr@alphacorp.io',
           '---',
-          'Hiring for Backend Engineer at BetaCorp. Mail jobs@betacorp.io',
+          'Hiring for Backend Engineer at BetaCorp in Bengaluru. Mail jobs@betacorp.io',
           '---',
-          'Looking for Full Stack Engineer at GammaCorp. Mail talent@gammacorp.io',
+          'Looking for Full Stack Engineer at GammaCorp in Bengaluru. Mail talent@gammacorp.io',
           '---',
           'Duplicate test: hr@alphacorp.io and noreply@alphacorp.io',
         ].join('\n'),

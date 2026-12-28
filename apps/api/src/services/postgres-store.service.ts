@@ -1518,7 +1518,7 @@ export class PostgresStoreService {
         : (existing?.last_imap_sync_at ? toIsoString(existing.last_imap_sync_at) : null);
     const minMatchScore = Math.max(
       0,
-      Math.min(100, input.minMatchScore ?? (Number(existing?.min_match_score ?? 0) || 0)),
+      Math.min(100, input.minMatchScore ?? (existing ? (Number(existing.min_match_score ?? 0) || 0) : 50)),
     );
     const now = new Date().toISOString();
 

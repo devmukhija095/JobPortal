@@ -46,6 +46,22 @@ test('Step 1: review-first sends ONLY approved emails via Run and apply, never d
 
     await app.inject({
       method: 'PUT',
+      url: '/api/profile',
+      headers,
+      payload: {
+        fullName: 'Tester',
+        email: 'step1-review@example.com',
+        location: 'Pune',
+        country: 'India',
+        yearsExperience: 2,
+        preferredRoles: ['Software Developer', 'Dev'],
+        preferredLocations: ['Pune', 'Remote'],
+        skills: ['React', 'TypeScript', 'Node.js'],
+      },
+    });
+
+    await app.inject({
+      method: 'PUT',
       url: '/api/outreach/settings',
       headers,
       payload: {
@@ -67,25 +83,25 @@ test('Step 1: review-first sends ONLY approved emails via Run and apply, never d
       method: 'POST',
       url: '/api/outreach/items/manual',
       headers,
-      payload: { recipientEmail: 'approved@ok.io', company: 'OkCo', role: 'Dev', approveNow: true },
+      payload: { recipientEmail: 'approved@ok.io', company: 'OkCo', role: 'Software Developer', location: 'Pune', approveNow: true },
     });
     const draft1Res = await app.inject({
       method: 'POST',
       url: '/api/outreach/items/manual',
       headers,
-      payload: { recipientEmail: 'draft1@wait.io', company: 'Wait1', role: 'Dev', approveNow: false },
+      payload: { recipientEmail: 'draft1@wait.io', company: 'Wait1', role: 'Software Developer', location: 'Pune', approveNow: false },
     });
     const draft2Res = await app.inject({
       method: 'POST',
       url: '/api/outreach/items/manual',
       headers,
-      payload: { recipientEmail: 'draft2@wait.io', company: 'Wait2', role: 'Dev', approveNow: false },
+      payload: { recipientEmail: 'draft2@wait.io', company: 'Wait2', role: 'Software Developer', location: 'Pune', approveNow: false },
     });
     const failedRes = await app.inject({
       method: 'POST',
       url: '/api/outreach/items/manual',
       headers,
-      payload: { recipientEmail: 'failed@retry.io', company: 'FailCo', role: 'Dev', approveNow: false },
+      payload: { recipientEmail: 'failed@retry.io', company: 'FailCo', role: 'Software Developer', location: 'Pune', approveNow: false },
     });
     const user = (await store.verifyToken(token))!;
     await store.updateEmailOutreachItem(user.id, failedRes.json().item.id, {
@@ -187,6 +203,22 @@ test('Step 1: auto mode sends approved + drafts up to daily limit, never failed 
 
     await app.inject({
       method: 'PUT',
+      url: '/api/profile',
+      headers,
+      payload: {
+        fullName: 'Tester',
+        email: 'step1-auto@example.com',
+        location: 'Pune',
+        country: 'India',
+        yearsExperience: 2,
+        preferredRoles: ['Software Developer', 'Dev'],
+        preferredLocations: ['Pune', 'Remote'],
+        skills: ['React', 'TypeScript', 'Node.js'],
+      },
+    });
+
+    await app.inject({
+      method: 'PUT',
       url: '/api/outreach/settings',
       headers,
       payload: {
@@ -207,25 +239,25 @@ test('Step 1: auto mode sends approved + drafts up to daily limit, never failed 
       method: 'POST',
       url: '/api/outreach/items/manual',
       headers,
-      payload: { recipientEmail: 'a@ok.io', company: 'A', role: 'Dev', approveNow: true },
+      payload: { recipientEmail: 'a@ok.io', company: 'A', role: 'Software Developer', location: 'Pune', approveNow: true },
     });
     await app.inject({
       method: 'POST',
       url: '/api/outreach/items/manual',
       headers,
-      payload: { recipientEmail: 'd1@ok.io', company: 'D1', role: 'Dev', approveNow: false },
+      payload: { recipientEmail: 'd1@ok.io', company: 'D1', role: 'Software Developer', location: 'Pune', approveNow: false },
     });
     await app.inject({
       method: 'POST',
       url: '/api/outreach/items/manual',
       headers,
-      payload: { recipientEmail: 'd2@ok.io', company: 'D2', role: 'Dev', approveNow: false },
+      payload: { recipientEmail: 'd2@ok.io', company: 'D2', role: 'Software Developer', location: 'Pune', approveNow: false },
     });
     const failedRes = await app.inject({
       method: 'POST',
       url: '/api/outreach/items/manual',
       headers,
-      payload: { recipientEmail: 'f@nope.io', company: 'F', role: 'Dev', approveNow: false },
+      payload: { recipientEmail: 'f@nope.io', company: 'F', role: 'Software Developer', location: 'Pune', approveNow: false },
     });
     const user = (await store.verifyToken(token))!;
     await store.updateEmailOutreachItem(user.id, failedRes.json().item.id, {

@@ -15,6 +15,7 @@ import {
   verifyEmailPreflight,
   type MxResolver,
 } from './email-safety.service.js';
+import { evaluateJobFit } from './job-fit.service.js';
 import { formatProjectsLine, pickRelevantProjects } from './whatsapp-projects.service.js';
 import type {
   AuthUser,
@@ -195,12 +196,16 @@ export async function sendOutreachBatch(params: {
     };
   }
 
-  const [defaultResume, resumeVariants] = await Promise.all([
+  const [defaultResume, resumeVariants, profile] = await Promise.all([
     settings.attachResume ? params.store.readResumeBuffer(params.user) : Promise.resolve(null),
     settings.attachResume && settings.autoPickResume
       ? params.store.listResumeVariants(params.user.id)
       : Promise.resolve([] as ResumeVariant[]),
+    params.store.getProfile(params.user),
   ]);
+  const existingApps = allItems
+    .filter((item) => item.status === 'sent')
+    .map((item) => ({ jobUrl: item.sourceUrl, company: item.company, title: item.role }));
   const alreadySentEmails = new Set(
     allItems
       .filter((item) => item.status === 'sent')
@@ -250,7 +255,46 @@ export async function sendOutreachBatch(params: {
         continue;
       }
 
-      if (minScore > 0 && (item.matchScore ?? 0) > 0 && (item.matchScore ?? 0) < minScore) {
+      let pendingNotSureReason = '';
+      if (!idFilter) {
+        const storedScore = Number(item.matchScore ?? 0) || 0;
+        const fit = evaluateJobFit({
+          profile,
+          title: item.role,
+          company: item.company,
+          location: item.location ?? '',
+          description: item.sourceSnippet,
+          jobUrl: item.sourceUrl,
+          existingApplications: existingApps,
+          maxJobAgeDays: settings.maxJobAgeDays,
+          minExpectedInrLpa: settings.minExpectedInrLpa,
+          minExpectedUsdAnnual: settings.minExpectedUsdAnnual,
+          minMatchScore: minScore,
+          scoreOverride: storedScore,
+          now: params.now,
+        });
+        if (fit.verdict === 'does_not_fit') {
+          const isSalary = /salary|pay|lpa|usd/i.test(fit.reason);
+          await params.store.updateEmailOutreachItem(params.user.id, item.id, {
+            status: 'skipped',
+            errorMessage: fit.reason,
+          });
+          skipped++;
+          notAppliedItems.push({
+            company: item.company || 'Unknown',
+            role: item.role,
+            location: item.location ?? '',
+            email: item.recipientEmail,
+            phone: item.contactPhone ?? '',
+            status: isSalary ? 'low_salary' : 'low_match',
+            reason: fit.reason,
+          });
+          continue;
+        }
+        if (fit.verdict === 'not_sure') {
+          pendingNotSureReason = fit.reason;
+        }
+      } else if (minScore > 0 && (item.matchScore ?? 0) > 0 && (item.matchScore ?? 0) < minScore) {
         const reason = `Skipped by min match filter (${item.matchScore}% < ${minScore}%).`;
         await params.store.updateEmailOutreachItem(params.user.id, item.id, {
           status: 'skipped',
@@ -318,6 +362,19 @@ export async function sendOutreachBatch(params: {
         }
       }
 
+      if (pendingNotSureReason) {
+        notAppliedItems.push({
+          company: item.company || 'Unknown',
+          role: item.role,
+          location: item.location ?? '',
+          email: item.recipientEmail,
+          phone: item.contactPhone ?? '',
+          status: 'needs_review',
+          reason: pendingNotSureReason,
+        });
+        continue;
+      }
+
       if (sentToday >= effectiveDailyLimit) {
         limitReached = true;
         for (let j = i; j < candidates.length; j++) {
@@ -376,6 +433,7 @@ export async function sendOutreachBatch(params: {
 
         const sentAt = (params.now ?? new Date()).toISOString();
         alreadySentEmails.add(normEmail);
+        existingApps.push({ jobUrl: item.sourceUrl, company: item.company, title: item.role });
         sent++;
         sentToday++;
         await params.store.updateEmailOutreachItem(params.user.id, item.id, {

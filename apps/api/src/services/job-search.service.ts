@@ -1,6 +1,7 @@
 import type { Page, Response as PlaywrightResponse } from 'playwright';
-import type { PlatformName } from '../types.js';
+import type { CandidateProfile, PlatformName } from '../types.js';
 import { detectPortalGate, isAccessDeniedGateReason } from './captcha-detector.js';
+import { evaluateJobFit, type ExistingApplicationRef } from './job-fit.service.js';
 import type { PlatformAdapter } from './platform-registry.js';
 
 export type SearchBlockReason =
@@ -21,6 +22,8 @@ export interface RawSearchJob {
   jobUrl: string;
   externalId?: string;
   snippet?: string;
+  fitVerdict?: 'fits' | 'not_sure' | 'does_not_fit';
+  fitReason?: string;
 }
 
 export interface SharedSearchResult {
@@ -346,6 +349,12 @@ export async function executeSharedPortalSearch(params: {
   query: string;
   location: string;
   maxResults: number;
+  profile?: CandidateProfile;
+  existingApplications?: ExistingApplicationRef[];
+  minMatchScore?: number;
+  minExpectedInrLpa?: number;
+  minExpectedUsdAnnual?: number;
+  maxJobAgeDays?: number;
 }): Promise<SharedSearchResult> {
   const { page, adapter, query, location, maxResults } = params;
 
@@ -667,9 +676,35 @@ export async function executeSharedPortalSearch(params: {
 
   const candidates = kept.slice(0, maxResults);
   await fillMissingCompanies(page, candidates, adapter.domain);
-  const finalJobs = candidates.filter((job) => isValidJobListingRow(job, adapter.id, { requireCompany: true }));
-  const withoutCompany = candidates.length - finalJobs.length;
-  if (finalJobs.length === 0 && withoutCompany > 0) {
+  const validRows = candidates.filter((job) => isValidJobListingRow(job, adapter.id, { requireCompany: true }));
+  const withoutCompany = candidates.length - validRows.length;
+  let fitDropped = 0;
+  const finalJobs = params.profile
+    ? validRows.filter((job) => {
+        const fit = evaluateJobFit({
+          profile: params.profile!,
+          title: job.title,
+          company: job.company,
+          location: job.location,
+          salary: job.salary,
+          description: job.snippet,
+          jobUrl: job.jobUrl,
+          existingApplications: params.existingApplications,
+          minMatchScore: params.minMatchScore,
+          minExpectedInrLpa: params.minExpectedInrLpa,
+          minExpectedUsdAnnual: params.minExpectedUsdAnnual,
+          maxJobAgeDays: params.maxJobAgeDays,
+        });
+        if (fit.verdict === 'does_not_fit') {
+          fitDropped += 1;
+          return false;
+        }
+        job.fitVerdict = fit.verdict;
+        job.fitReason = fit.reason;
+        return true;
+      })
+    : validRows;
+  if (finalJobs.length === 0 && withoutCompany > 0 && fitDropped === 0) {
     return {
       blocked: 'site_changed',
       message: `${adapter.name} showed ${withoutCompany} matching job(s) without a company name, so none was saved. Sign in to ${adapter.name} and try again.`,
@@ -679,7 +714,9 @@ export async function executeSharedPortalSearch(params: {
   }
   if (finalJobs.length > 0) {
     const notes = [
-      droppedCount > 0 ? `${droppedCount} unrelated or menu link(s) filtered out` : '',
+      droppedCount + fitDropped > 0
+        ? `${droppedCount + fitDropped} unrelated, poor-fit, or menu link(s) filtered out`
+        : '',
       withoutCompany > 0 ? `${withoutCompany} left out because no company was shown` : '',
     ].filter(Boolean);
     const dropNote = notes.length > 0 ? ` (${notes.join('; ')})` : '';
@@ -687,7 +724,7 @@ export async function executeSharedPortalSearch(params: {
       blocked: null,
       message: `Found ${finalJobs.length} matching job(s) on ${adapter.name}${dropNote}.`,
       jobs: finalJobs,
-      droppedCount: droppedCount + withoutCompany,
+      droppedCount: droppedCount + withoutCompany + fitDropped,
     };
   }
 

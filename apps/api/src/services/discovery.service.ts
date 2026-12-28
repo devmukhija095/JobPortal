@@ -8,6 +8,7 @@ import {
   type ExtractedOutreachLead,
 } from './email-outreach.service.js';
 import { checkSalaryGuardrail } from './email-safety.service.js';
+import { evaluateJobFit, type ExistingApplicationRef, type JobFitVerdict } from './job-fit.service.js';
 import { scoreRoleMatch } from './job-search.service.js';
 import { computeJobMatchScore } from './match-score.service.js';
 
@@ -115,6 +116,8 @@ export interface DiscoveredJobItem {
   postedAt: string | null;
   matchScore: number;
   matchReasons: string[];
+  fitVerdict?: JobFitVerdict;
+  fitReason?: string;
 }
 
 export interface AtsTargetBoard {
@@ -155,53 +158,49 @@ export function parseAtsTargetInput(raw: string): AtsTargetBoard | null {
 }
 
 function scoreAndBuildJob(
-  base: Omit<DiscoveredJobItem, 'matchScore' | 'matchReasons'>,
+  base: Omit<DiscoveredJobItem, 'matchScore' | 'matchReasons' | 'fitVerdict' | 'fitReason'>,
   profile: CandidateProfile,
   options: {
     maxJobAgeDays?: number;
     minExpectedInrLpa?: number;
     minExpectedUsdAnnual?: number;
+    minMatchScore?: number;
+    existingApplications?: ExistingApplicationRef[];
     now?: Date;
     enforceRoleMatch?: boolean;
   } = {},
 ): DiscoveredJobItem | null {
-  if (options.enforceRoleMatch) {
-    const targetRole = (profile.preferredRoles[0] || profile.headline || '').trim();
-    if (targetRole && scoreRoleMatch(targetRole, base.title, base.description) < 1.5) {
-      return null;
-    }
+  const fit = evaluateJobFit({
+    profile,
+    title: base.title,
+    company: base.company,
+    location: base.location,
+    salary: base.salary,
+    description: base.description,
+    jobUrl: base.jobUrl,
+    postedAt: base.postedAt,
+    existingApplications: options.existingApplications,
+    maxJobAgeDays: options.maxJobAgeDays,
+    minExpectedInrLpa: options.minExpectedInrLpa,
+    minExpectedUsdAnnual: options.minExpectedUsdAnnual,
+    minMatchScore: options.minMatchScore,
+    now: options.now,
+  });
+  if (fit.verdict === 'does_not_fit') {
+    return null;
   }
-  // Ghost-job age guard
-  const maxAgeDays = options.maxJobAgeDays ?? 30;
-  if (maxAgeDays > 0 && base.postedAt) {
-    const postedMs = new Date(base.postedAt).getTime();
-    const nowMs = (options.now ?? new Date()).getTime();
-    if (!Number.isNaN(postedMs) && nowMs - postedMs > maxAgeDays * 86_400_000) {
-      return null;
-    }
-  }
-
-  // Salary guardrail
   const salCheck = checkSalaryGuardrail({
     text: `${base.salary} ${base.description}`,
     minExpectedInrLpa: options.minExpectedInrLpa,
     minExpectedUsdAnnual: options.minExpectedUsdAnnual,
   });
-  if (!salCheck.allowed) return null;
-
-  const match = computeJobMatchScore({
-    profile,
-    role: base.title,
-    company: base.company,
-    location: base.location,
-    snippet: base.description,
-  });
-
   return {
     ...base,
     salary: base.salary || salCheck.salary?.raw || '',
-    matchScore: match.score,
-    matchReasons: match.reasons,
+    matchScore: fit.score,
+    matchReasons: fit.reasons,
+    fitVerdict: fit.verdict,
+    fitReason: fit.reason,
   };
 }
 

@@ -542,7 +542,7 @@ export function defaultEmailOutreachSettingsView(fallbackEmail = ''): EmailOutre
     imapPort: 993,
     imapSecure: true,
     lastImapSyncAt: null,
-    minMatchScore: 0,
+    minMatchScore: 50,
     followUpEnabled: false,
     followUpDays: 4,
     maxFollowUps: 1,

@@ -159,12 +159,25 @@ export class PlaywrightRunnerService {
     const page = await context.newPage();
 
     try {
+      const [profile, settings, existingJobs] = await Promise.all([
+        this.store.getProfile(user),
+        this.store.getEmailOutreachSettingsView(user.id, user.email),
+        this.store.listJobs(user),
+      ]);
       const result = await executeSharedPortalSearch({
         page,
         adapter,
         query,
         location,
         maxResults,
+        profile,
+        existingApplications: existingJobs
+          .filter((j) => j.status === 'applied' || j.status === 'needs_confirmation')
+          .map((j) => ({ jobUrl: j.jobUrl, company: j.company, title: j.title })),
+        minMatchScore: settings.minMatchScore,
+        minExpectedInrLpa: settings.minExpectedInrLpa,
+        minExpectedUsdAnnual: settings.minExpectedUsdAnnual,
+        maxJobAgeDays: settings.maxJobAgeDays,
       });
 
       if (!result.blocked || result.blocked === 'no_jobs') {

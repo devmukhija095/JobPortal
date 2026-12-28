@@ -833,6 +833,20 @@ export function DashboardPage({
         </div>
       )}
 
+      {auto && auto.minMatchScore === 0 && (
+        <div
+          role="status"
+          className="flex flex-wrap items-center justify-between gap-2 rounded-[16px] border border-pri-line bg-peach px-3.5 py-2.5 text-xs font-medium text-ink"
+        >
+          <span>
+            Minimum match is set to <strong>0%</strong>, so low-fit jobs are not filtered out. Raise it to 50% to avoid poor matches.
+          </span>
+          <Link to="/settings?tab=autopilot" className="font-semibold text-link underline">
+            Open Targeting settings
+          </Link>
+        </div>
+      )}
+
       {/* Setup Checklist (hidden once all 3 steps are done) */}
       {auto && (
         <SetupChecklistBanner

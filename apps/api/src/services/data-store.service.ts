@@ -1901,7 +1901,7 @@ export class DataStoreService {
             : existing?.last_imap_sync_at ?? null,
         min_match_score: Math.max(
           0,
-          Math.min(100, input.minMatchScore ?? (Number(existing?.min_match_score ?? 0) || 0)),
+          Math.min(100, input.minMatchScore ?? (existing ? (Number(existing.min_match_score ?? 0) || 0) : 50)),
         ),
         follow_up_enabled:
           input.followUpEnabled !== undefined
@@ -2071,7 +2071,7 @@ export class DataStoreService {
           imapPort: Math.max(1, Math.min(65535, input.imapPort ?? 993)),
           imapSecure: input.imapSecure ?? true,
           lastImapSyncAt: input.lastImapSyncAt ?? null,
-          minMatchScore: Math.max(0, Math.min(100, input.minMatchScore ?? 0)),
+          minMatchScore: Math.max(0, Math.min(100, input.minMatchScore ?? 50)),
           followUpEnabled: input.followUpEnabled ?? false,
           followUpDays: Math.max(1, Math.min(30, input.followUpDays ?? 4)),
           maxFollowUps: Math.max(1, Math.min(3, input.maxFollowUps ?? 1)),

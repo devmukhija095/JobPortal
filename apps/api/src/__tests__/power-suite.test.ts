@@ -248,6 +248,7 @@ test('Discovery: SSRF guard, ATS crawlers (Greenhouse/Lever/Ashby), public feeds
 
   const profile = defaultProfile('u1', 'dev@example.com');
   profile.skills = ['TypeScript', 'React'];
+  profile.yearsExperience = 4;
   const freshIso = new Date().toISOString();
 
   const mockFetch = (async (input: string | URL | Request) => {
@@ -512,6 +513,7 @@ test('End-to-end power routes: resumes, projects, auto-pick, cover letter PDF, f
         phone: '+91 9876543210',
         location: 'Bengaluru',
         yearsExperience: 4,
+        preferredRoles: ['React Developer', 'Senior React Developer'],
         noticePeriod: '15 days',
         skills: ['React', 'TypeScript', 'Node.js', 'PostgreSQL'],
       },
@@ -779,6 +781,7 @@ test('Gap fixes: SSRF redirect block, job-alert salary/age filters, and follow-u
 
   // Job-alert parser enforces salary & maxJobAgeDays filters
   const profile = defaultProfile('u1', 'dev@example.com');
+  profile.yearsExperience = 4;
   const filtered = parseJobAlertEmails({
     messages: [
       {

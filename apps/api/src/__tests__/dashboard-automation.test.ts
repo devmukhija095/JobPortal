@@ -522,6 +522,22 @@ test('dashboard, 4 AM automation toggle, run reports, and phone-only leads work 
     });
     assert.equal(uploadRes.statusCode, 200, `upload failed: ${uploadRes.body}`);
 
+    await app.inject({
+      method: 'PUT',
+      url: '/api/profile',
+      headers,
+      payload: {
+        fullName: 'Alex Kumar',
+        email: 'auto@example.com',
+        location: 'Bengaluru',
+        country: 'India',
+        yearsExperience: 4,
+        preferredRoles: ['React Developer', 'Node.js Engineer'],
+        preferredLocations: ['Bengaluru', 'Remote'],
+        skills: ['React', 'TypeScript', 'Node.js'],
+      },
+    });
+
     // Save SMTP settings (default automationEnabled must stay false)
     const smtpRes = await app.inject({
       method: 'PUT',
@@ -571,7 +587,7 @@ test('dashboard, 4 AM automation toggle, run reports, and phone-only leads work 
             recipientName: 'Recruiter',
             company: 'FailCorp',
             role: 'Node.js Engineer',
-            location: 'Remote',
+            location: 'Remote, India',
             contactPhone: '',
             sourceUrl: 'https://linkedin.com/posts/fail-2',
             sourceSnippet: 'Hiring Node.js Engineer at FailCorp (Remote).',
