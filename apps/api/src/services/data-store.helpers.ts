@@ -491,13 +491,15 @@ export function normalizeAutomationTriggerType(value: unknown): AutomationTrigge
     : 'scheduled';
 }
 
+export const DEFAULT_AUTOMATION_PLATFORMS: PlatformName[] = ['linkedin', 'naukri'];
+
 export function normalizePlatformsArray(value: unknown): PlatformName[] {
-  if (!Array.isArray(value)) return ['linkedin'];
+  if (!Array.isArray(value)) return [...DEFAULT_AUTOMATION_PLATFORMS];
   const parsed = value
     .map((v) => PlatformSchema.safeParse(v))
     .filter((r) => r.success)
     .map((r) => r.data);
-  return parsed.length > 0 ? Array.from(new Set(parsed)) : ['linkedin'];
+  return parsed.length > 0 ? Array.from(new Set(parsed)) : [...DEFAULT_AUTOMATION_PLATFORMS];
 }
 
 export function normalizeStringArray(value: unknown): string[] {
@@ -528,7 +530,7 @@ export function defaultEmailOutreachSettingsView(fallbackEmail = ''): EmailOutre
     scanStartMinute: 0,
     scanEndHour: 7,
     scanEndMinute: 0,
-    automationPlatforms: ['linkedin'],
+    automationPlatforms: [...DEFAULT_AUTOMATION_PLATFORMS],
     automationKeywords: [],
     automationMaxScrolls: 3,
     lastScanDate: '',

@@ -649,6 +649,11 @@ export function buildAutomationRunReportPayload(params: {
   finishedAt: string | null;
   scanKeywords: string[];
   platformsScanned: string[];
+  siteResults?: Array<{
+    platform: string;
+    status: string;
+    detail: string;
+  }>;
   emailsFound: number;
   draftsAdded: number;
   phoneLeads: PhoneOutreachLead[];
@@ -708,6 +713,20 @@ export function buildAutomationRunReportPayload(params: {
     if (scanErrorCount > 0) {
       parts.push(`${scanErrorCount} scan error(s) occurred (see Action Needed).`);
     }
+  }
+  if (params.siteResults && params.siteResults.length > 0) {
+    const labelMap: Record<string, string> = {
+      found: 'found',
+      nothing_suitable: 'nothing suitable',
+      sign_in_needed: 'sign-in needed',
+      captcha: 'check needed',
+      not_reachable: 'not reachable',
+      backoff: 'paused',
+    };
+    const siteLine = params.siteResults
+      .map((s) => `${s.platform}: ${labelMap[s.status] ?? s.status}`)
+      .join(', ');
+    parts.push(`Sites: ${siteLine}.`);
   }
 
   return {

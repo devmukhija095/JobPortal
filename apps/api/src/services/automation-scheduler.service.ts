@@ -1,7 +1,10 @@
 import crypto from 'node:crypto';
 import os from 'node:os';
 import type { BrowserAgentService } from './browser-agent.service.js';
-import { DEFAULT_AUTOMATION_TIMEZONE } from './data-store.helpers.js';
+import {
+  DEFAULT_AUTOMATION_PLATFORMS,
+  DEFAULT_AUTOMATION_TIMEZONE,
+} from './data-store.helpers.js';
 import type { DataStoreService } from './data-store.service.js';
 import { crawlPublicAtsBoards, fetchPublicJobFeeds } from './discovery.service.js';
 import {
@@ -28,6 +31,7 @@ import type {
   CandidateProfile,
   EmailOutreachSettingsView,
   PhoneOutreachLead,
+  PlatformName,
 } from '../types.js';
 
 export interface LocalDateParts {
@@ -146,10 +150,29 @@ function buildScanKeywords(
   return ['hiring software engineer email'];
 }
 
+export interface SiteScanResult {
+  platform: PlatformName | string;
+  status: 'found' | 'nothing_suitable' | 'sign_in_needed' | 'captcha' | 'not_reachable' | 'backoff';
+  detail: string;
+  jobsFound: number;
+  emailsFound: number;
+  phoneLeadsFound: number;
+}
+
+function cleanRoleForJobSearch(rawKeyword: string, profile: CandidateProfile): string {
+  const cleaned = rawKeyword
+    .replace(/^\s*hiring\s+/i, '')
+    .replace(/\s+email\s*$/i, '')
+    .trim();
+  if (cleaned) return cleaned;
+  return (profile.preferredRoles ?? []).find((r) => r.trim())?.trim() || (profile.skills ?? []).slice(0, 2).join(' ').trim();
+}
+
 interface ScanPhaseInternalResult {
   dateKey: string;
   keywords: string[];
   platformsScanned: string[];
+  siteResults: SiteScanResult[];
   emailsFound: number;
   draftsAdded: number;
   savedJobsCount: number;
@@ -275,19 +298,37 @@ export class AutomationSchedulerService {
   ): Promise<ScanPhaseInternalResult> {
     const profile = await this.store.getProfile(user);
     const keywords = buildScanKeywords(settings, profile);
-    const platforms = settings.automationPlatforms.length > 0 ? settings.automationPlatforms : ['linkedin' as const];
+    const platforms =
+      settings.automationPlatforms.length > 0
+        ? settings.automationPlatforms
+        : [...DEFAULT_AUTOMATION_PLATFORMS];
     const excludeEmails = [user.email, profile.email, settings.fromEmail].filter(Boolean);
+    const [existingJobs, existingItems] = await Promise.all([
+      this.store.listJobs(user).catch(() => []),
+      this.store.listEmailOutreachItems(user.id).catch(() => []),
+    ]);
+    const existingApplications = [
+      ...existingJobs
+        .filter((j) => j.status === 'applied' || j.status === 'needs_confirmation')
+        .map((j) => ({ jobUrl: j.jobUrl, company: j.company, title: j.title })),
+      ...existingItems
+        .filter((item) => item.status === 'sent')
+        .map((item) => ({ jobUrl: item.sourceUrl, company: item.company, title: item.role })),
+    ];
+    const searchLocation = (profile.location || profile.preferredLocations?.[0] || '').trim();
+    const fallbackRoles = (profile.preferredRoles ?? []).map((r) => r.trim()).filter(Boolean);
 
     await this.store.saveEmailOutreachSettings(
       user.id,
       {
         automationPhase: 'scanning',
-        automationStatusMessage: `Scanning ${platforms.join(', ')} for hiring emails & phone numbers...`,
+        automationStatusMessage: `Scanning ${platforms.join(', ')} for jobs, hiring emails & phone numbers...`,
       },
       user.email,
     );
 
     const platformsScanned: string[] = [];
+    const siteResults: SiteScanResult[] = [];
     const gateNotes: string[] = [];
     let emailsFound = 0;
     let draftsAdded = 0;
@@ -297,45 +338,199 @@ export class AutomationSchedulerService {
 
     for (const platform of platforms) {
       platformsScanned.push(platform);
-      const queries = platform === 'linkedin' ? keywords : [keywords[0] ?? ''];
 
-      for (const query of queries) {
-        try {
-          const scanResult = await this.agent.scanOutreachEmails(user, platform, {
-            mode: platform === 'linkedin' ? 'linkedin_posts' : 'current_page',
-            query,
-            maxScrolls: settings.automationMaxScrolls,
-            excludeEmails,
-          });
+      if (platform === 'linkedin') {
+        let siteEmails = 0;
+        let sitePhones = 0;
+        let siteStatus: SiteScanResult['status'] = 'nothing_suitable';
+        let siteDetail = 'No matching posts found.';
 
-          if (scanResult.gate !== 'none') {
-            gateNotes.push(
-              `${platform}: paused at ${scanResult.gate} gate (${scanResult.gateReason || 'sign-in or CAPTCHA required'}). Never bypassed.`,
-            );
+        for (const query of keywords) {
+          try {
+            const scanResult = await this.agent.scanOutreachEmails(user, platform, {
+              mode: 'linkedin_posts',
+              query,
+              maxScrolls: settings.automationMaxScrolls,
+              excludeEmails,
+            });
+
+            if (scanResult.gate !== 'none') {
+              siteStatus = scanResult.gate === 'login' ? 'sign_in_needed' : 'captcha';
+              siteDetail = scanResult.gateReason || 'sign-in or CAPTCHA required';
+              gateNotes.push(
+                `${platform}: paused at ${scanResult.gate} gate (${siteDetail}). Never bypassed.`,
+              );
+              break;
+            }
+
+            emailsFound += scanResult.leads.length;
+            siteEmails += scanResult.leads.length;
+            if (scanResult.leads.length > 0) {
+              const { added, skippedDuplicates } = await draftAndStoreLeads({
+                store: this.store,
+                user,
+                leads: scanResult.leads,
+              });
+              draftsAdded += added.length;
+              duplicatesSkipped += skippedDuplicates.length;
+            }
+
+            if (scanResult.phoneLeads.length > 0) {
+              const phoneRes = await this.store.createPhoneOutreachLeads(user.id, scanResult.phoneLeads);
+              phoneLeadsAdded.push(...phoneRes.added);
+              sitePhones += phoneRes.added.length;
+              duplicatesSkipped += phoneRes.skippedDuplicates.length;
+            }
+          } catch (err) {
+            const msg = err instanceof Error ? err.message.slice(0, 200) : 'Scan failed.';
+            siteStatus = 'not_reachable';
+            siteDetail = msg;
+            gateNotes.push(`${platform}: not reachable — ${msg}`);
             break;
           }
-
-          emailsFound += scanResult.leads.length;
-          if (scanResult.leads.length > 0) {
-            const { added, skippedDuplicates } = await draftAndStoreLeads({
-              store: this.store,
-              user,
-              leads: scanResult.leads,
-            });
-            draftsAdded += added.length;
-            duplicatesSkipped += skippedDuplicates.length;
-          }
-
-          if (scanResult.phoneLeads.length > 0) {
-            const phoneRes = await this.store.createPhoneOutreachLeads(user.id, scanResult.phoneLeads);
-            phoneLeadsAdded.push(...phoneRes.added);
-            duplicatesSkipped += phoneRes.skippedDuplicates.length;
-          }
-        } catch (err) {
-          const msg = err instanceof Error ? err.message.slice(0, 200) : 'Scan failed.';
-          gateNotes.push(`${platform}: scan error — ${msg}`);
-          break;
         }
+
+        if (siteStatus === 'nothing_suitable' && (siteEmails > 0 || sitePhones > 0)) {
+          siteStatus = 'found';
+          siteDetail = `${siteEmails} email(s), ${sitePhones} phone lead(s)`;
+        }
+        siteResults.push({
+          platform,
+          status: siteStatus,
+          detail: siteDetail,
+          jobsFound: 0,
+          emailsFound: siteEmails,
+          phoneLeadsFound: sitePhones,
+        });
+        continue;
+      }
+
+      // Non-LinkedIn sites run the real shared job search and extract only publicly shown contact info.
+      const searchRole = cleanRoleForJobSearch(keywords[0] ?? '', profile);
+      try {
+        const searchResult = await this.agent.searchPlatformJobsForScan(user, platform, {
+          query: searchRole,
+          location: searchLocation,
+          maxResults: 15,
+          excludeEmails,
+          profile,
+          existingApplications,
+          minMatchScore: settings.minMatchScore,
+          minExpectedInrLpa: settings.minExpectedInrLpa,
+          minExpectedUsdAnnual: settings.minExpectedUsdAnnual,
+          maxJobAgeDays: settings.maxJobAgeDays,
+          fallbackRoles,
+        });
+
+        if (searchResult.blocked === 'login') {
+          gateNotes.push(
+            `${platform}: paused at login gate (${searchResult.message || 'sign-in needed'}). Never bypassed.`,
+          );
+          siteResults.push({
+            platform,
+            status: 'sign_in_needed',
+            detail: searchResult.message || 'Sign-in needed.',
+            jobsFound: 0,
+            emailsFound: 0,
+            phoneLeadsFound: 0,
+          });
+          continue;
+        }
+        if (searchResult.blocked === 'captcha' || searchResult.blocked === 'blocked') {
+          gateNotes.push(
+            `${platform}: paused at captcha gate (${searchResult.message || 'verification required'}). Never bypassed.`,
+          );
+          siteResults.push({
+            platform,
+            status: 'captcha',
+            detail: searchResult.message || 'Verification required.',
+            jobsFound: 0,
+            emailsFound: 0,
+            phoneLeadsFound: 0,
+          });
+          continue;
+        }
+        if (searchResult.blocked === 'redirect_error' || searchResult.blocked === 'site_changed') {
+          gateNotes.push(`${platform}: not reachable — ${searchResult.message}`);
+          siteResults.push({
+            platform,
+            status: 'not_reachable',
+            detail: searchResult.message,
+            jobsFound: 0,
+            emailsFound: 0,
+            phoneLeadsFound: 0,
+          });
+          continue;
+        }
+
+        let siteJobsSaved = 0;
+        if (searchResult.jobs.length > 0) {
+          const saved = await this.store.createJobs(
+            user,
+            searchResult.jobs.map((j) => ({
+              platform,
+              title: j.title,
+              company: j.company,
+              location: j.location,
+              salary: j.salary,
+              recruiterContact: j.recruiterContact ?? '',
+              jobUrl: j.jobUrl,
+              externalId: j.externalId ?? '',
+              description: [
+                j.fitVerdict ? `[Fit: ${j.fitVerdict}${j.fitReason ? ` — ${j.fitReason}` : ''}]` : '',
+                j.snippet ?? '',
+              ]
+                .filter(Boolean)
+                .join('\n'),
+              status: 'queued' as const,
+            })),
+          );
+          siteJobsSaved = saved.length;
+          savedJobsCount += saved.length;
+        }
+
+        const siteEmails = searchResult.leads.length;
+        emailsFound += siteEmails;
+        if (searchResult.leads.length > 0) {
+          const { added, skippedDuplicates } = await draftAndStoreLeads({
+            store: this.store,
+            user,
+            leads: searchResult.leads,
+          });
+          draftsAdded += added.length;
+          duplicatesSkipped += skippedDuplicates.length;
+        }
+
+        let sitePhones = 0;
+        if (searchResult.phoneLeads.length > 0) {
+          const phoneRes = await this.store.createPhoneOutreachLeads(user.id, searchResult.phoneLeads);
+          phoneLeadsAdded.push(...phoneRes.added);
+          sitePhones = phoneRes.added.length;
+          duplicatesSkipped += phoneRes.skippedDuplicates.length;
+        }
+
+        const foundAnything = searchResult.jobs.length > 0 || siteEmails > 0 || sitePhones > 0;
+        siteResults.push({
+          platform,
+          status: foundAnything ? 'found' : 'nothing_suitable',
+          detail: foundAnything
+            ? `${searchResult.jobs.length} job(s) (${siteJobsSaved} new), ${siteEmails} email(s), ${sitePhones} phone lead(s)`
+            : searchResult.message || 'Nothing suitable today.',
+          jobsFound: searchResult.jobs.length,
+          emailsFound: siteEmails,
+          phoneLeadsFound: sitePhones,
+        });
+      } catch (err) {
+        const msg = err instanceof Error ? err.message.slice(0, 200) : 'Scan failed.';
+        gateNotes.push(`${platform}: not reachable — ${msg}`);
+        siteResults.push({
+          platform,
+          status: 'not_reachable',
+          detail: msg,
+          jobsFound: 0,
+          emailsFound: 0,
+          phoneLeadsFound: 0,
+        });
       }
     }
 
@@ -485,6 +680,7 @@ export class AutomationSchedulerService {
       dateKey,
       keywords,
       platformsScanned,
+      siteResults,
       emailsFound,
       draftsAdded,
       savedJobsCount,
@@ -586,6 +782,7 @@ export class AutomationSchedulerService {
         finishedAt,
         scanKeywords: scanRes.keywords,
         platformsScanned: scanRes.platformsScanned,
+        siteResults: scanRes.siteResults,
         emailsFound: scanRes.emailsFound,
         draftsAdded: scanRes.draftsAdded,
         phoneLeads: scanRes.phoneLeadsAdded,
@@ -716,6 +913,7 @@ export class AutomationSchedulerService {
         finishedAt,
         scanKeywords: scanRes.keywords,
         platformsScanned: scanRes.platformsScanned,
+        siteResults: scanRes.siteResults,
         emailsFound: scanRes.emailsFound,
         draftsAdded: scanRes.draftsAdded,
         phoneLeads: scanRes.phoneLeadsAdded,

@@ -105,7 +105,7 @@ export function SettingsPage({ platforms, profile }: SettingsPageProps) {
   const [showAdvancedEmail, setShowAdvancedEmail] = useState(false);
 
   // Targeting & Safety
-  const [automationPlatforms, setAutomationPlatforms] = useState<PlatformName[]>(['linkedin']);
+  const [automationPlatforms, setAutomationPlatforms] = useState<PlatformName[]>(['linkedin', 'naukri']);
   const [keywordChips, setKeywordChips] = useState<string[]>([]);
   const [keywordDraft, setKeywordDraft] = useState('');
   const [imapSyncEnabled, setImapSyncEnabled] = useState(false);
@@ -157,7 +157,7 @@ export function SettingsPage({ platforms, profile }: SettingsPageProps) {
       else if (effectiveHost.includes('yahoo')) setSelectedPresetId('yahoo');
       else setSelectedPresetId('custom');
 
-      setAutomationPlatforms(s.automationPlatforms.length > 0 ? s.automationPlatforms : ['linkedin']);
+      setAutomationPlatforms(s.automationPlatforms.length > 0 ? s.automationPlatforms : ['linkedin', 'naukri']);
       setKeywordChips(s.automationKeywords);
       setImapSyncEnabled(s.imapSyncEnabled);
       setAttachResume(s.attachResume);
@@ -299,7 +299,7 @@ export function SettingsPage({ platforms, profile }: SettingsPageProps) {
         .slice(0, 30);
       const res = await api.automationSaveConfig({
         automationEnabled: false,
-        automationPlatforms: automationPlatforms.length > 0 ? automationPlatforms : ['linkedin'],
+        automationPlatforms: automationPlatforms.length > 0 ? automationPlatforms : ['linkedin', 'naukri'],
         automationKeywords: keywordChips.slice(0, 12),
         automationMaxScrolls: Number(maxScrolls),
         dailyLimit: Number(dailyLimit),

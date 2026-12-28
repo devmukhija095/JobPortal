@@ -48,7 +48,12 @@ import {
   type ExtractedOutreachLead,
   type ExtractedPhoneLead,
 } from './email-outreach.service.js';
-import { executeSharedPortalSearch } from './job-search.service.js';
+import {
+  executeSharedPortalSearch,
+  type RawSearchJob,
+  type SearchBlockReason,
+} from './job-search.service.js';
+import type { ExistingApplicationRef } from './job-fit.service.js';
 import { getPlatformAdapter } from './platform-registry.js';
 import {
   captureSetOfMarksJpeg,
@@ -2589,6 +2594,131 @@ export class BrowserAgentService {
     throw new Error(
       `Browser tab crashed while loading ${platform} (${detail}). This usually happens under low container memory on Railway — try lowering Scroll Depth to 1 in Settings → Targeting & Safety or retry in a moment.`,
     );
+  }
+
+  /**
+   * Runs the shared job search for non-LinkedIn platforms during automated/manual scans
+   * and extracts only publicly visible application emails/phone numbers from the returned
+   * job cards. Never opens hidden contact details and never bypasses sign-in or CAPTCHA.
+   */
+  async searchPlatformJobsForScan(
+    user: AuthUser,
+    platform: PlatformName,
+    options: {
+      query: string;
+      location?: string;
+      maxResults?: number;
+      excludeEmails?: string[];
+      profile?: CandidateProfile;
+      existingApplications?: ExistingApplicationRef[];
+      minMatchScore?: number;
+      minExpectedInrLpa?: number;
+      minExpectedUsdAnnual?: number;
+      maxJobAgeDays?: number;
+      fallbackRoles?: string[];
+    },
+  ): Promise<{
+    url: string;
+    blocked: SearchBlockReason;
+    message: string;
+    droppedCount: number;
+    jobs: RawSearchJob[];
+    leads: ExtractedOutreachLead[];
+    phoneLeads: ExtractedPhoneLead[];
+  }> {
+    const isPageCrashError = (err: unknown): boolean => {
+      const msg = err instanceof Error ? err.message : String(err ?? '');
+      return /page crashed|target closed|target page, context or browser has been closed|session closed|context closed|browser has been closed/i.test(
+        msg,
+      );
+    };
+
+    const runOnce = async () => {
+      const session = await this.getActivePage(user, platform);
+      const ownsTab = Boolean(session.context);
+      const scanPage = ownsTab ? await session.context!.newPage() : session.page;
+      if (!scanPage || scanPage.isClosed() || this.crashedPagesSet.has(scanPage)) {
+        if (ownsTab && scanPage && !scanPage.isClosed()) {
+          await scanPage.close().catch(() => undefined);
+        }
+        throw new Error('Page crashed before job search scan could start.');
+      }
+
+      try {
+        const adapter = getPlatformAdapter(platform);
+        const searchRes = await executeSharedPortalSearch({
+          page: scanPage,
+          adapter,
+          query: options.query,
+          location: options.location ?? '',
+          maxResults: options.maxResults ?? 15,
+          profile: options.profile,
+          existingApplications: options.existingApplications,
+          minMatchScore: options.minMatchScore,
+          minExpectedInrLpa: options.minExpectedInrLpa,
+          minExpectedUsdAnnual: options.minExpectedUsdAnnual,
+          maxJobAgeDays: options.maxJobAgeDays,
+          fallbackRoles: options.fallbackRoles,
+        });
+
+        const url = scanPage.url() || session.currentUrl;
+        if (searchRes.blocked || searchRes.jobs.length === 0) {
+          return {
+            url,
+            blocked: searchRes.blocked,
+            message: searchRes.message,
+            droppedCount: searchRes.droppedCount,
+            jobs: [],
+            leads: [],
+            phoneLeads: [],
+          };
+        }
+
+        const posts = searchRes.jobs.map((job) => ({
+          text: [job.title, job.company, job.location, job.recruiterContact ?? '', job.snippet ?? '']
+            .filter(Boolean)
+            .join('\n'),
+          authorName: '',
+          url: job.jobUrl,
+          mailtoLinks: [] as string[],
+          telLinks: [] as string[],
+        }));
+
+        const { emailLeads, phoneLeads } = extractLeadsAndPhoneLeadsFromPosts({
+          posts,
+          platform,
+          sourceType: 'page_scan',
+          excludeEmails: options.excludeEmails,
+        });
+
+        return {
+          url,
+          blocked: null as SearchBlockReason,
+          message: searchRes.message,
+          droppedCount: searchRes.droppedCount,
+          jobs: searchRes.jobs,
+          leads: emailLeads,
+          phoneLeads,
+        };
+      } finally {
+        if (ownsTab && !scanPage.isClosed()) {
+          await scanPage.close().catch(() => undefined);
+        }
+      }
+    };
+
+    let lastCrashErr: unknown = null;
+    for (let attempt = 0; attempt < 2; attempt++) {
+      try {
+        return await runOnce();
+      } catch (err) {
+        if (!isPageCrashError(err)) throw err;
+        lastCrashErr = err;
+        await this.closeSession(user.id, platform).catch(() => undefined);
+      }
+    }
+    const detail = lastCrashErr instanceof Error ? lastCrashErr.message : 'Page crashed';
+    throw new Error(`Browser tab crashed while searching ${platform} (${detail}).`);
   }
 
   subscribe(
