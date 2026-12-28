@@ -424,6 +424,8 @@ export interface EmailOutreachItem {
   suggestedReply?: string;
   meetingUrl?: string;
   interviewAt?: string | null;
+  interviewTimeSure?: boolean;
+  interviewTimeHint?: string;
   followUpCount?: number;
   lastFollowUpAt?: string | null;
   resumeVariantId?: string;
@@ -526,6 +528,8 @@ export interface DashboardApplicationEntry {
   suggestedReply?: string;
   meetingUrl?: string;
   interviewAt?: string | null;
+  interviewTimeSure?: boolean;
+  interviewTimeHint?: string;
   followUpCount?: number;
   lastFollowUpAt?: string | null;
   resumeVariantId?: string;

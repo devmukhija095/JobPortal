@@ -10,6 +10,7 @@ import { isSafePublicHttpUrl } from '../services/discovery.service.js';
 import { getStartOfUtcDayIso } from '../services/email-outreach.service.js';
 import { inferImapFromSmtpHost } from '../services/imap-sync.service.js';
 import { computeJobMatchScore } from '../services/match-score.service.js';
+import { recomputeSavedInterviewTime } from '../services/reply-intelligence.service.js';
 import {
   RunAutomationSchema,
   UpdateAutomationConfigSchema,
@@ -41,6 +42,8 @@ export interface DashboardApplicationEntry {
   suggestedReply?: string;
   meetingUrl?: string;
   interviewAt?: string | null;
+  interviewTimeSure?: boolean;
+  interviewTimeHint?: string;
   followUpCount?: number;
   lastFollowUpAt?: string | null;
   resumeVariantId?: string;
@@ -157,6 +160,17 @@ async function buildDashboardSummary(
       matchScoreCount++;
     }
 
+    const refDate = item.repliedAt ? new Date(item.repliedAt) : new Date(item.updatedAt || Date.now());
+    const recomputed =
+      item.replyStatus === 'replied' && item.replySnippet
+        ? recomputeSavedInterviewTime({
+            replySnippet: item.replySnippet,
+            existingInterviewAt: item.interviewAt ?? null,
+            referenceDate: Number.isNaN(refDate.getTime()) ? new Date() : refDate,
+            timeZone: tz,
+          })
+        : { interviewAt: item.interviewAt ?? null, sure: Boolean(item.interviewAt), matchedText: '' };
+
     bucket.applications.push({
       id: item.id,
       channel: 'email',
@@ -181,7 +195,9 @@ async function buildDashboardSummary(
       replySnippet: item.replySnippet ?? '',
       suggestedReply: item.suggestedReply ?? '',
       meetingUrl: item.meetingUrl ?? '',
-      interviewAt: item.interviewAt ?? null,
+      interviewAt: recomputed.interviewAt,
+      interviewTimeSure: recomputed.sure,
+      interviewTimeHint: recomputed.matchedText,
       followUpCount: item.followUpCount ?? 0,
       lastFollowUpAt: item.lastFollowUpAt ?? null,
       resumeVariantId: item.resumeVariantId ?? '',
@@ -213,6 +229,7 @@ async function buildDashboardSummary(
     });
     matchScoreSum += portalMatch.score;
     matchScoreCount++;
+
     bucket.applications.push({
       id: job.id,
       channel: 'portal',

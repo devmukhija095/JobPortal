@@ -269,6 +269,20 @@ export function ApplicationDetailDrawer({
                     : 'Recruiter reply'}
               </div>
               <p className="mt-1 leading-relaxed">{entry.replySnippet}</p>
+              {entry.interviewAt ? (
+                <div className="mt-1.5 text-xs font-medium text-ink">
+                  Interview time: {formatTimestamp(entry.interviewAt, timeZone)}
+                  {entry.interviewTimeSure === false && (
+                    <span className="ml-1.5 rounded-full bg-need px-2 py-0.5 text-xs font-semibold text-need-ink">
+                      Please check this time
+                    </span>
+                  )}
+                </div>
+              ) : entry.replyCategory === 'interview_invite' ? (
+                <div className="mt-1.5 text-xs font-semibold text-need-ink">
+                  Date not clear
+                </div>
+              ) : null}
               {entry.meetingUrl && (
                 <a
                   href={entry.meetingUrl}

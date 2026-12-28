@@ -329,6 +329,7 @@ export async function syncUserImapReplies(params: {
         item: outcome.item,
         profile,
         referenceDate: msg.date,
+        timeZone: settings.automationTimezone,
       });
 
       await params.store.updateEmailOutreachItem(params.user.id, outcome.item.id, {
