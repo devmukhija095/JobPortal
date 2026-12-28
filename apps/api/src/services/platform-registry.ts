@@ -193,6 +193,19 @@ export const PLATFORM_REGISTRY: Record<PlatformName, PlatformAdapter> = {
       const slug = slugify(stripRoleLevel(query));
       return slug ? `https://wellfound.com/role/${slug}` : 'https://wellfound.com/jobs';
     },
+    buildFallbackSearchUrls: (query) => {
+      const slug = slugify(stripRoleLevel(query));
+      if (!slug) return ['https://wellfound.com/jobs'];
+      const urls: string[] = [];
+      if (slug.endsWith('-developer')) {
+        const eng = slug.replace(/-developer$/, '-engineer');
+        urls.push(`https://wellfound.com/role/${eng}`);
+        urls.push(`https://wellfound.com/role/r/${eng}`);
+      }
+      urls.push(`https://wellfound.com/role/r/${slug}`);
+      urls.push('https://wellfound.com/jobs');
+      return urls;
+    },
     extraction: {
       cardSelectors: [
         '[data-test="StartupResult"]',

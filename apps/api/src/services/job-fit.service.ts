@@ -326,7 +326,16 @@ export function evaluateJobFit(input: JobFitInput): JobFitResult {
     }
   }
 
-  // 7. Score check (0/unscored => not_sure; below minMatchScore => does_not_fit)
+  // 7. Score check (blank profile or unscored => not_sure; below minMatchScore => does_not_fit)
+  const hasProfileSkills = (input.profile.skills ?? []).some((s) => s.trim().length > 0);
+  if (targetRoles.length === 0 && !hasProfileSkills) {
+    return {
+      verdict: 'not_sure',
+      reason: notSureReason || 'Add your target job titles and skills on Profile so match fit can be checked.',
+      score: 0,
+      reasons: match.reasons,
+    };
+  }
   if (score <= 0) {
     return {
       verdict: 'not_sure',

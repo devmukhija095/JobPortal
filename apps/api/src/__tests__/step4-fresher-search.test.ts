@@ -1,5 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
+import { defaultProfile } from '../services/data-store.helpers.js';
+import { evaluateJobFit } from '../services/job-fit.service.js';
 import { splitSearchQuery } from '../services/job-search.service.js';
 import { getPlatformAdapter } from '../services/platform-registry.js';
 
@@ -48,4 +50,22 @@ test('Step 4: Wellfound and Internshala search URLs never include "fresher" in t
   assert.equal(split.role, 'Frontend Developer');
   assert.equal(split.level, 'fresher');
   assert.equal(split.location, 'Pune');
+
+  const fallbacks = getPlatformAdapter('wellfound').buildFallbackSearchUrls?.('Frontend Developer Fresher', 'Pune') ?? [];
+  assert.ok(fallbacks.includes('https://wellfound.com/role/frontend-engineer'));
+  assert.ok(fallbacks.includes('https://wellfound.com/role/r/frontend-developer'));
+});
+
+test('Blank new-user profile does not drop every search result under default minMatchScore=50', () => {
+  const empty = defaultProfile('new-u', 'new@example.com');
+  const fit = evaluateJobFit({
+    profile: empty,
+    title: 'Software Engineer',
+    company: 'Acme',
+    location: 'Bengaluru',
+    description: 'Build web apps with React.',
+    minMatchScore: 50,
+  });
+  assert.equal(fit.verdict, 'not_sure');
+  assert.match(fit.reason, /profile/i);
 });
