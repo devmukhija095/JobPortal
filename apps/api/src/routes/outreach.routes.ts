@@ -22,6 +22,7 @@ import {
   syncUserImapReplies,
   type ImapClientFactory,
 } from '../services/imap-sync.service.js';
+import { parseLocalDateTime } from '../services/interview-time.js';
 import { draftAndStoreLeads, sendOutreachBatch } from '../services/outreach-runner.js';
 import {
   buildPrefilledWhatsAppUrl,
@@ -36,6 +37,7 @@ import {
   ImportOutreachTextSchema,
   ScanOutreachSchema,
   SendOutreachBatchSchema,
+  SetInterviewTimeSchema,
   TestEmailOutreachSettingsSchema,
   UpdateEmailOutreachSettingsSchema,
   UpdateOutreachItemSchema,
@@ -285,6 +287,7 @@ export function registerOutreachRoutes(
         user: req.authUser!,
         transportFactory,
         itemIds: added.map((a) => a.id),
+        pickedByApp: true,
         allowAutoDrafts: true,
         mxResolver: options.mxResolver,
       });
@@ -368,6 +371,36 @@ export function registerOutreachRoutes(
       ...parsed.data,
       ...(parsed.data.status && parsed.data.status !== existing.status ? { errorMessage: '' } : {}),
     });
+    return { item };
+  });
+
+  // The interview time the person typed. The app never changes it afterwards.
+  app.put('/api/outreach/items/:id/interview', { preHandler: [requireAuth] }, async (req, reply) => {
+    const { id } = req.params as { id: string };
+    const parsed = SetInterviewTimeSchema.safeParse(req.body ?? {});
+    if (!parsed.success) {
+      return reply.code(400).send({ error: 'Choose a date and a time.' });
+    }
+    const user = req.authUser!;
+    if (!(await store.getEmailOutreachItem(user.id, id))) {
+      return reply.code(404).send({ error: 'Outreach item not found.' });
+    }
+    const settings = await store.getEmailOutreachSettingsView(user.id, user.email);
+    const at = parsed.data.localTime
+      ? parseLocalDateTime(parsed.data.localTime, settings.automationTimezone)
+      : null;
+    if (parsed.data.localTime && !at) {
+      return reply.code(400).send({ error: 'That date does not exist. Choose another date and time.' });
+    }
+    const item = await store.updateEmailOutreachItem(user.id, id, {
+      interviewAt: at ? at.toISOString() : null,
+      interviewSource: 'user',
+    });
+    if (item?.interviewSource !== 'user') {
+      return reply.code(500).send({
+        error: 'Your interview time could not be saved. If you use Supabase, run migration 0012 first.',
+      });
+    }
     return { item };
   });
 

@@ -274,7 +274,7 @@ test('Step 2: missing role/location becomes not_sure, new account defaults minMa
         contactPhone: '',
         subject: 'Hi',
         body: 'Body',
-        status: 'approved',
+        status: 'draft',
         usedLlm: false,
         matchScore: 0,
         matchReasons: [],

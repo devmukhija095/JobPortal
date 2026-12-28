@@ -26,6 +26,52 @@ export interface RawSearchJob {
   fitReason?: string;
 }
 
+export interface JobFitOptions {
+  profile: CandidateProfile;
+  existingApplications?: ExistingApplicationRef[];
+  minMatchScore?: number;
+  minExpectedInrLpa?: number;
+  minExpectedUsdAnnual?: number;
+  maxJobAgeDays?: number;
+}
+
+/** Checks one found job and writes the answer on it. False means it does not fit and must be dropped. */
+export function checkFoundJob(job: RawSearchJob, options: JobFitOptions): boolean {
+  const fit = evaluateJobFit({
+    ...options,
+    title: job.title,
+    company: job.company,
+    location: job.location,
+    salary: job.salary,
+    description: job.snippet,
+    jobUrl: job.jobUrl,
+  });
+  if (fit.verdict === 'does_not_fit') return false;
+  job.fitVerdict = fit.verdict;
+  job.fitReason = fit.reason;
+  return true;
+}
+
+/**
+ * The profile used to check a search. Someone who types "Data Analyst" wants data analyst jobs,
+ * also when the profile says "Frontend Developer". Experience, place and pay stay as in the profile.
+ */
+export function profileForSearch(profile: CandidateProfile, query: string, location = ''): CandidateProfile {
+  const typed = splitSearchQuery(query, location);
+  const isOwnRole =
+    !typed.role ||
+    profile.preferredRoles.some((own) => {
+      const role = splitSearchQuery(own).role;
+      return scoreRoleMatch(typed.role, role) >= 4 && scoreRoleMatch(role, typed.role) >= 4;
+    });
+  const preferredLocations = typed.location
+    ? [...(profile.preferredLocations ?? []), typed.location]
+    : profile.preferredLocations;
+  return isOwnRole
+    ? { ...profile, preferredLocations }
+    : { ...profile, preferredLocations, preferredRoles: [typed.role], headline: '' };
+}
+
 export interface SharedSearchResult {
   blocked: SearchBlockReason;
   message: string;
@@ -153,7 +199,8 @@ export function scoreRoleMatch(roleQuery: string, jobTitle: string, snippet = ''
       score += 4;
       matchedSpecialty += 1;
     } else if (
-      (tok === 'frontend' && /\bfront[-\s]?end\b/i.test(tClean)) ||
+      (tok === 'frontend' && /\bfront[-\s]?end\b|\b(?:ui|web)\s+(?:developer|engineer)\b/i.test(tClean)) ||
+      (tok === 'ui' && /\bfront[-\s]?end\s+(?:developer|engineer)\b/i.test(tClean)) ||
       (tok === 'backend' && /\bback[-\s]?end\b/i.test(tClean)) ||
       (tok === 'fullstack' && /\bfull[-\s]?stack\b/i.test(tClean)) ||
       (tok === 'react' && /\breact(?:\.js|js)?\b/i.test(tClean)) ||
@@ -354,20 +401,27 @@ export function splitSearchQuery(rawQuery: string, rawLocation = ''): ParsedSear
   let level: SearchQueryLevel = null;
 
   // Extract trailing "in <place>" when location is not already passed
-  const locMatch = working.match(/\s+\bin\s+([A-Za-z][A-Za-z\s.-]{1,40})$/i);
+  // ("Software Engineer in Test" is a job title, not a place)
+  const locMatch = working.match(/\s+\bin\s+(?!(?:tests?|testing|training|charge|residence)\b)([A-Za-z][A-Za-z\s.-]{1,40})$/i);
   if (locMatch?.[1]) {
     if (!location) location = locMatch[1].trim();
     working = working.slice(0, locMatch.index).trim();
   }
 
+  // Years: "(0-2 years)", "1 year experience", "with 5+ years of experience"
+  const yearsRe =
+    /\s*[([]?\s*(?:with\s+)?(\d{1,2})\s*(?:(?:[-–]|to)\s*\d{1,2}|\+)?\s*(?:yrs?|years?)\b(?:\s+(?:of\s+)?(?:exp(?:erience)?)\b)?\s*[)\]]?/i;
+  const years = working.match(yearsRe);
+  if (years && working.replace(yearsRe, ' ').trim()) working = working.replace(yearsRe, ' ').replace(/\s+/g, ' ').trim();
+
   // Detect level words
-  if (/\b(?:0\s*[-–]\s*1\s*(?:yrs?|years?)|freshers?|trainee|graduate)\b/i.test(working)) {
+  if ((years && Number(years[1]) <= 1) || /\b(?:freshers?|trainee|graduate)\b/i.test(working)) {
     level = 'fresher';
   } else if (/\bintern(?:ship)?\b/i.test(working)) {
     level = 'intern';
   } else if (/\bentry[-\s]?level\b/i.test(working)) {
     level = 'entry';
-  } else if (/\b(?:junior|jr\.?|associate)\b/i.test(working)) {
+  } else if (/\b(?:junior|jr\.?|associate(?!\s+(?:product|director|partner|professor|creative)))\b/i.test(working)) {
     level = 'junior';
   } else if (/\b(?:senior|sr\.?)\b/i.test(working)) {
     level = 'senior';
@@ -376,13 +430,14 @@ export function splitSearchQuery(rawQuery: string, rawLocation = ''): ParsedSear
   // Strip level wrappers/tokens from the role slug while keeping the word if it's the whole query (e.g. "Intern")
   const stripped = working
     .replace(/\(\s*(?:fresher|freshers|entry[-\s]?level|junior|jr\.?|intern(?:ship)?|trainee|senior|sr\.?|0\s*[-–]\s*1\s*(?:yrs?|years?))\s*\)/gi, ' ')
-    .replace(/\b(?:0\s*[-–]\s*1\s*(?:yrs?|years?)|entry[-\s]?level|freshers?|trainee|graduate|junior|jr\.?|associate|senior|sr\.?|intern(?:ship)?)\b/gi, ' ')
+    .replace(/\b(?:0\s*[-–]\s*1\s*(?:yrs?|years?)|entry[-\s]?level|freshers?|trainee|graduate|junior|jr\.?|associate(?!\s+(?:product|director|partner|professor|creative))|senior|sr\.?|intern(?:ship)?)\b/gi, ' ')
     .replace(/(?:^|\s)[-–|]+\s*/g, ' ')
     .replace(/\s*[-–|]+(?:\s|$)/g, ' ')
     .replace(/\s{2,}/g, ' ')
     .trim();
 
-  const role = stripped || working;
+  // "Graduate Engineer Trainee" is a job title of its own; "Engineer" alone would find everything.
+  const role = !stripped || /^engineer$/i.test(stripped) ? working : stripped;
   return { role, level, location };
 }
 
@@ -494,18 +549,19 @@ export async function executeSharedPortalSearch(params: {
   }
   page.off('response', onResponse);
 
-  const gate = await detectPortalGate(page);
-  if (gate.kind === 'captcha') {
-    const denied = isAccessDeniedGateReason(gate.reason);
+  const humanCheckResult = (reason: string): SharedSearchResult => {
+    const denied = isAccessDeniedGateReason(reason);
     return {
       blocked: denied ? 'blocked' : 'captcha',
       message: denied
-        ? `${adapter.name} blocked this browser (${gate.reason}). A hidden/server browser is often blocked by ${adapter.name}; open it locally in a visible browser or solve it once in the Agent tab.`
+        ? `${adapter.name} blocked this browser (${reason}). A hidden/server browser is often blocked by ${adapter.name}; open it locally in a visible browser or solve it once in the Agent tab.`
         : `CAPTCHA / verification appeared on ${adapter.name}. Open the Agent tab to solve it manually, then run the search again.`,
       jobs: [],
       droppedCount: 0,
     };
-  }
+  };
+  const gate = await detectPortalGate(page);
+  if (gate.kind === 'captcha') return humanCheckResult(gate.reason);
   // LinkedIn keeps a sign-in window in the page while its public job list is already there.
   // Only ask for sign-in when the site shows no jobs without it.
   const hasPublicJobs =
@@ -733,27 +789,9 @@ export async function executeSharedPortalSearch(params: {
   let fitDropped = 0;
   const finalJobs = params.profile
     ? validRows.filter((job) => {
-        const fit = evaluateJobFit({
-          profile: params.profile!,
-          title: job.title,
-          company: job.company,
-          location: job.location,
-          salary: job.salary,
-          description: job.snippet,
-          jobUrl: job.jobUrl,
-          existingApplications: params.existingApplications,
-          minMatchScore: params.minMatchScore,
-          minExpectedInrLpa: params.minExpectedInrLpa,
-          minExpectedUsdAnnual: params.minExpectedUsdAnnual,
-          maxJobAgeDays: params.maxJobAgeDays,
-        });
-        if (fit.verdict === 'does_not_fit') {
-          fitDropped += 1;
-          return false;
-        }
-        job.fitVerdict = fit.verdict;
-        job.fitReason = fit.reason;
-        return true;
+        const keep = checkFoundJob(job, { ...params, profile: params.profile! });
+        if (!keep) fitDropped += 1;
+        return keep;
       })
     : validRows;
   if (finalJobs.length === 0 && withoutCompany > 0 && fitDropped === 0) {
@@ -835,6 +873,9 @@ export async function executeSharedPortalSearch(params: {
       droppedCount: droppedCount + fitDropped,
     });
   }
+  // A human check can appear after the first look; it must not be reported as a changed page.
+  const lateGate = await detectPortalGate(page);
+  if (lateGate.kind === 'captcha') return humanCheckResult(lateGate.reason);
   return {
     blocked: 'site_changed',
     message: `No job listings were extracted from ${adapter.name}. The site may require signing in or its page layout changed.`,

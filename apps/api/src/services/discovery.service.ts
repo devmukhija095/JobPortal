@@ -196,6 +196,7 @@ function scoreAndBuildJob(
   });
   return {
     ...base,
+    description: base.description.slice(0, 1500),
     salary: base.salary || salCheck.salary?.raw || '',
     matchScore: fit.score,
     matchReasons: fit.reasons,
@@ -333,7 +334,7 @@ export async function crawlPublicAtsBoards(params: {
           const title = String(item.title ?? '').trim();
           const jobUrl = String(item.absolute_url ?? '').trim();
           if (!title || !jobUrl) continue;
-          const desc = stripHtml(String(item.content ?? '')).slice(0, 1500);
+          const desc = stripHtml(stripHtml(String(item.content ?? ''))).slice(0, 12_000);
           const emails = extractEmailsFromText(desc, { excludeEmails: params.excludeEmails });
           const built = scoreAndBuildJob(
             {
@@ -369,7 +370,7 @@ export async function crawlPublicAtsBoards(params: {
           const title = String(item.text ?? '').trim();
           const jobUrl = String(item.hostedUrl ?? '').trim();
           if (!title || !jobUrl) continue;
-          const desc = String(item.descriptionPlain ?? '').slice(0, 1500);
+          const desc = String(item.descriptionPlain ?? '').slice(0, 12_000);
           const emails = extractEmailsFromText(desc, { excludeEmails: params.excludeEmails });
           const sal =
             item.salaryRange?.min || item.salaryRange?.max
@@ -410,7 +411,7 @@ export async function crawlPublicAtsBoards(params: {
           const title = String(item.title ?? '').trim();
           const jobUrl = String(item.jobUrl ?? '').trim();
           if (!title || !jobUrl) continue;
-          const desc = String(item.descriptionPlain ?? '').slice(0, 1500);
+          const desc = String(item.descriptionPlain ?? '').slice(0, 12_000);
           const emails = extractEmailsFromText(desc, { excludeEmails: params.excludeEmails });
           const built = scoreAndBuildJob(
             {
@@ -497,13 +498,13 @@ export async function fetchPublicJobFeeds(params: {
 
         const itemRes = await fetchFn(
           `https://hn.algolia.com/api/v1/items/${encodeURIComponent(thread.objectID)}`,
-          { signal: AbortSignal.timeout(12_000) },
+          { signal: AbortSignal.timeout(25_000) },
         );
         if (!itemRes.ok) throw new Error(`HN thread HTTP ${itemRes.status}`);
         const threadJson = (await itemRes.json()) as {
           children?: Array<{ id?: number; text?: string; created_at?: string }>;
         };
-        for (const comment of (threadJson.children ?? []).slice(0, maxPerFeed * 2)) {
+        for (const comment of threadJson.children ?? []) {
           if (jobs.length >= maxPerFeed) break;
           const clean = stripHtml(String(comment.text ?? ''));
           if (clean.length < 40) continue;
@@ -521,7 +522,7 @@ export async function fetchPublicJobFeeds(params: {
               location,
               salary: '',
               jobUrl: `https://news.ycombinator.com/item?id=${comment.id ?? thread.objectID}`,
-              description: clean.slice(0, 1500),
+              description: clean.slice(0, 12_000),
               emails,
               postedAt: comment.created_at ? new Date(comment.created_at).toISOString() : null,
             },
@@ -552,7 +553,7 @@ export async function fetchPublicJobFeeds(params: {
         let added = 0;
         for (const item of (json.data ?? [])) {
           if (added >= maxPerFeed) break;
-          const desc = stripHtml(String(item.description ?? '')).slice(0, 1500);
+          const desc = stripHtml(String(item.description ?? '')).slice(0, 12_000);
           const built = scoreAndBuildJob(
             {
               platform: 'company_ats',
@@ -596,7 +597,7 @@ export async function fetchPublicJobFeeds(params: {
         let added = 0;
         for (const item of (json.jobs ?? [])) {
           if (added >= maxPerFeed) break;
-          const desc = stripHtml(String(item.description ?? '')).slice(0, 1500);
+          const desc = stripHtml(String(item.description ?? '')).slice(0, 12_000);
           const built = scoreAndBuildJob(
             {
               platform: 'company_ats',
@@ -638,7 +639,7 @@ export async function fetchPublicJobFeeds(params: {
         let added = 0;
         for (const item of (Array.isArray(json) ? json : []).slice(1)) {
           if (added >= maxPerFeed) break;
-          const desc = stripHtml(String(item.description ?? '')).slice(0, 1500);
+          const desc = stripHtml(String(item.description ?? '')).slice(0, 12_000);
           const sal =
             item.salary_min || item.salary_max
               ? `$${item.salary_min ?? ''}-$${item.salary_max ?? ''}`
@@ -811,6 +812,30 @@ const JOB_ALERT_SENDER_RE =
 const JOB_ALERT_URL_RE =
   /https?:\/\/(?:www\.)?(?:linkedin\.com\/(?:comm\/)?jobs\/view\/\d+[^\s"'<>]*|naukri\.com\/job-listings-[^\s"'<>]+|in\.indeed\.com\/viewjob\?[^\s"'<>]+|wellfound\.com\/jobs\/[^\s"'<>]+|instahyre\.com\/job-[^\s"'<>]+|cutshort\.io\/job\/[^\s"'<>]+|boards\.greenhouse\.io\/[^\s"'<>]+\/jobs\/\d+[^\s"'<>]*|jobs\.lever\.co\/[^\s"'<>]+|jobs\.ashbyhq\.com\/[^\s"'<>]+)/gi;
 
+/**
+ * Alert emails list each job as a few lines (title, company, place) followed by its link.
+ * Without this, every link in the email would get the title of the first job.
+ */
+function readAlertRows(text: string): Map<string, { title: string; company: string; location: string }> {
+  const rows = new Map<string, { title: string; company: string; location: string }>();
+  let block: string[] = [];
+  for (const raw of text.split('\n')) {
+    const line = raw.trim();
+    const urls = Array.from(line.matchAll(JOB_ALERT_URL_RE)).map((m) => m[0].replace(/[),.;]+$/, ''));
+    if (urls.length === 0) {
+      if (!line || /^[-=_*\s]{5,}$/.test(line)) block = [];
+      else if (!/https?:\/\//i.test(line)) block.push(line);
+      continue;
+    }
+    const [title, company, location] = block.map((l) => l.replace(/\s*[·|]\s*$/, ''));
+    if (title && company && title.length <= 120 && company.length <= 100) {
+      for (const url of urls) rows.set(url, { title, company, location: (location ?? '').slice(0, 100) });
+    }
+    block = [];
+  }
+  return rows;
+}
+
 export function parseJobAlertEmails(params: {
   messages: Array<{ from: string; subject: string; textPreview: string; date: Date }>;
   profile: CandidateProfile;
@@ -818,6 +843,8 @@ export function parseJobAlertEmails(params: {
   maxJobAgeDays?: number;
   minExpectedInrLpa?: number;
   minExpectedUsdAnnual?: number;
+  minMatchScore?: number;
+  existingApplications?: ExistingApplicationRef[];
 }): { jobs: DiscoveredJobItem[]; directEmails: ExtractedOutreachLead[] } {
   const seenUrls = new Set<string>();
   const jobs: DiscoveredJobItem[] = [];
@@ -862,6 +889,7 @@ export function parseJobAlertEmails(params: {
       });
     }
 
+    const named = readAlertRows(msg.textPreview);
     for (const url of urls) {
       if (seenUrls.has(url)) continue;
       seenUrls.add(url);
@@ -878,18 +906,20 @@ export function parseJobAlertEmails(params: {
                 : url.includes('cutshort')
                   ? 'cutshort'
                   : 'company_ats';
-      const title = inferRoleFromText(combined) || msg.subject.replace(/^job alert:\s*/i, '').slice(0, 100);
-      const company = inferCompanyFromText(combined, '');
+      const row = named.get(url);
+      const title =
+        row?.title || inferRoleFromText(combined) || msg.subject.replace(/^job alert:\s*/i, '').slice(0, 100);
+      const company = row ? row.company : inferCompanyFromText(combined, '');
       const built = scoreAndBuildJob(
         {
           platform,
           sourceName: 'job_alert_email',
           title: title || 'New Job Opening',
           company,
-          location: inferLocationFromText(combined),
+          location: row ? row.location : inferLocationFromText(combined),
           salary: '',
           jobUrl: url,
-          description: msg.textPreview.slice(0, 900),
+          description: row ? '' : msg.textPreview.slice(0, 900),
           emails: [],
           postedAt: Number.isNaN(msg.date.getTime()) ? null : msg.date.toISOString(),
         },
@@ -898,9 +928,16 @@ export function parseJobAlertEmails(params: {
           maxJobAgeDays: params.maxJobAgeDays,
           minExpectedInrLpa: params.minExpectedInrLpa,
           minExpectedUsdAnnual: params.minExpectedUsdAnnual,
+          minMatchScore: params.minMatchScore,
+          existingApplications: params.existingApplications,
         },
       );
-      if (built) jobs.push(built);
+      if (!built) continue;
+      if (!row && urls.length > 1) {
+        built.fitVerdict = 'not_sure';
+        built.fitReason = 'The alert email does not say which job this link is. Open it to see.';
+      }
+      jobs.push(built);
     }
   }
 

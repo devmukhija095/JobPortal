@@ -10,7 +10,6 @@ import {
   type MailTransportFactory,
 } from './email-outreach.service.js';
 import {
-  checkSalaryGuardrail,
   parseSalaryEstimate,
   verifyEmailPreflight,
   type MxResolver,
@@ -134,7 +133,10 @@ export async function sendOutreachBatch(params: {
   user: AuthUser;
   transportFactory: MailTransportFactory;
   itemIds?: string[];
+  /** True when the app picked `itemIds` itself, so its drafts still need the fit check. */
+  pickedByApp?: boolean;
   allowAutoDrafts?: boolean;
+  /** Defaults to the person's own minimum match setting. */
   minMatchScore?: number;
   skipDelay?: boolean;
   mxResolver?: MxResolver;
@@ -227,10 +229,7 @@ export async function sendOutreachBatch(params: {
   const appliedCompanies: ReportAppliedCompany[] = [];
   const notAppliedItems: ReportNotAppliedItem[] = [];
 
-  const minScore =
-    typeof params.minMatchScore === 'number' && params.minMatchScore > 0
-      ? params.minMatchScore
-      : 0;
+  const minScore = Math.max(0, params.minMatchScore ?? settings.minMatchScore ?? 0);
 
   try {
     for (let i = 0; i < candidates.length; i++) {
@@ -255,8 +254,11 @@ export async function sendOutreachBatch(params: {
         continue;
       }
 
+      // Approving or picking an email is the person's decision and is never overruled here.
+      // Only drafts that the app chose by itself have to pass the fit check.
+      const chosenByPerson = item.status === 'approved' || Boolean(idFilter && !params.pickedByApp);
       let pendingNotSureReason = '';
-      if (!idFilter) {
+      if (!chosenByPerson) {
         const storedScore = Number(item.matchScore ?? 0) || 0;
         const fit = evaluateJobFit({
           profile,
@@ -293,48 +295,6 @@ export async function sendOutreachBatch(params: {
         }
         if (fit.verdict === 'not_sure') {
           pendingNotSureReason = fit.reason;
-        }
-      } else if (minScore > 0 && (item.matchScore ?? 0) > 0 && (item.matchScore ?? 0) < minScore) {
-        const reason = `Skipped by min match filter (${item.matchScore}% < ${minScore}%).`;
-        await params.store.updateEmailOutreachItem(params.user.id, item.id, {
-          status: 'skipped',
-          errorMessage: reason,
-        });
-        skipped++;
-        notAppliedItems.push({
-          company: item.company || 'Unknown',
-          role: item.role,
-          location: item.location ?? '',
-          email: item.recipientEmail,
-          phone: item.contactPhone ?? '',
-          status: 'low_match',
-          reason,
-        });
-        continue;
-      }
-
-      if (settings.minExpectedInrLpa > 0 || settings.minExpectedUsdAnnual > 0) {
-        const salCheck = checkSalaryGuardrail({
-          text: `${item.role} ${item.sourceSnippet}`,
-          minExpectedInrLpa: settings.minExpectedInrLpa,
-          minExpectedUsdAnnual: settings.minExpectedUsdAnnual,
-        });
-        if (!salCheck.allowed) {
-          await params.store.updateEmailOutreachItem(params.user.id, item.id, {
-            status: 'skipped',
-            errorMessage: salCheck.reason,
-          });
-          skipped++;
-          notAppliedItems.push({
-            company: item.company || 'Unknown',
-            role: item.role,
-            location: item.location ?? '',
-            email: item.recipientEmail,
-            phone: item.contactPhone ?? '',
-            status: 'low_salary',
-            reason: salCheck.reason,
-          });
-          continue;
         }
       }
 

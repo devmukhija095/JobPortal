@@ -10,7 +10,7 @@ import { isSafePublicHttpUrl } from '../services/discovery.service.js';
 import { getStartOfUtcDayIso } from '../services/email-outreach.service.js';
 import { inferImapFromSmtpHost } from '../services/imap-sync.service.js';
 import { computeJobMatchScore } from '../services/match-score.service.js';
-import { recomputeSavedInterviewTime } from '../services/reply-intelligence.service.js';
+import { extractInterviewTime, recomputeSavedInterviewTime } from '../services/reply-intelligence.service.js';
 import { listActiveSiteBackoffs } from '../services/site-backoff.service.js';
 import {
   RunAutomationSchema,
@@ -45,6 +45,7 @@ export interface DashboardApplicationEntry {
   interviewAt?: string | null;
   interviewTimeSure?: boolean;
   interviewTimeHint?: string;
+  interviewSource?: 'auto' | 'user';
   followUpCount?: number;
   lastFollowUpAt?: string | null;
   resumeVariantId?: string;
@@ -162,8 +163,18 @@ async function buildDashboardSummary(
     }
 
     const refDate = item.repliedAt ? new Date(item.repliedAt) : new Date(item.updatedAt || Date.now());
-    const recomputed =
-      item.replyStatus === 'replied' && item.replySnippet
+    // Times saved before the source was tracked could be guesses, so those are read again.
+    const recomputed = item.interviewSource
+      ? {
+          interviewAt: item.interviewAt ?? null,
+          sure: Boolean(item.interviewAt) && item.interviewSource !== 'auto_unsure',
+          // "15 January" when the reply gave a day but no time.
+          matchedText:
+            !item.interviewAt && item.interviewSource === 'auto'
+              ? extractInterviewTime(item.replySnippet, refDate, tz).matchedText
+              : '',
+        }
+      : item.replyStatus === 'replied' && item.replySnippet
         ? recomputeSavedInterviewTime({
             replySnippet: item.replySnippet,
             existingInterviewAt: item.interviewAt ?? null,
@@ -199,6 +210,7 @@ async function buildDashboardSummary(
       interviewAt: recomputed.interviewAt,
       interviewTimeSure: recomputed.sure,
       interviewTimeHint: recomputed.matchedText,
+      interviewSource: item.interviewSource === 'user' ? 'user' : 'auto',
       followUpCount: item.followUpCount ?? 0,
       lastFollowUpAt: item.lastFollowUpAt ?? null,
       resumeVariantId: item.resumeVariantId ?? '',

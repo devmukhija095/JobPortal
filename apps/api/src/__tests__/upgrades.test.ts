@@ -266,6 +266,7 @@ test('end-to-end upgrades: minMatchScore filter, IMAP reply/bounce sync, and lea
         digestRecipientEmail: 'alerts@example.com',
         imapSyncEnabled: true,
         minMatchScore: 50,
+        sendMode: 'auto',
       },
     });
 
@@ -303,7 +304,7 @@ test('end-to-end upgrades: minMatchScore filter, IMAP reply/bounce sync, and lea
       phoneLeads: [],
     });
 
-    // Scan first, explicitly approve drafted items, then apply (review-first never sends unapproved drafts)
+    // Scan first, then apply. In "send for me" mode only drafts that pass the match filter go out.
     const scanRes = await app.inject({
       method: 'POST',
       url: '/api/automation/run',
@@ -312,12 +313,8 @@ test('end-to-end upgrades: minMatchScore filter, IMAP reply/bounce sync, and lea
     });
     assert.equal(scanRes.statusCode, 200);
     assert.equal(sentMessages.length, 0);
-    const u = (await store.verifyToken(token))!;
-    for (const item of await store.listEmailOutreachItems(u.id)) {
-      await store.updateEmailOutreachItem(u.id, item.id, { status: 'approved' });
-    }
 
-    // Apply approved items -> should send ReactShop and skip ColdCall (low_match)
+    // Apply drafts -> should send ReactShop and skip ColdCall (low_match)
     const runRes = await app.inject({
       method: 'POST',
       url: '/api/automation/run',

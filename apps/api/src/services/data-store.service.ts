@@ -2466,6 +2466,7 @@ export class DataStoreService {
         | 'suggestedReply'
         | 'meetingUrl'
         | 'interviewAt'
+        | 'interviewSource'
         | 'followUpCount'
         | 'lastFollowUpAt'
         | 'resumeVariantId'
@@ -2507,6 +2508,7 @@ export class DataStoreService {
       if (patch.suggestedReply !== undefined) updates.suggested_reply = patch.suggestedReply;
       if (patch.meetingUrl !== undefined) updates.meeting_url = patch.meetingUrl;
       if (patch.interviewAt !== undefined) updates.interview_at = patch.interviewAt;
+      if (patch.interviewSource !== undefined) updates.interview_source = patch.interviewSource;
       if (patch.followUpCount !== undefined) updates.follow_up_count = patch.followUpCount;
       if (patch.lastFollowUpAt !== undefined) updates.last_follow_up_at = patch.lastFollowUpAt;
       if (patch.resumeVariantId !== undefined) updates.resume_variant_id = patch.resumeVariantId;
@@ -2521,13 +2523,20 @@ export class DataStoreService {
         updates.match_reasons = normalizeStringArray(patch.matchReasons);
       }
       if (patch.sentAt !== undefined) updates.sent_at = patch.sentAt;
-      const { data } = await sb
-        .from('email_outreach_items')
-        .update(updates)
-        .eq('user_id', userId)
-        .eq('id', id)
-        .select('*')
-        .maybeSingle();
+      const save = () =>
+        sb
+          .from('email_outreach_items')
+          .update(updates)
+          .eq('user_id', userId)
+          .eq('id', id)
+          .select('*')
+          .maybeSingle();
+      let { data, error } = await save();
+      if (error && 'interview_source' in updates && /interview_source/.test(error.message)) {
+        // Migration 0012 has not been run yet: still save the reply itself.
+        delete updates.interview_source;
+        ({ data, error } = await save());
+      }
       return data ? mapEmailOutreachItemRow(data as Record<string, unknown>) : null;
     }
 
@@ -2556,6 +2565,7 @@ export class DataStoreService {
       if (patch.suggestedReply !== undefined) item.suggestedReply = patch.suggestedReply;
       if (patch.meetingUrl !== undefined) item.meetingUrl = patch.meetingUrl;
       if (patch.interviewAt !== undefined) item.interviewAt = patch.interviewAt;
+      if (patch.interviewSource !== undefined) item.interviewSource = patch.interviewSource;
       if (patch.followUpCount !== undefined) item.followUpCount = patch.followUpCount;
       if (patch.lastFollowUpAt !== undefined) item.lastFollowUpAt = patch.lastFollowUpAt;
       if (patch.resumeVariantId !== undefined) item.resumeVariantId = patch.resumeVariantId;

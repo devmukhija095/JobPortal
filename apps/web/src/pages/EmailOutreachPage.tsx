@@ -25,6 +25,7 @@ import { AtsFeedsCard } from '../components/OutreachDiscoveryCards';
 import {
   cleanCompanyDisplay,
   cleanRoleDisplay,
+  describeSendResult,
   formatWhatsAppHref,
   getCompanyMonogram,
 } from '../lib/ui-format';
@@ -473,9 +474,7 @@ export function EmailOutreachPage({
       } else {
         setNotice({
           kind: summary.failed > 0 || summary.limitReached ? 'warning' : 'success',
-          text: `Sent ${summary.sent}, failed ${summary.failed}, skipped ${summary.skipped} duplicate(s).${
-            summary.limitReached ? ' Daily cap reached.' : ''
-          }`,
+          text: describeSendResult(summary),
         });
       }
     } catch (err) {

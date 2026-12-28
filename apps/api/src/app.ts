@@ -87,6 +87,8 @@ export async function buildApp(options: BuildAppOptions = {}): Promise<{
     now: options.now,
   });
 
+  agent.onHumanCheckDone = (user, platform) => scheduler.resumeSiteSearch(user, platform);
+
   await app.register(websocket);
 
   await app.register(cors, {
@@ -112,7 +114,10 @@ export async function buildApp(options: BuildAppOptions = {}): Promise<{
   registerHealthRoutes(app, store);
   registerAuthRoutes(app, store);
   registerProfileRoutes(app, store);
-  registerPlatformRoutes(app, store, runner, { now: options.now });
+  registerPlatformRoutes(app, store, runner, {
+    now: options.now,
+    resumeSiteSearch: (user, platform) => scheduler.resumeSiteSearch(user, platform),
+  });
   registerJobRoutes(app, store);
   registerAgentRoutes(app, store, agent);
   registerOutreachRoutes(app, store, agent, {

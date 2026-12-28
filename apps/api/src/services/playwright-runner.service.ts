@@ -10,7 +10,10 @@ import type {
   PlatformName,
 } from '../types.js';
 import type { DataStoreService, PortalStorageState } from './data-store.service.js';
-import { executeSharedPortalSearch, type SearchBlockReason } from './job-search.service.js';
+import { loadExistingApplications } from './found-jobs.js';
+import type { JobFitVerdict } from './job-fit.service.js';
+import {
+  profileForSearch, executeSharedPortalSearch, type SearchBlockReason } from './job-search.service.js';
 import { getPlatformAdapter } from './platform-registry.js';
 
 interface LoginBrowserSession {
@@ -33,6 +36,9 @@ export interface SearchJobsResult {
     recruiterContact: string;
     jobUrl: string;
     externalId: string;
+    snippet?: string;
+    fitVerdict?: JobFitVerdict;
+    fitReason?: string;
   }>;
 }
 
@@ -159,10 +165,10 @@ export class PlaywrightRunnerService {
     const page = await context.newPage();
 
     try {
-      const [profile, settings, existingJobs] = await Promise.all([
+      const [profile, settings, existingApplications] = await Promise.all([
         this.store.getProfile(user),
         this.store.getEmailOutreachSettingsView(user.id, user.email),
-        this.store.listJobs(user),
+        loadExistingApplications(this.store, user),
       ]);
       const result = await executeSharedPortalSearch({
         page,
@@ -170,11 +176,10 @@ export class PlaywrightRunnerService {
         query,
         location,
         maxResults,
-        profile,
-        existingApplications: existingJobs
-          .filter((j) => j.status === 'applied' || j.status === 'needs_confirmation')
-          .map((j) => ({ jobUrl: j.jobUrl, company: j.company, title: j.title })),
-        minMatchScore: settings.minMatchScore,
+        // Typed by the person: checked against what they typed, and no minimum score.
+        profile: profileForSearch(profile, query, location),
+        existingApplications,
+        minMatchScore: 0,
         minExpectedInrLpa: settings.minExpectedInrLpa,
         minExpectedUsdAnnual: settings.minExpectedUsdAnnual,
         maxJobAgeDays: settings.maxJobAgeDays,
@@ -197,6 +202,9 @@ export class PlaywrightRunnerService {
           recruiterContact: item.recruiterContact ?? '',
           jobUrl: item.jobUrl,
           externalId: item.externalId ?? '',
+          snippet: item.snippet,
+          fitVerdict: item.fitVerdict,
+          fitReason: item.fitReason,
         })),
       };
     } finally {

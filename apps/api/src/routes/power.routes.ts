@@ -12,6 +12,7 @@ import {
 } from '../services/discovery.service.js';
 import { createNodemailerTransport, type MailTransportFactory } from '../services/email-outreach.service.js';
 import { verifyEmailPreflight, type MxResolver } from '../services/email-safety.service.js';
+import { fitToSave, loadExistingApplications } from '../services/found-jobs.js';
 import { syncJobAlertEmails, type ImapClientFactory } from '../services/imap-sync.service.js';
 import { draftAndStoreLeads, runFollowUpBatch } from '../services/outreach-runner.js';
 
@@ -235,6 +236,7 @@ export function registerPowerRoutes(
       minExpectedInrLpa: settings.minExpectedInrLpa,
       minExpectedUsdAnnual: settings.minExpectedUsdAnnual,
       minMatchScore: settings.minMatchScore,
+      existingApplications: await loadExistingApplications(store, req.authUser!),
       fetchFn: options.fetchFn,
     });
 
@@ -249,10 +251,7 @@ export function registerPowerRoutes(
           location: j.location,
           salary: j.salary,
           jobUrl: j.jobUrl,
-          description: j.fitVerdict
-            ? `[Fit: ${j.fitVerdict}${j.fitReason ? ` — ${j.fitReason}` : ''}]\n${j.description}`
-            : j.description,
-          status: 'queued' as const,
+          ...fitToSave(j, j.description),
         })),
       );
       savedJobsCount = saved.length;
@@ -308,6 +307,7 @@ export function registerPowerRoutes(
       minExpectedInrLpa: settings.minExpectedInrLpa,
       minExpectedUsdAnnual: settings.minExpectedUsdAnnual,
       minMatchScore: settings.minMatchScore,
+      existingApplications: await loadExistingApplications(store, req.authUser!),
       fetchFn: options.fetchFn,
     });
 
@@ -322,10 +322,7 @@ export function registerPowerRoutes(
           location: j.location,
           salary: j.salary,
           jobUrl: j.jobUrl,
-          description: j.fitVerdict
-            ? `[Fit: ${j.fitVerdict}${j.fitReason ? ` — ${j.fitReason}` : ''}]\n${j.description}`
-            : j.description,
-          status: 'queued' as const,
+          ...fitToSave(j, j.description),
         })),
       );
       savedJobsCount = saved.length;
@@ -416,8 +413,7 @@ export function registerPowerRoutes(
           location: j.location,
           salary: j.salary,
           jobUrl: j.jobUrl,
-          description: j.description,
-          status: 'queued' as const,
+          ...fitToSave(j, j.description),
         })),
       );
       savedJobsCount = saved.length;

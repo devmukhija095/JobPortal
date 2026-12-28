@@ -174,6 +174,11 @@ export const api = {
       { method: 'POST' },
     ),
 
+  resumeSiteSearch: (platform: PlatformName) =>
+    request<{ resumed: boolean; platforms: PlatformSummary[] }>(`/api/platforms/${platform}/resume-search`, {
+      method: 'POST',
+    }),
+
   clearSiteBackoff: (platform: PlatformName) =>
     request<{ cleared: boolean; platforms: PlatformSummary[] }>(
       `/api/platforms/${platform}/clear-backoff`,
@@ -202,6 +207,7 @@ export const api = {
       droppedCount?: number;
       foundCount: number;
       importedCount: number;
+      toCheckCount?: number;
     }>(`/api/platforms/${platform}/search-jobs`, {
       method: 'POST',
       body: JSON.stringify(payload),
@@ -605,6 +611,12 @@ export const api = {
     request<{ item: EmailOutreachItem }>(`/api/outreach/items/${encodeURIComponent(id)}`, {
       method: 'PATCH',
       body: JSON.stringify(payload),
+    }),
+
+  outreachSetInterview: (id: string, localTime: string) =>
+    request<{ item: EmailOutreachItem }>(`/api/outreach/items/${encodeURIComponent(id)}/interview`, {
+      method: 'PUT',
+      body: JSON.stringify({ localTime }),
     }),
 
   outreachDeleteItem: (id: string) =>

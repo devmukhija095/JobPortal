@@ -1,4 +1,6 @@
 import type { FastifyInstance } from 'fastify';
+import { fitToSave } from '../services/found-jobs.js';
+import type { AuthUser, JobOpening, PlatformName } from '../types.js';
 import { z } from 'zod';
 import { createAuthGuard } from '../middleware/auth.middleware.js';
 import type { DataStoreService } from '../services/data-store.service.js';
@@ -59,7 +61,11 @@ export function registerPlatformRoutes(
   app: FastifyInstance,
   store: DataStoreService,
   runner: PlaywrightRunnerService,
-  options: { now?: () => Date } = {},
+  options: {
+    now?: () => Date;
+    /** Searches a site again after its human check is done. False when that site was not waiting. */
+    resumeSiteSearch?: (user: AuthUser, platform: PlatformName) => Promise<boolean>;
+  } = {},
 ): void {
   const requireAuth = createAuthGuard(store);
   const now = () => options.now?.() ?? new Date();
@@ -87,6 +93,21 @@ export function registerPlatformRoutes(
       listActiveSiteBackoffs(store, req.authUser!.id, now()),
     ]);
     return { cleared: true, platforms: serializePlatformSummary(connections, jobs, backoffs) };
+  });
+
+  app.post('/api/platforms/:platform/resume-search', { preHandler: [requireAuth] }, async (req, reply) => {
+    const parsedPlatform = PlatformSchema.safeParse((req.params as { platform?: string }).platform);
+    if (!parsedPlatform.success) {
+      return reply.code(400).send({ error: `Unsupported platform. Supported: ${PLATFORM_IDS.join(', ')}.` });
+    }
+    const user = req.authUser!;
+    const resumed = (await options.resumeSiteSearch?.(user, parsedPlatform.data)) ?? false;
+    const [connections, jobs, backoffs] = await Promise.all([
+      store.getPlatforms(user),
+      store.listJobs(user),
+      listActiveSiteBackoffs(store, user.id, now()),
+    ]);
+    return { resumed, platforms: serializePlatformSummary(connections, jobs, backoffs) };
   });
 
   app.post('/api/platforms/:platform/select', { preHandler: [requireAuth] }, async (req, reply) => {
@@ -164,11 +185,14 @@ export function registerPlatformRoutes(
 
     try {
       const result = await runner.searchPortalJobs(req.authUser!, parsedPlatform.data, parsedBody.data);
-      let imported: unknown[] = [];
+      let imported: JobOpening[] = [];
       if (!result.blocked && result.jobs.length > 0 && parsedBody.data.autoQueue !== false) {
         imported = await store.createJobs(
           req.authUser!,
-          result.jobs.map((j) => ({ ...j, status: 'queued' as const })),
+          result.jobs.map(({ snippet, fitVerdict, fitReason, ...j }) => ({
+            ...j,
+            ...fitToSave({ fitVerdict, fitReason }, snippet),
+          })),
         );
       }
       return {
@@ -177,6 +201,7 @@ export function registerPlatformRoutes(
         droppedCount: result.droppedCount ?? 0,
         foundCount: result.jobs.length,
         importedCount: imported.length,
+        toCheckCount: imported.filter((j) => j.status === 'saved').length,
         jobs: result.jobs,
       };
     } catch (err) {

@@ -100,6 +100,8 @@ export interface SiteBackoffEntry {
   hits: number;
   message: string;
   expiresAt: string;
+  /** The page that asked for the human check. */
+  url?: string;
 }
 
 export interface PlatformSummary {
@@ -435,6 +437,7 @@ export interface EmailOutreachItem {
   interviewAt?: string | null;
   interviewTimeSure?: boolean;
   interviewTimeHint?: string;
+  interviewSource?: 'auto' | 'user';
   followUpCount?: number;
   lastFollowUpAt?: string | null;
   resumeVariantId?: string;
@@ -539,6 +542,7 @@ export interface DashboardApplicationEntry {
   interviewAt?: string | null;
   interviewTimeSure?: boolean;
   interviewTimeHint?: string;
+  interviewSource?: 'auto' | 'user';
   followUpCount?: number;
   lastFollowUpAt?: string | null;
   resumeVariantId?: string;
@@ -651,6 +655,7 @@ export interface EmailOutreachSendSummary {
   failed: number;
   skipped: number;
   awaitingApproval?: number;
+  notAppliedItems?: ReportNotAppliedItem[];
   limitReached: boolean;
   sentToday: number;
   dailyLimit: number;

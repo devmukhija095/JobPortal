@@ -12,7 +12,13 @@ import {
   X,
 } from 'lucide-react';
 import { useEffect, useState } from 'react';
-import { cleanCompanyDisplay, cleanRoleDisplay, formatWhatsAppHref } from '../lib/ui-format';
+import { api } from '../api/client';
+import {
+  cleanCompanyDisplay,
+  cleanRoleDisplay,
+  formatWhatsAppHref,
+  toLocalDateTimeValue,
+} from '../lib/ui-format';
 import type { DashboardApplicationEntry } from '../types';
 import { StatusChip } from '../ui/StatusChip';
 
@@ -20,6 +26,114 @@ interface ApplicationDetailDrawerProps {
   entry: DashboardApplicationEntry | null;
   timeZone: string;
   onClose: () => void;
+  onInterviewSaved?: (entry: DashboardApplicationEntry) => void;
+}
+
+/** Shows the interview time and lets the person type the right one. */
+function InterviewTime({
+  entry,
+  timeZone,
+  onSaved,
+}: {
+  entry: DashboardApplicationEntry;
+  timeZone: string;
+  onSaved?: (entry: DashboardApplicationEntry) => void;
+}) {
+  const [editing, setEditing] = useState(false);
+  const [value, setValue] = useState('');
+  const [saving, setSaving] = useState(false);
+  const [error, setError] = useState('');
+
+  const save = async (localTime: string) => {
+    setSaving(true);
+    setError('');
+    try {
+      const { item } = await api.outreachSetInterview(entry.id, localTime);
+      setEditing(false);
+      onSaved?.({
+        ...entry,
+        interviewAt: item.interviewAt ?? null,
+        interviewTimeSure: Boolean(item.interviewAt),
+        interviewTimeHint: '',
+        interviewSource: 'user',
+      });
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'The time could not be saved. Try again.');
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  if (editing) {
+    return (
+      <form
+        className="mt-2 space-y-2"
+        onSubmit={(e) => {
+          e.preventDefault();
+          if (value) void save(value);
+        }}
+      >
+        <label className="block text-xs font-semibold text-ink">
+          Interview date and time ({timeZone})
+          <input
+            type="datetime-local"
+            value={value}
+            onChange={(e) => setValue(e.target.value)}
+            className="ap-field mt-1 w-full"
+            required
+            autoFocus
+          />
+        </label>
+        {error && (
+          <p role="alert" className="text-xs font-medium text-bad-ink">
+            {error}
+          </p>
+        )}
+        <div className="flex flex-wrap gap-2">
+          <button type="submit" disabled={saving || !value} className="ap-btn ap-btn-primary ap-btn-sm">
+            {saving ? 'Saving…' : 'Save time'}
+          </button>
+          <button type="button" disabled={saving} onClick={() => setEditing(false)} className="ap-btn ap-btn-secondary ap-btn-sm">
+            Cancel
+          </button>
+          {entry.interviewAt && (
+            <button type="button" disabled={saving} onClick={() => void save('')} className="ap-btn ap-btn-secondary ap-btn-sm">
+              No interview
+            </button>
+          )}
+        </div>
+      </form>
+    );
+  }
+
+  const isUnclear = !entry.interviewAt && entry.interviewSource !== 'user' && entry.replyCategory === 'interview_invite';
+  return (
+    <div className="mt-2 flex flex-wrap items-center gap-2 text-xs font-medium text-ink">
+      {entry.interviewAt ? (
+        <span>Interview time: {formatTimestamp(entry.interviewAt, timeZone)}</span>
+      ) : isUnclear ? (
+        <span className="font-semibold text-need-ink">
+          {entry.interviewTimeHint ? `Interview on ${entry.interviewTimeHint}, time not given` : 'Interview date not clear'}
+        </span>
+      ) : null}
+      {entry.interviewAt && entry.interviewTimeSure === false && (
+        <span className="rounded-full bg-need px-2 py-0.5 text-xs font-semibold text-need-ink">
+          Please check this time
+        </span>
+      )}
+      <button
+        type="button"
+        onClick={() => {
+          setValue(toLocalDateTimeValue(entry.interviewAt, timeZone));
+          setError('');
+          setEditing(true);
+        }}
+        className="ap-btn ap-btn-secondary ap-btn-sm"
+      >
+        {entry.interviewAt ? 'Change time' : 'Add interview time'}
+      </button>
+    </div>
+  );
 }
 
 function formatTimestamp(iso: string, timeZone: string): string {
@@ -43,6 +157,7 @@ export function ApplicationDetailDrawer({
   entry,
   timeZone,
   onClose,
+  onInterviewSaved,
 }: ApplicationDetailDrawerProps) {
   const [copied, setCopied] = useState<string | null>(null);
 
@@ -269,20 +384,9 @@ export function ApplicationDetailDrawer({
                     : 'Recruiter reply'}
               </div>
               <p className="mt-1 leading-relaxed">{entry.replySnippet}</p>
-              {entry.interviewAt ? (
-                <div className="mt-1.5 text-xs font-medium text-ink">
-                  Interview time: {formatTimestamp(entry.interviewAt, timeZone)}
-                  {entry.interviewTimeSure === false && (
-                    <span className="ml-1.5 rounded-full bg-need px-2 py-0.5 text-xs font-semibold text-need-ink">
-                      Please check this time
-                    </span>
-                  )}
-                </div>
-              ) : entry.replyCategory === 'interview_invite' ? (
-                <div className="mt-1.5 text-xs font-semibold text-need-ink">
-                  Date not clear
-                </div>
-              ) : null}
+              {entry.channel === 'email' && entry.replyStatus === 'replied' && (
+                <InterviewTime key={entry.id} entry={entry} timeZone={timeZone} onSaved={onInterviewSaved} />
+              )}
               {entry.meetingUrl && (
                 <a
                   href={entry.meetingUrl}

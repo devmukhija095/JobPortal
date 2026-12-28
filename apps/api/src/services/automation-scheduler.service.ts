@@ -12,6 +12,8 @@ import {
   type MailTransportFactory,
 } from './email-outreach.service.js';
 import { type MxResolver } from './email-safety.service.js';
+import { fitToSave, loadExistingApplications } from './found-jobs.js';
+import { profileForSearch } from './job-search.service.js';
 import {
   syncJobAlertEmails,
   syncUserImapReplies,
@@ -197,6 +199,10 @@ export class AutomationSchedulerService {
   private readonly nowFn: () => Date;
   readonly instanceId: string;
 
+  private readonly sitesToSearch = new Map<string, Set<PlatformName>>();
+  private readonly backgroundRuns = new Set<Promise<void>>();
+  private stopped = false;
+
   constructor(
     private readonly store: DataStoreService,
     private readonly agent: BrowserAgentService,
@@ -238,6 +244,7 @@ export class AutomationSchedulerService {
 
   start(intervalMs = 60_000): void {
     if (this.timer) return;
+    this.stopped = false;
     this.timer = setInterval(() => {
       void this.tick();
     }, intervalMs);
@@ -249,10 +256,42 @@ export class AutomationSchedulerService {
   }
 
   stop(): void {
+    this.stopped = true;
     if (this.timer) {
       clearInterval(this.timer);
       this.timer = null;
     }
+  }
+
+  /**
+   * The person finished a human check: search that one site again by itself. During another run it
+   * waits and starts right after. False when the site was not waiting for a check.
+   */
+  async resumeSiteSearch(user: AuthUser, platform: PlatformName): Promise<boolean> {
+    if (!(await getActiveSiteBackoff(this.store, user.id, platform, this.nowFn()))) return false;
+    await clearSiteBackoff(this.store, user.id, platform);
+    const waiting = this.sitesToSearch.get(user.id) ?? new Set<PlatformName>();
+    waiting.add(platform);
+    this.sitesToSearch.set(user.id, waiting);
+    this.searchWaitingSites(user);
+    return true;
+  }
+
+  private searchWaitingSites(user: AuthUser): void {
+    if (this.stopped || this.inFlightUsers.has(user.id)) return;
+    const waiting = this.sitesToSearch.get(user.id);
+    if (!waiting?.size) return;
+    this.sitesToSearch.delete(user.id);
+    const run = this.runScanPhase(user, { triggerType: 'manual_scan', onlySites: [...waiting] })
+      .then(() => undefined)
+      .catch((err) => console.error('[ApplyPilot scheduler] search after a human check failed:', err))
+      .finally(() => this.backgroundRuns.delete(run));
+    this.backgroundRuns.add(run);
+  }
+
+  /** Resolves when no search started by itself is running any more. */
+  async whenIdle(): Promise<void> {
+    while (this.backgroundRuns.size > 0) await Promise.all(this.backgroundRuns);
   }
 
   isUserRunning(userId: string): boolean {
@@ -304,26 +343,17 @@ export class AutomationSchedulerService {
     user: AuthUser,
     settings: EmailOutreachSettingsView,
     dateKey: string,
+    onlySites?: PlatformName[],
   ): Promise<ScanPhaseInternalResult> {
     const profile = await this.store.getProfile(user);
     const keywords = buildScanKeywords(settings, profile);
-    const platforms =
-      settings.automationPlatforms.length > 0
+    const platforms = onlySites
+      ? onlySites
+      : settings.automationPlatforms.length > 0
         ? settings.automationPlatforms
         : [...DEFAULT_AUTOMATION_PLATFORMS];
     const excludeEmails = [user.email, profile.email, settings.fromEmail].filter(Boolean);
-    const [existingJobs, existingItems] = await Promise.all([
-      this.store.listJobs(user).catch(() => []),
-      this.store.listEmailOutreachItems(user.id).catch(() => []),
-    ]);
-    const existingApplications = [
-      ...existingJobs
-        .filter((j) => j.status === 'applied' || j.status === 'needs_confirmation')
-        .map((j) => ({ jobUrl: j.jobUrl, company: j.company, title: j.title })),
-      ...existingItems
-        .filter((item) => item.status === 'sent')
-        .map((item) => ({ jobUrl: item.sourceUrl, company: item.company, title: item.role })),
-    ];
+    const existingApplications = await loadExistingApplications(this.store, user);
     const searchLocation = (profile.location || profile.preferredLocations?.[0] || '').trim();
     const fallbackRoles = (profile.preferredRoles ?? []).map((r) => r.trim()).filter(Boolean);
 
@@ -395,6 +425,7 @@ export class AutomationSchedulerService {
                   'captcha',
                   siteDetail,
                   this.nowFn(),
+                  scanResult.url,
                 );
                 const hrs = entry.hits <= 1 ? '6 hours' : '24 hours';
                 gateNotes.push(
@@ -455,19 +486,22 @@ export class AutomationSchedulerService {
 
       // Non-LinkedIn sites run the real shared job search and extract only publicly shown contact info.
       const searchRole = cleanRoleForJobSearch(keywords[0] ?? '', profile);
+      // Search words typed in Settings are followed, also when the profile has other job titles.
+      const searchProfile = profileForSearch(profile, searchRole);
+      const isOwnRole = searchProfile.preferredRoles === profile.preferredRoles;
       try {
         const searchResult = await this.agent.searchPlatformJobsForScan(user, platform, {
           query: searchRole,
           location: searchLocation,
           maxResults: 15,
           excludeEmails,
-          profile,
+          profile: searchProfile,
           existingApplications,
-          minMatchScore: settings.minMatchScore,
+          minMatchScore: isOwnRole ? settings.minMatchScore : 0,
           minExpectedInrLpa: settings.minExpectedInrLpa,
           minExpectedUsdAnnual: settings.minExpectedUsdAnnual,
           maxJobAgeDays: settings.maxJobAgeDays,
-          fallbackRoles,
+          fallbackRoles: isOwnRole ? fallbackRoles : [],
         });
 
         if (searchResult.blocked === 'login') {
@@ -492,6 +526,7 @@ export class AutomationSchedulerService {
             searchResult.blocked === 'blocked' ? 'blocked' : 'captcha',
             searchResult.message || 'Verification check required.',
             this.nowFn(),
+            searchResult.url,
           );
           const hrs = entry.hits <= 1 ? '6 hours' : '24 hours';
           gateNotes.push(
@@ -533,13 +568,7 @@ export class AutomationSchedulerService {
               recruiterContact: j.recruiterContact ?? '',
               jobUrl: j.jobUrl,
               externalId: j.externalId ?? '',
-              description: [
-                j.fitVerdict ? `[Fit: ${j.fitVerdict}${j.fitReason ? ` — ${j.fitReason}` : ''}]` : '',
-                j.snippet ?? '',
-              ]
-                .filter(Boolean)
-                .join('\n'),
-              status: 'queued' as const,
+              ...fitToSave(j, j.snippet),
             })),
           );
           siteJobsSaved = saved.length;
@@ -566,7 +595,21 @@ export class AutomationSchedulerService {
           duplicatesSkipped += phoneRes.skippedDuplicates.length;
         }
 
-        await clearSiteBackoff(this.store, user.id, platform).catch(() => undefined);
+        if (searchResult.humanCheck) {
+          // The list was read, but a job page asked for a human check: leave the site alone for now.
+          await recordSiteBackoff(
+            this.store,
+            user.id,
+            platform,
+            'captcha',
+            searchResult.humanCheck.reason,
+            this.nowFn(),
+            searchResult.humanCheck.url,
+          );
+          gateNotes.push(`${platform}: Needs you (a job page asked for a human check). Never bypassed.`);
+        } else {
+          await clearSiteBackoff(this.store, user.id, platform).catch(() => undefined);
+        }
         const foundAnything = searchResult.jobs.length > 0 || siteEmails > 0 || sitePhones > 0;
         siteResults.push({
           platform,
@@ -593,7 +636,7 @@ export class AutomationSchedulerService {
     }
 
     // Zero-CAPTCHA Discovery: Public ATS Boards (Greenhouse/Lever/Ashby)
-    if (settings.atsBoardTargets.length > 0) {
+    if (!onlySites && settings.atsBoardTargets.length > 0) {
       platformsScanned.push('company_ats');
       const atsRes = await crawlPublicAtsBoards({
         targets: settings.atsBoardTargets,
@@ -603,6 +646,7 @@ export class AutomationSchedulerService {
         minExpectedInrLpa: settings.minExpectedInrLpa,
         minExpectedUsdAnnual: settings.minExpectedUsdAnnual,
         minMatchScore: settings.minMatchScore,
+        existingApplications,
         fetchFn: this.fetchFn,
       });
       if (atsRes.jobs.length > 0) {
@@ -615,10 +659,7 @@ export class AutomationSchedulerService {
             location: j.location,
             salary: j.salary,
             jobUrl: j.jobUrl,
-            description: j.fitVerdict
-              ? `[Fit: ${j.fitVerdict}${j.fitReason ? ` — ${j.fitReason}` : ''}]\n${j.description}`
-              : j.description,
-            status: 'queued' as const,
+            ...fitToSave(j, j.description),
           })),
         );
         savedJobsCount += savedAts.length;
@@ -647,7 +688,7 @@ export class AutomationSchedulerService {
     }
 
     // Zero-CAPTCHA Discovery: Free Public Job Feeds
-    if (settings.publicFeedsEnabled.length > 0) {
+    if (!onlySites && settings.publicFeedsEnabled.length > 0) {
       const validFeeds = settings.publicFeedsEnabled.filter((f): f is 'hn_hiring' | 'arbeitnow' | 'remotive' | 'remoteok' =>
         ['hn_hiring', 'arbeitnow', 'remotive', 'remoteok'].includes(f),
       );
@@ -661,6 +702,7 @@ export class AutomationSchedulerService {
           minExpectedInrLpa: settings.minExpectedInrLpa,
           minExpectedUsdAnnual: settings.minExpectedUsdAnnual,
           minMatchScore: settings.minMatchScore,
+          existingApplications,
           fetchFn: this.fetchFn,
         });
         if (feedRes.jobs.length > 0) {
@@ -673,10 +715,7 @@ export class AutomationSchedulerService {
               location: j.location,
               salary: j.salary,
               jobUrl: j.jobUrl,
-              description: j.fitVerdict
-                ? `[Fit: ${j.fitVerdict}${j.fitReason ? ` — ${j.fitReason}` : ''}]\n${j.description}`
-                : j.description,
-              status: 'queued' as const,
+              ...fitToSave(j, j.description),
             })),
           );
           savedJobsCount += savedFeed.length;
@@ -696,7 +735,7 @@ export class AutomationSchedulerService {
     }
 
     // Zero-CAPTCHA Discovery: Job-Alert Email Inbox Parser (read-only IMAP)
-    if (settings.jobAlertImapEnabled && settings.isConfigured) {
+    if (!onlySites && settings.jobAlertImapEnabled && settings.isConfigured) {
       platformsScanned.push('job_alerts_imap');
       const alertRes = await syncJobAlertEmails({
         store: this.store,
@@ -716,8 +755,7 @@ export class AutomationSchedulerService {
             location: j.location,
             salary: j.salary,
             jobUrl: j.jobUrl,
-            description: j.description,
-            status: 'queued' as const,
+            ...fitToSave(j, j.description),
           })),
         );
         savedJobsCount += savedAlerts.length;
@@ -806,7 +844,7 @@ export class AutomationSchedulerService {
 
   async runScanPhase(
     user: AuthUser,
-    options: { triggerType?: AutomationTriggerType; dateKey?: string } = {},
+    options: { triggerType?: AutomationTriggerType; dateKey?: string; onlySites?: PlatformName[] } = {},
   ): Promise<{ busy?: boolean; report: AutomationRunReport | null }> {
     if (this.inFlightUsers.has(user.id)) {
       return { busy: true, report: null };
@@ -823,7 +861,7 @@ export class AutomationSchedulerService {
       const settings = await this.store.getEmailOutreachSettingsView(user.id, user.email);
       const local = getLocalDateParts(this.nowFn(), settings.automationTimezone);
       const dateKey = options.dateKey ?? local.dateKey;
-      const scanRes = await this.runScanInternal(user, settings, dateKey);
+      const scanRes = await this.runScanInternal(user, settings, dateKey, options.onlySites);
       const finishedAt = this.nowFn().toISOString();
       const paused =
         scanRes.gateNotes.length > 0 &&
@@ -862,6 +900,7 @@ export class AutomationSchedulerService {
     } finally {
       this.inFlightUsers.delete(user.id);
       await this.store.releaseSchedulerLease(leaseKey, this.instanceId).catch(() => undefined);
+      this.searchWaitingSites(user);
     }
   }
 
@@ -926,6 +965,7 @@ export class AutomationSchedulerService {
     } finally {
       this.inFlightUsers.delete(user.id);
       await this.store.releaseSchedulerLease(leaseKey, this.instanceId).catch(() => undefined);
+      this.searchWaitingSites(user);
     }
   }
 
@@ -995,6 +1035,7 @@ export class AutomationSchedulerService {
     } finally {
       this.inFlightUsers.delete(user.id);
       await this.store.releaseSchedulerLease(leaseKey, this.instanceId).catch(() => undefined);
+      this.searchWaitingSites(user);
     }
   }
 }

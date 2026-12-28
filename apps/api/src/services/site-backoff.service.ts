@@ -9,6 +9,8 @@ export interface SiteBackoffEntry {
   hits: number;
   message: string;
   expiresAt: string;
+  /** The page that asked for the human check. */
+  url?: string;
 }
 
 const SIX_HOURS_MS = 6 * 3600_000;
@@ -26,8 +28,8 @@ function userBackoffPrefix(userId: string): string {
   return `backoff:${userId}:`;
 }
 
-function encodeOwner(reason: SiteBackoffReason, hits: number, message: string): string {
-  return `${reason}:${hits}:${encodeURIComponent(message.slice(0, 140))}`;
+function encodeOwner(reason: SiteBackoffReason, hits: number, message: string, url: string): string {
+  return `${reason}:${hits}:${encodeURIComponent(message.slice(0, 140))}${url ? `:${encodeURIComponent(url)}` : ''}`;
 }
 
 function parseRecord(
@@ -46,13 +48,15 @@ function parseRecord(
   const rawReason = ownerId.slice(0, firstColon);
   const reason: SiteBackoffReason = rawReason === 'blocked' ? 'blocked' : 'captcha';
   const hits = Math.max(1, Number(ownerId.slice(firstColon + 1, secondColon)) || 1);
-  let message = '';
-  try {
-    message = decodeURIComponent(ownerId.slice(secondColon + 1));
-  } catch {
-    message = ownerId.slice(secondColon + 1);
-  }
-  return { platform, reason, hits, message, expiresAt };
+  const decode = (raw: string) => {
+    try {
+      return decodeURIComponent(raw);
+    } catch {
+      return raw;
+    }
+  };
+  const [message = '', url = ''] = ownerId.slice(secondColon + 1).split(':').map(decode);
+  return { platform, reason, hits, message, expiresAt, ...(url ? { url } : {}) };
 }
 
 export async function getActiveSiteBackoff(
@@ -92,6 +96,7 @@ export async function recordSiteBackoff(
   reason: SiteBackoffReason,
   message: string,
   now: Date = new Date(),
+  pageUrl = '',
 ): Promise<SiteBackoffEntry> {
   const key = backoffKey(userId, platform);
   const existing = await store.getSchedulerRecord(key);
@@ -101,9 +106,10 @@ export async function recordSiteBackoff(
   const hits = (parsedExisting?.hits ?? 0) + 1;
   const durationMs = computeBackoffMs(hits);
   const expiresAt = new Date(now.getTime() + durationMs).toISOString();
+  const url = /^https?:\/\//i.test(pageUrl) ? pageUrl.slice(0, 800) : '';
   const cleanMsg = message.trim() || 'Human verification check required.';
-  await store.setSchedulerRecord(key, encodeOwner(reason, hits, cleanMsg), expiresAt);
-  return { platform, reason, hits, message: cleanMsg, expiresAt };
+  await store.setSchedulerRecord(key, encodeOwner(reason, hits, cleanMsg, url), expiresAt);
+  return { platform, reason, hits, message: cleanMsg, expiresAt, ...(url ? { url } : {}) };
 }
 
 export async function clearSiteBackoff(

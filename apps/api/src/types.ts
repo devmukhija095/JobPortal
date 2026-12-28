@@ -384,6 +384,8 @@ export type AutomationPhase = 'idle' | 'scanning' | 'applying' | 'completed' | '
 export type PhoneLeadStatus = 'new' | 'contacted' | 'skipped';
 export type AutomationTriggerType = 'scheduled' | 'manual_scan' | 'manual_apply' | 'manual_full';
 export type EmailReplyStatus = 'none' | 'replied' | 'bounced';
+/** '' = saved before this was tracked; 'user' = typed by the person and never changed by the app. */
+export type InterviewTimeSource = '' | 'auto' | 'auto_unsure' | 'user';
 export type EmailReplyCategory =
   | 'none'
   | 'replied'
@@ -544,6 +546,7 @@ export interface EmailOutreachItem {
   suggestedReply?: string;
   meetingUrl?: string;
   interviewAt?: string | null;
+  interviewSource?: InterviewTimeSource;
   followUpCount?: number;
   lastFollowUpAt?: string | null;
   resumeVariantId?: string;
@@ -804,6 +807,11 @@ export const UpdateOutreachItemSchema = z.object({
   subject: z.string().trim().max(300).optional(),
   body: z.string().max(8000).optional(),
   status: z.enum(['draft', 'approved', 'skipped']).optional(),
+});
+
+export const SetInterviewTimeSchema = z.object({
+  /** Value of a date-and-time box, at the person's own time zone. Empty means there is no interview. */
+  localTime: z.string().trim().max(25),
 });
 
 export const SendOutreachBatchSchema = z.object({

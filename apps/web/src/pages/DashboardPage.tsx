@@ -528,9 +528,12 @@ export function DashboardPage({
       items.push({
         id: `backoff-${backoff.platform}`,
         title: `${siteName(backoff.platform)} · Check needed`,
-        detail: `Paused until ${until}. Open the page to finish the human check.`,
-        cta: 'Open page',
-        onClick: () => onNavigatePlatform(backoff.platform),
+        detail: `Paused until ${until}. Finish the human check and press Continue; the search then goes on by itself.`,
+        cta: 'Open the check',
+        onClick: () => {
+          if (backoff.url) void api.agentNavigate(backoff.platform, backoff.url).catch(() => undefined);
+          onNavigatePlatform(backoff.platform);
+        },
       });
     }
     const drafts = kpis?.emailQueued ?? 0;
@@ -776,11 +779,11 @@ export function DashboardPage({
             <p className="mt-1.5 text-xs leading-relaxed text-nav">
               {autoSendEmail ? (
                 <>
-                  This scans your connected job sites and sends approved emails and drafts automatically up to your daily cap (
+                  This scans your connected job sites and sends your approved emails, plus the drafts that fit you, up to your daily cap (
                   <strong className="text-ink">
                     {sentToday}/{dailyLimit}
                   </strong>
-                  ). {emailApproved} approved, {emailDraft} draft(s) currently queued.
+                  ). {emailApproved} approved, {emailDraft} draft(s) to check. Drafts the app is not sure about wait for you.
                 </>
               ) : (
                 <>
@@ -1104,7 +1107,10 @@ export function DashboardPage({
                           </span>
                           <span className="min-w-0 flex-1">
                             <b className="block truncate font-semibold">{cleanCompanyDisplay(item.company)}</b>
-                            <span className="text-muted">Interview at {formatTimeOnly(item.interviewAt!, tz)}</span>
+                            <span className="text-muted">
+                              Interview at {formatTimeOnly(item.interviewAt!, tz)}
+                              {item.interviewTimeSure === false && ' (please check)'}
+                            </span>
                           </span>
                           <ChevronRight className="h-[18px] w-[18px] flex-none text-muted" aria-hidden="true" />
                         </button>
@@ -1585,7 +1591,15 @@ export function DashboardPage({
         </section>
       )}
 
-      <ApplicationDetailDrawer entry={drawerEntry} timeZone={tz} onClose={() => setDrawerEntry(null)} />
+      <ApplicationDetailDrawer
+        entry={drawerEntry}
+        timeZone={tz}
+        onClose={() => setDrawerEntry(null)}
+        onInterviewSaved={(entry) => {
+          setDrawerEntry(entry);
+          void loadSummary(true);
+        }}
+      />
     </div>
   );
 }

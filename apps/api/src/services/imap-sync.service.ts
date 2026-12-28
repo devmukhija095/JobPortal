@@ -6,7 +6,9 @@ import {
   normalizeEmailAddress,
   type ExtractedOutreachLead,
 } from './email-outreach.service.js';
-import { classifyReplyAndSuggest } from './reply-intelligence.service.js';
+import { loadExistingApplications } from './found-jobs.js';
+import { stripQuotedReply } from './interview-time.js';
+import { classifyReplyAndSuggest, nextInterviewTime } from './reply-intelligence.service.js';
 
 export interface ImapConfigDefaults {
   host: string;
@@ -55,22 +57,82 @@ function cleanMessageId(raw: string): string {
   return raw.trim().replace(/^<|>$/g, '').toLowerCase();
 }
 
-function stripRawHeadersToPreview(sourceBuf: Buffer | string | undefined): string {
-  if (!sourceBuf) return '';
-  const text = typeof sourceBuf === 'string' ? sourceBuf : sourceBuf.toString('utf8');
-  const sepIdx = text.search(/\r?\n\r?\n/);
-  const body = sepIdx >= 0 ? text.slice(sepIdx + 2) : text;
-  // Strip quoted-printable soft breaks and simple HTML tags for clean preview snippets
-  return body
-    .replace(/=\r?\n/g, '')
-    .replace(/<style[\s\S]*?<\/style>/gi, ' ')
-    .replace(/<script[\s\S]*?<\/script>/gi, ' ')
-    .replace(/<[^>]+>/g, ' ')
-    .replace(/&nbsp;/gi, ' ')
-    .replace(/--[a-zA-Z0-9._-]{8,}(?:--)?/g, ' ')
+const HTML_ENTITIES: Record<string, string> = {
+  nbsp: ' ', amp: '&', lt: '<', gt: '>', quot: '"', apos: "'", ndash: '–', mdash: '—', rsquo: '’', lsquo: '‘',
+  rdquo: '”', ldquo: '“', hellip: '…', bull: '•', middot: '·', copy: '©', reg: '®', zwnj: '', zwj: '', shy: '',
+};
+
+function htmlToText(html: string): string {
+  return html
+    .replace(/<(style|script|head|title)\b[\s\S]*?<\/\1>/gi, ' ')
+    .replace(/<!--[\s\S]*?-->/g, ' ')
     .replace(/\s+/g, ' ')
-    .trim()
-    .slice(0, 600);
+    .replace(/<br\s*\/?>|<\/(?:p|div|tr|li|h[1-6]|table)>/gi, '\n')
+    .replace(/<[^>]*>/g, ' ')
+    .replace(/&(?:#(\d{1,7})|#x([\da-f]{1,6})|([a-z]+));/gi, (all, dec, hex, name) => {
+      if (name) return HTML_ENTITIES[String(name).toLowerCase()] ?? all;
+      const code = dec ? Number(dec) : parseInt(hex, 16);
+      return code > 0 && code <= 0x10ffff ? String.fromCodePoint(code) : ' ';
+    });
+}
+
+function decodeText(bytes: Buffer, charset: string): string {
+  try {
+    return new TextDecoder(charset || 'utf-8').decode(bytes);
+  } catch {
+    return bytes.toString('utf8');
+  }
+}
+
+/** Reads one part of an email: its own headers, a blank line, then the content. */
+function readEmailPart(raw: string, depth: number): { plain: string; html: string } {
+  const split = raw.match(/\r?\n\r?\n/);
+  const head = split ? raw.slice(0, split.index) : '';
+  const content = split ? raw.slice(split.index! + split[0].length) : raw;
+  const headers = head.replace(/\r?\n[ \t]+/g, ' ');
+  const type = headers.match(/^content-type:\s*([^\r\n]*)/im)?.[1] ?? 'text/plain';
+
+  const boundary = type.match(/boundary\s*=\s*(?:"([^"]+)"|([^\s;]+))/i);
+  if (/^multipart\//i.test(type) && boundary && depth < 6) {
+    const found = { plain: '', html: '' };
+    for (const chunk of `\n${content}`.split(`\n--${boundary[1] ?? boundary[2]}`).slice(1)) {
+      if (chunk.startsWith('--')) break;
+      const part = readEmailPart(chunk.replace(/^[^\n]*\n/, ''), depth + 1);
+      found.plain ||= part.plain;
+      found.html ||= part.html;
+    }
+    return found;
+  }
+  if (!/^text\//i.test(type) || /^content-disposition:\s*attachment/im.test(headers)) {
+    return { plain: '', html: '' };
+  }
+
+  const encoding = headers.match(/^content-transfer-encoding:\s*([\w-]+)/im)?.[1]?.toLowerCase() ?? '';
+  let bytes = Buffer.from(content, 'latin1');
+  if (encoding === 'base64') {
+    bytes = Buffer.from(content.replace(/[^A-Za-z0-9+/=]/g, ''), 'base64');
+  } else if (encoding === 'quoted-printable') {
+    bytes = Buffer.from(
+      content
+        .replace(/=[ \t]*\r?\n/g, '')
+        .replace(/=([\dA-F]{2})/gi, (_, hex: string) => String.fromCharCode(parseInt(hex, 16))),
+      'latin1',
+    );
+  }
+  const text = decodeText(bytes, type.match(/charset\s*=\s*"?([\w.:-]+)/i)?.[1] ?? '');
+  return /^text\/html/i.test(type) ? { plain: '', html: htmlToText(text) } : { plain: text, html: '' };
+}
+
+/** The readable text of an email as it arrives from the mail server. */
+export function parseEmailBody(source: Buffer | string | undefined): string {
+  if (!source) return '';
+  const raw = typeof source === 'string' ? Buffer.from(source, 'utf8').toString('latin1') : source.toString('latin1');
+  const { plain, html } = readEmailPart(raw, 0);
+  return (plain.trim() ? plain : html)
+    .replace(/[ \t\r\u00a0]+/g, ' ')
+    .replace(/ ?\n ?/g, '\n')
+    .replace(/\n{3,}/g, '\n\n')
+    .trim();
 }
 
 export function createImapflowClientFactory(): ImapClientFactory {
@@ -105,7 +167,7 @@ export function createImapflowClientFactory(): ImapClientFactory {
               uid: true,
               envelope: true,
               headers: ['in-reply-to', 'references'],
-              source: { maxLength: 6000 },
+              source: { maxLength: 60_000 },
             },
             { uid: true },
           )) {
@@ -123,7 +185,7 @@ export function createImapflowClientFactory(): ImapClientFactory {
               date: msg.envelope?.date ? new Date(msg.envelope.date) : new Date(),
               inReplyTo: msg.envelope?.inReplyTo || inReplyMatch?.[1]?.trim() || '',
               references: refIds,
-              textPreview: stripRawHeadersToPreview(msg.source),
+              textPreview: parseEmailBody(msg.source).slice(0, 12_000),
             });
           }
           return results;
@@ -147,6 +209,12 @@ export interface ReplyMatchOutcome {
   item: EmailOutreachItem;
   snippet: string;
   atIso: string;
+}
+
+/** What the sender wrote now, on one line, without the older email quoted below it. */
+function replySnippet(message: ImapFetchedMessage): string {
+  const text = stripQuotedReply(message.textPreview).replace(/\s+/g, ' ').trim();
+  return (text || message.subject || 'Reply received').slice(0, 600);
 }
 
 export function classifyIncomingMessage(params: {
@@ -198,7 +266,7 @@ export function classifyIncomingMessage(params: {
         return {
           kind: 'replied',
           item,
-          snippet: (message.textPreview || message.subject || 'Reply received').slice(0, 280),
+          snippet: replySnippet(message),
           atIso: Number.isNaN(message.date.getTime())
             ? new Date().toISOString()
             : message.date.toISOString(),
@@ -218,7 +286,7 @@ export function classifyIncomingMessage(params: {
       return {
         kind: 'replied',
         item,
-        snippet: (message.textPreview || message.subject || 'Reply received').slice(0, 280),
+        snippet: replySnippet(message),
         atIso: Number.isNaN(msgMs) ? new Date().toISOString() : message.date.toISOString(),
       };
     }
@@ -308,8 +376,10 @@ export async function syncUserImapReplies(params: {
     });
     scanned = messages.length;
 
-    const updatedIds = new Map<string, 'replied' | 'bounced'>();
-    for (const msg of messages) {
+    // Oldest first, so the newest reply has the last word.
+    const ordered = [...messages].sort((a, b) => (a.date.getTime() || 0) - (b.date.getTime() || 0));
+    const latest = new Map<string, EmailOutreachItem>();
+    for (const msg of ordered) {
       const outcome = classifyIncomingMessage({
         message: msg,
         sentItems,
@@ -317,31 +387,41 @@ export async function syncUserImapReplies(params: {
       });
       if (!outcome) continue;
 
-      const prev = updatedIds.get(outcome.item.id) ?? outcome.item.replyStatus;
+      const item = latest.get(outcome.item.id) ?? outcome.item;
       // Don't downgrade an already-replied email to bounced
-      if (prev === 'replied' && outcome.kind === 'bounced') continue;
-      if (prev === outcome.kind) continue;
+      if (outcome.kind === 'bounced' && item.replyStatus !== 'none') continue;
+      const readUntil = item.replyStatus === 'replied' && item.repliedAt ? Date.parse(item.repliedAt) : NaN;
+      if (item.replyStatus === 'replied' && !(msg.date.getTime() > readUntil)) continue;
 
+      const written = stripQuotedReply(msg.textPreview) || outcome.snippet;
       const classified = classifyReplyAndSuggest({
         subject: msg.subject,
-        snippet: outcome.snippet,
+        snippet: written,
         isBounce: outcome.kind === 'bounced',
-        item: outcome.item,
+        item,
         profile,
         referenceDate: msg.date,
         timeZone: settings.automationTimezone,
       });
 
-      await params.store.updateEmailOutreachItem(params.user.id, outcome.item.id, {
+      // An "I am away" message says nothing new once someone has really answered.
+      if (classified.category === 'ooo' && item.replyStatus === 'replied' && item.replyCategory !== 'ooo') continue;
+
+      const interview = outcome.kind === 'replied' ? nextInterviewTime(item, classified, written) : {};
+      const nextAt = interview.interviewAt === undefined ? item.interviewAt : interview.interviewAt;
+      const stillInvited =
+        Boolean(nextAt) && item.replyCategory === 'interview_invite' && classified.category !== 'rejection';
+
+      const saved = await params.store.updateEmailOutreachItem(params.user.id, item.id, {
         replyStatus: outcome.kind,
-        replyCategory: classified.category,
+        replyCategory: stillInvited ? 'interview_invite' : classified.category,
         replySnippet: outcome.snippet,
         suggestedReply: classified.suggestedReply,
-        meetingUrl: classified.meetingUrl,
-        interviewAt: classified.interviewAt,
+        meetingUrl: classified.meetingUrl || (nextAt ? item.meetingUrl ?? '' : ''),
+        ...interview,
         repliedAt: outcome.atIso,
       });
-      updatedIds.set(outcome.item.id, outcome.kind);
+      if (saved) latest.set(item.id, saved);
       if (outcome.kind === 'replied') replied++;
       else bounced++;
     }
@@ -435,6 +515,8 @@ export async function syncJobAlertEmails(params: {
       maxJobAgeDays: settings.maxJobAgeDays,
       minExpectedInrLpa: settings.minExpectedInrLpa,
       minExpectedUsdAnnual: settings.minExpectedUsdAnnual,
+      minMatchScore: settings.minMatchScore,
+      existingApplications: await loadExistingApplications(params.store, params.user),
     });
     return {
       ok: true,

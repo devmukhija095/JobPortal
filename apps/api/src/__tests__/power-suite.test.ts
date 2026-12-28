@@ -538,6 +538,7 @@ test('End-to-end power routes: resumes, projects, auto-pick, cover letter PDF, f
         maxFollowUps: 2,
         minExpectedInrLpa: 12,
         preflightMxEnabled: true,
+        sendMode: 'auto',
         telegramBotToken: '123456:secret-bot-token',
         telegramChatId: '998877',
         alertWebhookUrl: 'https://hooks.example.com/notify',
@@ -645,7 +646,7 @@ test('End-to-end power routes: resumes, projects, auto-pick, cover letter PDF, f
         company: 'LowPayCo',
         role: 'React Developer',
         sourceSnippet: 'Salary 5-7 LPA',
-        approveNow: true,
+        approveNow: false,
       },
     });
 
@@ -655,7 +656,7 @@ test('End-to-end power routes: resumes, projects, auto-pick, cover letter PDF, f
       method: 'POST',
       url: '/api/outreach/send',
       headers: auth,
-      payload: { skipDelay: true },
+      payload: { skipDelay: true, allowAutoDrafts: true },
     });
     assert.equal(sendRes.statusCode, 200);
     assert.equal(sendRes.json().sent, 1);

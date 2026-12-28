@@ -53,8 +53,11 @@ import {
   executeSharedPortalSearch,
   type RawSearchJob,
   type SearchBlockReason,
+  profileForSearch,
 } from './job-search.service.js';
 import type { ExistingApplicationRef } from './job-fit.service.js';
+import { fitToSave, loadExistingApplications } from './found-jobs.js';
+import { readJobPages } from './job-page-reader.js';
 import { getPlatformAdapter } from './platform-registry.js';
 import {
   captureSetOfMarksJpeg,
@@ -1502,6 +1505,9 @@ export class BrowserAgentService {
   private attachedPageListenersSet = new WeakSet<Page>();
   private crashedPagesSet = new WeakSet<Page>();
 
+  /** Called when the person finished a human check, so a search that waited for it can go on. */
+  onHumanCheckDone?: (user: AuthUser, platform: PlatformName) => Promise<boolean>;
+
   constructor(private readonly store: DataStoreService) {}
 
   private sessionKey(userId: string, platform: PlatformName): string {
@@ -2599,8 +2605,7 @@ export class BrowserAgentService {
 
   /**
    * Runs the shared job search for non-LinkedIn platforms during automated/manual scans
-   * and extracts only publicly visible application emails/phone numbers from the returned
-   * job cards. Never opens hidden contact details and never bypasses sign-in or CAPTCHA.
+   * and reads the best job pages for publicly shown application emails and phone numbers. Never opens hidden contact details and never bypasses sign-in or CAPTCHA.
    */
   async searchPlatformJobsForScan(
     user: AuthUser,
@@ -2626,6 +2631,8 @@ export class BrowserAgentService {
     jobs: RawSearchJob[];
     leads: ExtractedOutreachLead[];
     phoneLeads: ExtractedPhoneLead[];
+    /** Set when a job page asked for a human check after the list was already read. */
+    humanCheck?: { url: string; reason: string } | null;
   }> {
     const isPageCrashError = (err: unknown): boolean => {
       const msg = err instanceof Error ? err.message : String(err ?? '');
@@ -2675,31 +2682,29 @@ export class BrowserAgentService {
           };
         }
 
-        const posts = searchRes.jobs.map((job) => ({
-          text: [job.title, job.company, job.location, job.recruiterContact ?? '', job.snippet ?? '']
-            .filter(Boolean)
-            .join('\n'),
-          authorName: '',
-          url: job.jobUrl,
-          mailtoLinks: [] as string[],
-          telLinks: [] as string[],
-        }));
-
-        const { emailLeads, phoneLeads } = extractLeadsAndPhoneLeadsFromPosts({
-          posts,
+        const read = await readJobPages({
+          page: scanPage,
           platform,
-          sourceType: 'page_scan',
+          siteDomain: adapter.domain,
+          jobs: searchRes.jobs,
           excludeEmails: options.excludeEmails,
+          profile: options.profile,
+          existingApplications: options.existingApplications,
+          minMatchScore: options.minMatchScore,
+          minExpectedInrLpa: options.minExpectedInrLpa,
+          minExpectedUsdAnnual: options.minExpectedUsdAnnual,
+          maxJobAgeDays: options.maxJobAgeDays,
         });
 
         return {
           url,
           blocked: null as SearchBlockReason,
           message: searchRes.message,
-          droppedCount: searchRes.droppedCount,
-          jobs: searchRes.jobs,
-          leads: emailLeads,
-          phoneLeads,
+          droppedCount: searchRes.droppedCount + searchRes.jobs.length - read.jobs.length,
+          jobs: read.jobs,
+          leads: read.leads,
+          phoneLeads: read.phoneLeads,
+          humanCheck: read.humanCheck,
         };
       } finally {
         if (ownsTab && !scanPage.isClosed()) {
@@ -3123,6 +3128,13 @@ export class BrowserAgentService {
         return this.toSnapshot(session, true);
       }
       this.updatePlanStep(session, 'review', 'done', 'Human verification completed');
+      if (await this.onHumanCheckDone?.(user, platform).catch(() => false)) {
+        this.pushMessage(session, {
+          role: 'agent',
+          kind: 'text',
+          text: `Thank you. I am searching ${getPlatformAdapter(platform).name} again now. The jobs will be on your queue page.`,
+        });
+      }
       await clearSiteBackoff(this.store, user.id, platform).catch(() => undefined);
     }
 
@@ -5780,12 +5792,23 @@ export class BrowserAgentService {
       text: `Searching ${adapter.name} for "${role}"${location ? ` in "${location}"` : ''}…`,
     });
 
+    const [profile, settings, existingApplications] = await Promise.all([
+      this.store.getProfile(session.user),
+      this.store.getEmailOutreachSettingsView(session.user.id, session.user.email),
+      loadExistingApplications(this.store, session.user),
+    ]);
     const result = await executeSharedPortalSearch({
       page: session.page,
       adapter,
       query: role,
       location,
       maxResults: 15,
+      profile: profileForSearch(profile, role, location),
+      existingApplications,
+      minMatchScore: 0,
+      minExpectedInrLpa: settings.minExpectedInrLpa,
+      minExpectedUsdAnnual: settings.minExpectedUsdAnnual,
+      maxJobAgeDays: settings.maxJobAgeDays,
     });
     session.currentUrl = session.page.url() || session.currentUrl;
     session.pageTitle = (await session.page.title().catch(() => '')) || adapter.name;
@@ -5833,17 +5856,21 @@ export class BrowserAgentService {
           recruiterContact: item.recruiterContact ?? '',
           jobUrl: item.jobUrl,
           externalId: item.externalId ?? '',
-          status: 'queued',
+          ...fitToSave(item, item.snippet),
         })),
       );
       savedJobs = created.length > 0 ? created : await this.store.listJobs(session.user, { platform: session.platform, status: 'queued' });
       const idByUrl = new Map(savedJobs.map((j) => [j.jobUrl, j.id]));
+      const toCheck = created.filter((j) => j.status === 'saved').length;
+      savedJobs = savedJobs.filter((j) => j.status === 'queued');
       session.extractedCount += created.length;
       this.updatePlanStep(session, 'search', 'done', `Found ${extracted.length} openings`);
       this.pushMessage(session, {
         role: 'agent',
         kind: 'jobs',
-        text: `${result.message} (${created.length} added to queue).`,
+        text: `${result.message} ${created.length - toCheck} added to your queue.${
+          toCheck > 0 ? ` ${toCheck} wait for your check on the queue page, because I am not sure they fit you.` : ''
+        }`,
         jobsPreview: extracted.slice(0, 5).map((item) => ({ ...item, id: idByUrl.get(item.jobUrl) })),
       });
     } else {

@@ -2,6 +2,44 @@
  * Pure UI formatting and data-cleanup helpers shared across ApplyPilot screens.
  */
 
+import type { EmailOutreachSendSummary } from '../types';
+
+/** Why a job waits for a check: the first line the app wrote when it saved the job. */
+export function jobCheckReason(description: string | undefined): string {
+  return (description ?? '').match(/^Please check: ([^\n]+)/)?.[1]?.trim() ?? '';
+}
+
+/** What a finished search says on the queue page. */
+export function describeSearchResult(res: { message: string; importedCount: number; toCheckCount?: number }): string {
+  const toCheck = res.toCheckCount ?? 0;
+  const ready = res.importedCount - toCheck;
+  if (res.importedCount === 0) return `${res.message} They are all in your list already.`;
+  return [
+    res.message,
+    ready > 0 ? `${ready} added to your queue.` : '',
+    toCheck > 0 ? `${toCheck} marked "Check first", because the app is not sure ${toCheck === 1 ? 'it fits' : 'they fit'} you.` : '',
+  ]
+    .filter(Boolean)
+    .join(' ');
+}
+
+/** A saved moment as the value of a date-and-time box, at the person's own time zone. */
+export function toLocalDateTimeValue(iso: string | null | undefined, timeZone: string): string {
+  const at = iso ? new Date(iso) : null;
+  if (!at || Number.isNaN(at.getTime())) return '';
+  const parts = new Intl.DateTimeFormat('en-CA', {
+    timeZone,
+    year: 'numeric',
+    month: '2-digit',
+    day: '2-digit',
+    hour: '2-digit',
+    minute: '2-digit',
+    hourCycle: 'h23',
+  }).formatToParts(at);
+  const pick = (type: string) => parts.find((p) => p.type === type)?.value ?? '';
+  return `${pick('year')}-${pick('month')}-${pick('day')}T${pick('hour')}:${pick('minute')}`;
+}
+
 export function splitDelimitedOutsideParens(raw: string): string[] {
   const out: string[] = [];
   let buf = '';
@@ -178,4 +216,28 @@ export function formatWhatsAppHref(rawPhone: string): string {
   if (!digits) return '';
   if (digits.length === 10 && /^[6-9]/.test(digits)) return `https://wa.me/91${digits}`;
   return `https://wa.me/${digits}`;
+}
+
+/** Plain sentence shown after sending: what went out, and why anything did not. */
+export function describeSendResult(
+  summary: Pick<
+    EmailOutreachSendSummary,
+    'sent' | 'failed' | 'skipped' | 'awaitingApproval' | 'notAppliedItems' | 'limitReached'
+  >,
+): string {
+  const parts = [`${summary.sent} sent`];
+  if (summary.failed > 0) parts.push(`${summary.failed} failed`);
+  if (summary.skipped > 0) parts.push(`${summary.skipped} skipped`);
+  if ((summary.awaitingApproval ?? 0) > 0) parts.push(`${summary.awaitingApproval} waiting for your approval`);
+  const reasons = (summary.notAppliedItems ?? [])
+    .filter((item) => item.reason && item.status !== 'deferred_cap')
+    .slice(0, 2)
+    .map((item) => `${item.company || item.email}: ${item.reason.replace(/\.$/, '')}.`);
+  return [
+    `${parts.join(', ')}.`,
+    ...reasons,
+    summary.limitReached ? 'You reached your daily limit; the rest can go tomorrow.' : '',
+  ]
+    .filter(Boolean)
+    .join(' ');
 }

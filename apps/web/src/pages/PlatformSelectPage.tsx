@@ -346,27 +346,49 @@ export function PlatformSelectPage({
                   )}
                 </div>
 
-                <div className="flex items-center justify-between gap-2">
-                  <div className="flex items-center gap-1.5">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div className="flex flex-wrap items-center gap-1.5">
                     {item.backoff && (
                       <button
                         type="button"
                         disabled={isBusy}
                         onClick={async () => {
                           setBusyPlatform(item.platform);
+                          setError('');
                           try {
-                            const res = await api.clearSiteBackoff(item.platform);
-                            onPlatformsUpdated(res.platforms);
-                            setMessage(`${item.meta.name} is ready to search again.`);
+                            await api.agentNavigate(item.platform, item.backoff?.url || item.meta.loginUrl);
+                            await handleSelect(item.platform);
                           } catch (err) {
-                            setError(err instanceof Error ? err.message : 'Unable to clear pause');
+                            setError(err instanceof Error ? err.message : 'The page could not be opened');
+                          } finally {
+                            setBusyPlatform(null);
+                          }
+                        }}
+                        className="ap-btn ap-btn-primary ap-btn-sm"
+                      >
+                        Open the check
+                      </button>
+                    )}
+                    {item.backoff && (
+                      <button
+                        type="button"
+                        disabled={isBusy}
+                        onClick={async () => {
+                          setBusyPlatform(item.platform);
+                          setError('');
+                          try {
+                            const res = await api.resumeSiteSearch(item.platform);
+                            onPlatformsUpdated(res.platforms);
+                            setMessage(`Searching ${item.meta.name} again now. New jobs will be on your queue page.`);
+                          } catch (err) {
+                            setError(err instanceof Error ? err.message : 'The search could not be started');
                           } finally {
                             setBusyPlatform(null);
                           }
                         }}
                         className="ap-btn ap-btn-secondary ap-btn-sm border-pri-line bg-peach text-link"
                       >
-                        Resume search
+                        I finished it
                       </button>
                     )}
                     {item.meta.supportsLogin && (
@@ -397,7 +419,7 @@ export function PlatformSelectPage({
                     type="button"
                     disabled={isBusy}
                     onClick={() => handleSelect(item.platform)}
-                    className="ap-btn ap-btn-primary ap-btn-sm"
+                    className={`ap-btn ap-btn-sm ${item.backoff ? 'ap-btn-secondary' : 'ap-btn-primary'}`}
                   >
                     <span>Open Agent</span>
                     <ArrowRight className="h-3 w-3" />

@@ -8,7 +8,7 @@ export interface StatusMeta {
 }
 
 export const JOB_STATUS_META: Record<JobStatus, StatusMeta> = {
-  saved: { label: 'Saved', tone: 'neutral' },
+  saved: { label: 'Check first', tone: 'needs' },
   queued: { label: 'Queued', tone: 'neutral' },
   applying: { label: 'Applying', tone: 'neutral' },
   waiting_captcha: { label: 'Solve the CAPTCHA', tone: 'needs' },

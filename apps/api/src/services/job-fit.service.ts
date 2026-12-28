@@ -1,7 +1,11 @@
 import type { CandidateProfile } from '../types.js';
 import { checkSalaryGuardrail } from './email-safety.service.js';
+import { extractMinRequiredYears } from './job-experience.js';
+import { checkPlace } from './job-place.js';
 import { scoreRoleMatch } from './job-search.service.js';
 import { computeJobMatchScore } from './match-score.service.js';
+
+export { extractMinRequiredYears };
 
 export type JobFitVerdict = 'fits' | 'not_sure' | 'does_not_fit';
 
@@ -37,27 +41,83 @@ export interface JobFitResult {
   reasons: string[];
 }
 
-const INDIA_LOCATION_RE =
-  /\b(?:india|pune|bengaluru|bangalore|mumbai|hyderabad|delhi|new\s+delhi|ncr|noida|gurugram|gurgaon|chennai|kolkata|jaipur|ahmedabad|indore|surat|kochi|cochin|chandigarh|mohali|trivandrum|thiruvananthapuram|coimbatore|nagpur|lucknow|bhopal|vadodara|visakhapatnam|bhubaneswar|maharashtra|karnataka|telangana|tamil\s+nadu|gujarat|rajasthan|haryana|kerala|uttar\s+pradesh|west\s+bengal|in\s*\(remote\))\b/i;
+/** Level words in a title, and the fewest years of experience each one needs. */
+const TITLE_LEVELS: Array<{ word: string; re: RegExp; minYears: number }> = [
+  { word: 'senior', re: /\b(?:senior|sr\.?)(?![\w])/i, minYears: 3 },
+  { word: 'lead', re: /\b(?:tech\s+|team\s+)?lead\b(?!\s+gen)/i, minYears: 3 },
+  { word: 'manager', re: /\bmanager\b/i, minYears: 3 },
+  { word: 'architect', re: /\barchitect\b/i, minYears: 3 },
+  { word: 'staff', re: /\bstaff\b/i, minYears: 5 },
+  { word: 'principal', re: /\bprincipal\b/i, minYears: 5 },
+  { word: 'head', re: /\bhead\s+of\b/i, minYears: 5 },
+  { word: 'director', re: /\b(?:director|vp|vice\s+president|chief|cto|founding\s+engineer)\b/i, minYears: 5 },
+  { word: 'II', re: /\b(?:engineer|developer|sde|swe|analyst|programmer|tester)[\s-]*(?:II|2)\b/i, minYears: 2 },
+  { word: 'III', re: /\b(?:engineer|developer|sde|swe|analyst|programmer|tester)[\s-]*(?:III|3)\b/i, minYears: 4 },
+  { word: 'IV', re: /\b(?:engineer|developer|sde|swe|analyst|programmer|tester)[\s-]*(?:IV|V|4|5)\b/i, minYears: 6 },
+];
 
-const GLOBAL_REMOTE_RE =
-  /\b(?:anywhere|worldwide|global(?:ly)?|all\s+countries|work\s+from\s+anywhere|wfa|apac|asia|india\s+and|open\s+to\s+india|remote\s*[-–/(]\s*india|india\s*[-–/)]\s*remote)\b/i;
+const BEGINNER_TITLE_RE = /\b(?:intern(?:ship)?|trainee|apprentice|freshers?)\b/i;
 
-const REMOTE_RE = /\b(?:remote|wfh|work\s+from\s+home|distributed|telecommute|anywhere)\b/i;
+/** Kinds of work that differ from each other even though each title says "developer" or "engineer". */
+const SPECIALTIES: Array<{ name: string; re: RegExp }> = [
+  { name: 'java', re: /\bjava\b(?!\s*script)/i },
+  { name: 'python', re: /\b(?:python|django)\b/i },
+  { name: 'php', re: /\b(?:php|laravel|wordpress|magento)\b/i },
+  { name: '.net', re: /(?:\.net\b|\bdotnet\b|\bc#)/i },
+  { name: 'go', re: /\bgolang\b/i },
+  { name: 'ruby', re: /\b(?:ruby|rails)\b/i },
+  { name: 'c++', re: /\bc\+\+/i },
+  { name: 'node', re: /\bnode(?:\.?js)?\b/i },
+  { name: 'angular', re: /\bangular\b/i },
+  { name: 'vue', re: /\bvue\b/i },
+  { name: 'android', re: /\b(?:android|kotlin)\b/i },
+  { name: 'ios', re: /\b(?:ios|swift)\b/i },
+  { name: 'flutter', re: /\bflutter\b/i },
+  { name: 'react native', re: /\breact[\s-]native\b/i },
+  { name: 'salesforce', re: /\bsalesforce\b/i },
+  { name: 'sap', re: /\bsap\b/i },
+  { name: 'devops', re: /\b(?:devops|devsecops|sre|site\s+reliability|cloud|infrastructure)\b/i },
+  { name: 'data', re: /\b(?:data|analytics|etl|bi)\b/i },
+  { name: 'machine learning', re: /\b(?:machine\s+learning|ml|deep\s+learning|ai)\b/i },
+  { name: 'testing', re: /\b(?:qa|sdet|tester|testing|test|quality\s+assurance)\b/i },
+  { name: 'security', re: /\b(?:security|penetration)\b/i },
+  { name: 'embedded', re: /\b(?:embedded|firmware|hardware|vlsi)\b/i },
+  { name: 'blockchain', re: /\b(?:blockchain|solidity|web3)\b/i },
+  { name: 'games', re: /\b(?:game|unity|unreal)\b/i },
+  { name: 'network', re: /\bnetwork\b/i },
+  { name: 'design', re: /\bdesigner\b/i },
+];
 
-const FOREIGN_ONLY_RE =
-  /\b(?:us\s+only|u\.s\.\s*only|usa\s+only|united\s+states\s+only|must\s+(?:be\s+located|reside)\s+in\s+(?:the\s+)?(?:us|usa|united\s+states|uk|united\s+kingdom|eu|europe|canada|germany|australia)|us\s+residents?\s+only|eu\s+residents?\s+only|uk\s+residents?\s+only|north\s+america\s+only|emea\s+only|latam\s+only|canada\s+only|uk\s+only|eu\s+only|europe\s+only|germany\s+only|australia\s+only|us\s+citizens?\s+only|remote\s*[-–/(]\s*(?:us|usa|uk|eu|europe|emea|latam|canada|germany|north\s+america|australia)\b)/i;
+const SOFTWARE_TARGET_RE = /\b(?:software|developer|dev|programmer|sde|swe)\b/i;
+const SOFTWARE_TITLE_RE =
+  /\b(?:software|sde|swe|programmer|developer|full[\s-]?stack|front[\s-]?end|back[\s-]?end|web|mobile|application|react|angular|vue|node(?:\.?js)?|javascript|typescript|python|java|golang|php|android|ios|flutter)\b/i;
+const NOT_SOFTWARE_RE = /\b(?:business|sales|land|real\s+estate|curriculum|content|partner(?:ship)?)\s+develop(?:er|ment)\b|\bdeveloper\s+(?:advocate|evangelist|relations|marketing)\b/i;
 
-const NON_INDIA_PLACE_RE =
-  /\b(?:germany|hamburg|berlin|munich|frankfurt|ireland|dublin|uk|united\s+kingdom|london|manchester|edinburgh|usa|u\.s\.a\.?|united\s+states|new\s+york|san\s+francisco|seattle|austin|boston|chicago|los\s+angeles|denver|atlanta|miami|california|texas|canada|toronto|vancouver|montreal|australia|sydney|melbourne|brisbane|france|paris|netherlands|amsterdam|spain|madrid|barcelona|italy|milan|switzerland|zurich|sweden|stockholm|poland|warsaw|japan|tokyo|singapore|uae|dubai|abu\s+dhabi|mexico|brazil|sao\s+paulo|argentina|europe|emea|latam|north\s+america)\b/i;
+/**
+ * Is this title the kind of work the person wants? The title decides. The job text is only
+ * used when the title itself names no speciality ("Developer").
+ */
+export function roleFits(targetRoles: string[], skills: string[], title: string, description: string): boolean {
+  const wanted = [...targetRoles, ...skills].join(' | ');
+  const otherSpecialty = SPECIALTIES.find((s) => s.re.test(title) && !s.re.test(wanted));
 
-const SENIOR_TITLE_RE =
-  /\b(?:senior|sr\.?|lead|tech\s+lead|team\s+lead|staff|principal|architect|engineering\s+manager|head\s+of|director|vp|vice\s+president|chief|cto|founding\s+engineer|\bmanager\b)\b/i;
+  for (const target of targetRoles) {
+    const byTitle = scoreRoleMatch(target, title);
+    // The title names the person's own speciality or their whole job title.
+    if (byTitle >= 4) return true;
+    if (otherSpecialty) continue;
 
-const STAFF_PLUS_TITLE_RE =
-  /\b(?:staff|principal|head\s+of|director|vp|vice\s+president|chief|cto)\b/i;
-
-const FRESHER_TITLE_RE = /\b(?:fresher|intern(?:ship)?|trainee|graduate|entry[-\s]?level|0\s*[-–]\s*1\s*(?:yr|year)s?)\b/i;
+    const isBroadSoftwareRole =
+      SOFTWARE_TARGET_RE.test(target) &&
+      /^(?:(?:software|application|web|computer|engineer(?:ing)?|developer|development|dev|programmer|sde|swe|associate|junior|jr|senior|sr|trainee|intern|fresher|graduate|i{1,3}|[1-3])[\s./-]*)+$/i.test(target);
+    if (isBroadSoftwareRole) {
+      if (SOFTWARE_TITLE_RE.test(title) && !NOT_SOFTWARE_RE.test(title)) return true;
+      continue;
+    }
+    if (scoreRoleMatch(target, title, description) >= 1.5) return true;
+  }
+  return false;
+}
 
 export function canonicalizeJobUrl(raw: string | undefined): string {
   const s = (raw ?? '').trim();
@@ -81,93 +141,6 @@ function normKey(raw: string | undefined): string {
     .toLowerCase()
     .replace(/[^a-z0-9]+/g, ' ')
     .trim();
-}
-
-export function extractMinRequiredYears(text: string): number | null {
-  const s = (text || '').replace(/\s+/g, ' ');
-  if (FRESHER_TITLE_RE.test(s) && /\b(?:0\s*(?:years?|yrs?)|freshers?\s+welcome|no\s+prior\s+experience)\b/i.test(s)) {
-    return 0;
-  }
-
-  let found: number | null = null;
-  const record = (n: number) => {
-    if (!Number.isFinite(n) || n < 0 || n > 25) return;
-    if (found === null || n > found) found = n;
-  };
-
-  // "3 to 6 years", "3-6 yrs", "2 - 4+ years"
-  for (const m of s.matchAll(/\b(\d{1,2})\s*(?:[-–—]|to)\s*(\d{1,2})\s*\+?\s*(?:years?|yrs?)\b/gi)) {
-    const lo = Number(m[1]);
-    const hi = Number(m[2]);
-    if (lo <= hi) record(lo);
-  }
-  // "5+ years", "minimum 4 years", "at least 3 yrs", "requires 6 years"
-  for (const m of s.matchAll(
-    /(?:(?:\bminimum|\bmin\.?|\bat\s+least|\brequires?(?:\s+at\s+least)?|\bwith)\s+(\d{1,2})\s*\+?\s*(?:years?|yrs?)|\b(\d{1,2})\s*\+\s*(?:years?|yrs?))/gi,
-  )) {
-    const val = Number(m[1] ?? m[2]);
-    if (Number.isFinite(val)) record(val);
-  }
-
-  return found;
-}
-
-function inferCandidateCountry(profile: CandidateProfile): string {
-  const explicit = (profile.country ?? '').trim().toLowerCase();
-  if (explicit) return explicit;
-  const locText = [profile.location ?? '', ...(profile.preferredLocations ?? [])].join(' ');
-  if (INDIA_LOCATION_RE.test(locText)) return 'india';
-  if (NON_INDIA_PLACE_RE.test(locText)) {
-    const m = locText.match(NON_INDIA_PLACE_RE);
-    return m ? m[0].toLowerCase() : '';
-  }
-  return '';
-}
-
-function checkPlaceFit(
-  profile: CandidateProfile,
-  location: string,
-  description: string,
-): { status: 'ok' | 'reject' | 'not_sure'; reason: string } {
-  const locClean = (location ?? '').replace(/\s+/g, ' ').trim();
-  const combined = `${locClean} ${description.slice(0, 600)}`;
-  const country = inferCandidateCountry(profile);
-  const isRemote = REMOTE_RE.test(locClean) || /\b(?:fully\s+remote|remote\s+role|work\s+from\s+home)\b/i.test(description.slice(0, 400));
-
-  if (!locClean && !isRemote) {
-    return { status: 'not_sure', reason: 'Location is not listed.' };
-  }
-
-  if (country === 'india') {
-    if (FOREIGN_ONLY_RE.test(combined)) {
-      return { status: 'reject', reason: `Restricted to another country (${locClean || 'non-India'}).` };
-    }
-    const mentionsIndia = INDIA_LOCATION_RE.test(locClean) || /\bopen\s+to\s+india\b|\bindia\s+residents?\b/i.test(description.slice(0, 600));
-    if (mentionsIndia) {
-      return { status: 'ok', reason: '' };
-    }
-    if (isRemote) {
-      const mentionsGlobal = GLOBAL_REMOTE_RE.test(combined);
-      if (mentionsGlobal && !FOREIGN_ONLY_RE.test(combined)) {
-        return { status: 'ok', reason: '' };
-      }
-      if (NON_INDIA_PLACE_RE.test(locClean)) {
-        return { status: 'reject', reason: `Located outside India (${locClean}).` };
-      }
-      return { status: 'not_sure', reason: 'Remote job does not state whether India is eligible.' };
-    }
-    if (NON_INDIA_PLACE_RE.test(locClean)) {
-      return { status: 'reject', reason: `Located outside India (${locClean}).` };
-    }
-    return { status: 'not_sure', reason: `Could not confirm country eligibility for "${locClean}".` };
-  }
-
-  // Non-India / unspecified candidate country
-  if (!country) return { status: 'ok', reason: '' };
-  if (locClean.toLowerCase().includes(country) || (isRemote && GLOBAL_REMOTE_RE.test(combined))) {
-    return { status: 'ok', reason: '' };
-  }
-  return { status: 'ok', reason: '' };
 }
 
 export function evaluateJobFit(input: JobFitInput): JobFitResult {
@@ -203,23 +176,11 @@ export function evaluateJobFit(input: JobFitInput): JobFitResult {
   } else if (targetRoles.length === 0) {
     notSureReason = 'Add your target job titles on Profile so role fit can be checked.';
   } else {
-    let bestRoleScore = -Infinity;
-    for (const target of targetRoles) {
-      const s = scoreRoleMatch(target, title, description);
-      if (s > bestRoleScore) bestRoleScore = s;
-    }
-    if (bestRoleScore < 0) {
+    const skills = (input.profile.skills ?? []).map((s) => s.trim()).filter(Boolean);
+    if (!roleFits(targetRoles, skills, title, description)) {
       return {
         verdict: 'does_not_fit',
-        reason: `Different field from your target roles (${targetRoles.slice(0, 2).join(', ')}).`,
-        score,
-        reasons: match.reasons,
-      };
-    }
-    if (bestRoleScore < 1.5) {
-      return {
-        verdict: 'does_not_fit',
-        reason: `Title "${title}" does not match your target roles (${targetRoles.slice(0, 2).join(', ')}).`,
+        reason: `"${title}" is not the kind of job you want (${targetRoles.slice(0, 2).join(', ')}).`,
         score,
         reasons: match.reasons,
       };
@@ -228,18 +189,21 @@ export function evaluateJobFit(input: JobFitInput): JobFitResult {
 
   // 2. Experience level check (title seniority + explicit year range)
   const years = Number(input.profile.yearsExperience ?? 0) || 0;
-  if (years < 3 && SENIOR_TITLE_RE.test(title)) {
+  // A level the person asked for in their own job titles is never held against them.
+  const ownTitles = (input.profile.preferredRoles ?? []).join(' | ');
+  const tooHigh = TITLE_LEVELS.find((l) => years < l.minYears && l.re.test(title) && !l.re.test(ownTitles));
+  if (tooHigh) {
     return {
       verdict: 'does_not_fit',
-      reason: `Senior/lead/manager title "${title}" is above your experience (${years} yrs).`,
+      reason: `"${title}" is a more senior job than your experience (${years} years).`,
       score,
       reasons: match.reasons,
     };
   }
-  if (years < 5 && STAFF_PLUS_TITLE_RE.test(title)) {
+  if (years >= 3 && BEGINNER_TITLE_RE.test(title) && !BEGINNER_TITLE_RE.test(ownTitles)) {
     return {
       verdict: 'does_not_fit',
-      reason: `Staff/principal/director title "${title}" is above your experience (${years} yrs).`,
+      reason: `"${title}" is for beginners; you have ${years} years of experience.`,
       score,
       reasons: match.reasons,
     };
@@ -248,14 +212,14 @@ export function evaluateJobFit(input: JobFitInput): JobFitResult {
   if (minReqYears !== null && minReqYears > years) {
     return {
       verdict: 'does_not_fit',
-      reason: `Requires ${minReqYears}+ years of experience; your profile has ${years}.`,
+      reason: `Asks for ${minReqYears}+ years of experience; you have ${years}.`,
       score,
       reasons: match.reasons,
     };
   }
 
   // 3. Place (country + remote eligibility)
-  const place = checkPlaceFit(input.profile, location, description);
+  const place = checkPlace(input.profile, location, description, title);
   if (place.status === 'reject') {
     return {
       verdict: 'does_not_fit',

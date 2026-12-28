@@ -677,6 +677,7 @@ export function mapEmailOutreachItemRow(row: Record<string, unknown>): EmailOutr
     suggestedReply: String(row.suggested_reply ?? ''),
     meetingUrl: String(row.meeting_url ?? ''),
     interviewAt: row.interview_at ? toIsoString(row.interview_at) : null,
+    interviewSource: (['auto', 'auto_unsure', 'user'] as const).find((s) => s === row.interview_source) ?? '',
     followUpCount: Number(row.follow_up_count ?? 0) || 0,
     lastFollowUpAt: row.last_follow_up_at ? toIsoString(row.last_follow_up_at) : null,
     resumeVariantId: String(row.resume_variant_id ?? ''),

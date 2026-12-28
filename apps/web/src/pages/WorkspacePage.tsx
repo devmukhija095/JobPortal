@@ -17,6 +17,7 @@ import { useNavigate } from 'react-router-dom';
 import { api } from '../api/client';
 import { PlatformBadge } from '../components/PlatformBadge';
 import { currentPlanStep } from '../lib/run-steps';
+import { describeSearchResult, jobCheckReason } from '../lib/ui-format';
 import type {
   AgentSessionSnapshot,
   CandidateProfile,
@@ -63,7 +64,8 @@ function playAttentionTone() {
 }
 
 const BOARD_COLUMNS: Array<{ title: string; statuses: JobStatus[] }> = [
-  { title: 'Queued', statuses: ['saved', 'queued'] },
+  { title: 'Check first', statuses: ['saved'] },
+  { title: 'Queued', statuses: ['queued'] },
   { title: 'Applying', statuses: ['applying'] },
   { title: 'Needs you', statuses: ['waiting_captcha', 'waiting_login', 'waiting_review', 'needs_confirmation'] },
   { title: 'Applied', statuses: ['applied'] },
@@ -105,7 +107,7 @@ export function WorkspacePage({
 
   const [jobs, setJobs] = useState<JobOpening[]>([]);
   const [selectedIds, setSelectedIds] = useState<Set<string>>(new Set());
-  const [filter, setFilter] = useState<'all' | 'queued' | 'human' | 'applied' | 'other'>('all');
+  const [filter, setFilter] = useState<'all' | 'check' | 'queued' | 'human' | 'applied' | 'other'>('all');
   const [view, setView] = useState<'list' | 'board'>('list');
   const [tableSearch, setTableSearch] = useState('');
   const [addTab, setAddTab] = useState<'search' | 'manual' | 'csv'>(
@@ -189,7 +191,8 @@ export function WorkspacePage({
 
   const counts = useMemo(
     () => ({
-      queued: jobs.filter((j) => j.status === 'queued' || j.status === 'saved').length,
+      queued: jobs.filter((j) => j.status === 'queued').length,
+      check: jobs.filter((j) => j.status === 'saved').length,
       human: jobs.filter((j) =>
         ['waiting_captcha', 'waiting_login', 'waiting_review', 'needs_confirmation'].includes(j.status),
       ).length,
@@ -202,7 +205,8 @@ export function WorkspacePage({
   const filteredJobs = useMemo(() => {
     const q = tableSearch.trim().toLowerCase();
     return jobs.filter((job) => {
-      if (filter === 'queued' && job.status !== 'queued' && job.status !== 'saved') return false;
+      if (filter === 'queued' && job.status !== 'queued') return false;
+      if (filter === 'check' && job.status !== 'saved') return false;
       if (
         filter === 'human' &&
         !['waiting_captcha', 'waiting_login', 'waiting_review', 'needs_confirmation'].includes(job.status)
@@ -265,7 +269,7 @@ export function WorkspacePage({
       if (res.blocked) {
         setError(res.message);
       } else {
-        setNotice(`${res.message} (${res.importedCount} added to queue)`);
+        setNotice(describeSearchResult(res));
         await refreshJobs();
       }
     } catch (err) {
@@ -426,7 +430,8 @@ export function WorkspacePage({
             Job queue
           </h1>
           <p>
-            {counts.queued} queued · {counts.human} waiting · {counts.applied} applied
+            {counts.queued} queued · {counts.check > 0 && `${counts.check} to check · `}
+            {counts.human} waiting · {counts.applied} applied
           </p>
         </div>
 
@@ -638,7 +643,7 @@ export function WorkspacePage({
 
       {view === 'board' && (
         <div className="ap-scroll overflow-x-auto pb-2">
-          <div className="grid min-w-[1000px] grid-cols-5 items-start gap-3">
+          <div className="grid min-w-[1200px] grid-cols-6 items-start gap-3">
             {BOARD_COLUMNS.map((column) => {
               const inColumn = jobs.filter((j) => column.statuses.includes(j.status));
               return (
@@ -925,6 +930,7 @@ export function WorkspacePage({
                 [
                   { id: 'all', label: `All (${jobs.length})` },
                   { id: 'queued', label: `Queued (${counts.queued})` },
+                  { id: 'check', label: `Check first (${counts.check})` },
                   { id: 'human', label: `Needs you (${counts.human})` },
                   { id: 'applied', label: `Applied (${counts.applied})` },
                   { id: 'other', label: `Other (${counts.other})` },
@@ -969,7 +975,7 @@ export function WorkspacePage({
                   type="button"
                   disabled={launchingAgent}
                   onClick={() => void runJobsInAgentStudio(Array.from(selectedIds))}
-                  className="ap-btn ap-btn-primary ap-btn-sm.5"
+                  className="ap-btn ap-btn-primary ap-btn-sm"
                 >
                   <Play className="h-3 w-3" />
                   <span>{launchingAgent ? 'Starting...' : 'Apply selected'}</span>
@@ -977,7 +983,7 @@ export function WorkspacePage({
                 <button
                   type="button"
                   onClick={() => void handleBulkMarkApplied()}
-                  className="ap-btn ap-btn-secondary ap-btn-sm.5"
+                  className="ap-btn ap-btn-secondary ap-btn-sm"
                 >
                   Mark applied
                 </button>
@@ -1001,7 +1007,7 @@ export function WorkspacePage({
             </div>
           ) : (
             <div className="ap-scroll overflow-x-auto">
-              <table className="w-full text-left text-xs">
+              <table className="w-full text-left text-xs max-lg:block">
                 <thead>
                   <tr className="border-b border-line text-xs font-semibold text-muted">
                     <th className="py-2 pr-2.5">
@@ -1017,13 +1023,14 @@ export function WorkspacePage({
                       />
                     </th>
                     <th className="py-2 pr-2.5">Job &amp; site</th>
-                    <th className="py-2 pr-2.5">Status</th>
-                    <th className="py-2 text-right">Actions</th>
+                    <th className="py-2 pr-2.5 max-lg:hidden">Status</th>
+                    <th className="py-2 text-right max-lg:hidden">Actions</th>
                   </tr>
                 </thead>
-                <tbody className="divide-y divide-line">
+                {/* On a small screen each job is a small block with its buttons underneath. */}
+                <tbody className="divide-y divide-line max-lg:block">
                   {filteredJobs.map((job) => (
-                    <tr key={job.id} className="transition-colors hover:bg-well">
+                    <tr key={job.id} className="transition-colors hover:bg-well max-lg:flex max-lg:flex-wrap">
                       <td className="py-2.5 pr-2.5 align-top">
                         <input
                           type="checkbox"
@@ -1033,7 +1040,7 @@ export function WorkspacePage({
                           className="mt-1 h-3.5 w-3.5 rounded accent-link"
                         />
                       </td>
-                      <td className="py-2.5 pr-2.5 align-top">
+                      <td className="py-2.5 pr-2.5 align-top max-lg:min-w-0 max-lg:flex-1">
                         <div className="flex items-start gap-2">
                           <PlatformBadge platform={job.platform} size="sm" />
                           <div className="min-w-0">
@@ -1043,7 +1050,7 @@ export function WorkspacePage({
                               rel="noreferrer"
                               className="inline-flex items-center gap-1 font-semibold text-ink hover:text-link"
                             >
-                              <span className="truncate">{job.title}</span>
+                              <span className="lg:truncate">{job.title}</span>
                               <ExternalLink className="h-3 w-3 shrink-0 text-muted" />
                             </a>
                             <div className="mt-0.5 text-xs text-muted">
@@ -1056,6 +1063,11 @@ export function WorkspacePage({
                                 <span>{job.recruiterContact}</span>
                               </div>
                             )}
+                            {job.status === 'saved' && (
+                              <p className="mt-1 text-xs font-medium text-need-ink">
+                                {jobCheckReason(job.description) || 'Open the job and see if it fits you.'}
+                              </p>
+                            )}
                             {job.notes && <p className="mt-1 text-xs text-muted">{job.notes}</p>}
                           </div>
                         </div>
@@ -1063,25 +1075,43 @@ export function WorkspacePage({
                       <td className="py-2.5 pr-2.5 align-top">
                         <StatusChip status={job.status} />
                       </td>
-                      <td className="py-2.5 text-right align-top">
+                      <td className="py-2.5 text-right align-top max-lg:w-full max-lg:pt-0">
                         <div className="inline-flex items-center gap-1.5">
                           {job.status !== 'applied' ? (
                             <>
-                              <button
-                                type="button"
-                                disabled={launchingAgent}
-                                onClick={() => void runJobsInAgentStudio([job.id])}
-                                className="ap-btn ap-btn-secondary ap-btn-sm.5"
-                              >
-                                <Play className="h-3 w-3" />
-                                <span>Apply</span>
-                              </button>
+                              {job.status === 'saved' ? (
+                                <button
+                                  type="button"
+                                  onClick={() =>
+                                    void api
+                                      .updateJob(job.id, { status: 'queued' })
+                                      .then(refreshJobs)
+                                      .catch((err) =>
+                                        setError(err instanceof Error ? err.message : 'The job could not be added'),
+                                      )
+                                  }
+                                  className="ap-btn ap-btn-primary ap-btn-sm"
+                                >
+                                  <Plus className="h-3 w-3" />
+                                  <span>Add to queue</span>
+                                </button>
+                              ) : (
+                                <button
+                                  type="button"
+                                  disabled={launchingAgent}
+                                  onClick={() => void runJobsInAgentStudio([job.id])}
+                                  className="ap-btn ap-btn-secondary ap-btn-sm"
+                                >
+                                  <Play className="h-3 w-3" />
+                                  <span>Apply</span>
+                                </button>
+                              )}
                               <button
                                 type="button"
                                 onClick={() =>
                                   void api.updateJob(job.id, { status: 'applied' }).then(refreshJobs)
                                 }
-                                className="ap-btn ap-btn-secondary ap-btn-sm.5"
+                                className="ap-btn ap-btn-secondary ap-btn-sm"
                               >
                                 Mark applied
                               </button>
@@ -1092,7 +1122,7 @@ export function WorkspacePage({
                               onClick={() =>
                                 void api.updateJob(job.id, { status: 'queued' }).then(refreshJobs)
                               }
-                              className="ap-btn ap-btn-secondary ap-btn-sm.5"
+                              className="ap-btn ap-btn-secondary ap-btn-sm"
                             >
                               Re-queue
                             </button>

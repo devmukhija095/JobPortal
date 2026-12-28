@@ -377,6 +377,7 @@ const SCHEMA_STATEMENTS = [
      ADD COLUMN IF NOT EXISTS suggested_reply text NOT NULL DEFAULT '',
      ADD COLUMN IF NOT EXISTS meeting_url text NOT NULL DEFAULT '',
      ADD COLUMN IF NOT EXISTS interview_at timestamptz,
+     ADD COLUMN IF NOT EXISTS interview_source text NOT NULL DEFAULT '',
      ADD COLUMN IF NOT EXISTS follow_up_count integer NOT NULL DEFAULT 0,
      ADD COLUMN IF NOT EXISTS last_follow_up_at timestamptz,
      ADD COLUMN IF NOT EXISTS resume_variant_id text NOT NULL DEFAULT '',
@@ -1820,6 +1821,7 @@ export class PostgresStoreService {
         | 'suggestedReply'
         | 'meetingUrl'
         | 'interviewAt'
+        | 'interviewSource'
         | 'followUpCount'
         | 'lastFollowUpAt'
         | 'resumeVariantId'
@@ -1858,6 +1860,7 @@ export class PostgresStoreService {
     add('suggested_reply', patch.suggestedReply);
     add('meeting_url', patch.meetingUrl);
     add('interview_at', patch.interviewAt);
+    add('interview_source', patch.interviewSource);
     add('follow_up_count', patch.followUpCount);
     add('last_follow_up_at', patch.lastFollowUpAt);
     add('resume_variant_id', patch.resumeVariantId);
