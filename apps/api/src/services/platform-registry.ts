@@ -43,6 +43,17 @@ function slugify(input: string): string {
     .replace(/^-+|-+$/g, '');
 }
 
+/** Strips seniority/level words so role-slug portals (Wellfound, Internshala, Hirist) never 404 or return garbage. */
+function stripRoleLevel(input: string): string {
+  const cleaned = input
+    .replace(/\(\s*(?:fresher|freshers|entry[-\s]?level|junior|jr\.?|intern(?:ship)?|trainee|senior|sr\.?|lead|0\s*[-–]\s*1\s*(?:yrs?|years?))\s*\)/gi, ' ')
+    .replace(/\b(?:0\s*[-–]\s*1\s*(?:yrs?|years?)|entry[-\s]?level|freshers?|fresher|trainee|graduate|junior|jr\.?|associate|senior|sr\.?)\b/gi, ' ')
+    .replace(/^[-–,|\s]+|[-–,|\s]+$/g, '')
+    .replace(/\s{2,}/g, ' ')
+    .trim();
+  return cleaned || input.trim();
+}
+
 /** Some sites only know the older city name in their addresses. */
 function olderCityName(location: string): string {
   const city = location.trim();
@@ -127,14 +138,14 @@ export const PLATFORM_REGISTRY: Record<PlatformName, PlatformAdapter> = {
     supportsSearch: true,
     supportsLogin: true,
     buildSearchUrl: (query, location) => {
-      const slug = slugify(query);
+      const slug = slugify(stripRoleLevel(query));
       const loc = slugify(olderCityName(location));
       if (slug && loc) return `https://www.instahyre.com/${slug}-jobs-in-${loc}/`;
       if (slug) return `https://www.instahyre.com/${slug}-jobs/`;
       return 'https://www.instahyre.com/search-jobs/';
     },
     buildFallbackSearchUrls: (query) => {
-      const slug = slugify(query);
+      const slug = slugify(stripRoleLevel(query));
       return slug ? [`https://www.instahyre.com/${slug}-jobs/`] : [];
     },
     extraction: {
@@ -179,7 +190,7 @@ export const PLATFORM_REGISTRY: Record<PlatformName, PlatformAdapter> = {
     supportsSearch: true,
     supportsLogin: true,
     buildSearchUrl: (query) => {
-      const slug = slugify(query);
+      const slug = slugify(stripRoleLevel(query));
       return slug ? `https://wellfound.com/role/${slug}` : 'https://wellfound.com/jobs';
     },
     extraction: {
@@ -217,7 +228,7 @@ export const PLATFORM_REGISTRY: Record<PlatformName, PlatformAdapter> = {
     supportsSearch: true,
     supportsLogin: true,
     buildSearchUrl: (query, location) => {
-      const slug = slugify(query);
+      const slug = slugify(stripRoleLevel(query));
       const loc = slugify(location);
       if (slug && loc) return `https://cutshort.io/jobs/${slug}-jobs-in-${loc}`;
       if (slug) return `https://cutshort.io/jobs/${slug}-jobs`;
@@ -254,7 +265,7 @@ export const PLATFORM_REGISTRY: Record<PlatformName, PlatformAdapter> = {
     supportsSearch: true,
     supportsLogin: true,
     buildSearchUrl: (query, location) => {
-      const slug = slugify(query) || 'software';
+      const slug = slugify(stripRoleLevel(query)) || 'software';
       const loc = slugify(location);
       return `https://www.naukri.com/${encodeURIComponent(slug)}-jobs${loc ? `-in-${encodeURIComponent(loc)}` : ''}`;
     },
@@ -386,7 +397,7 @@ export const PLATFORM_REGISTRY: Record<PlatformName, PlatformAdapter> = {
     supportsSearch: true,
     supportsLogin: true,
     buildSearchUrl: (query) => {
-      const slug = slugify(query);
+      const slug = slugify(stripRoleLevel(query));
       return slug ? `https://www.hirist.com/search/${slug}` : 'https://www.hirist.com/';
     },
     extraction: {
@@ -530,7 +541,7 @@ export const PLATFORM_REGISTRY: Record<PlatformName, PlatformAdapter> = {
     supportsSearch: true,
     supportsLogin: true,
     buildSearchUrl: (query) => {
-      const slug = slugify(query);
+      const slug = slugify(stripRoleLevel(query));
       if (!slug) return 'https://www.iimjobs.com/';
       return `https://www.iimjobs.com/search/${slug}`;
     },
@@ -565,7 +576,7 @@ export const PLATFORM_REGISTRY: Record<PlatformName, PlatformAdapter> = {
     supportsSearch: true,
     supportsLogin: true,
     buildSearchUrl: (query, location) => {
-      const slug = slugify(query);
+      const slug = slugify(stripRoleLevel(query));
       const loc = slugify(location);
       if (slug && loc) return `https://internshala.com/jobs/${slug}-jobs-in-${loc}/`;
       if (slug) return `https://internshala.com/jobs/${slug}-jobs/`;

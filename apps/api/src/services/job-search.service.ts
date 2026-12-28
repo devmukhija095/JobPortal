@@ -339,6 +339,53 @@ export function classifySearchPageError(
   };
 }
 
+export type SearchQueryLevel = 'fresher' | 'intern' | 'entry' | 'junior' | 'senior' | null;
+
+export interface ParsedSearchQuery {
+  role: string;
+  level: SearchQueryLevel;
+  location: string;
+}
+
+/** Splits freeform search queries (e.g. "React Developer Fresher in Pune") into clean role, level, and location. */
+export function splitSearchQuery(rawQuery: string, rawLocation = ''): ParsedSearchQuery {
+  let working = (rawQuery || '').replace(/\s+/g, ' ').trim();
+  let location = (rawLocation || '').replace(/\s+/g, ' ').trim();
+  let level: SearchQueryLevel = null;
+
+  // Extract trailing "in <place>" when location is not already passed
+  const locMatch = working.match(/\s+\bin\s+([A-Za-z][A-Za-z\s.-]{1,40})$/i);
+  if (locMatch?.[1]) {
+    if (!location) location = locMatch[1].trim();
+    working = working.slice(0, locMatch.index).trim();
+  }
+
+  // Detect level words
+  if (/\b(?:0\s*[-–]\s*1\s*(?:yrs?|years?)|freshers?|trainee|graduate)\b/i.test(working)) {
+    level = 'fresher';
+  } else if (/\bintern(?:ship)?\b/i.test(working)) {
+    level = 'intern';
+  } else if (/\bentry[-\s]?level\b/i.test(working)) {
+    level = 'entry';
+  } else if (/\b(?:junior|jr\.?|associate)\b/i.test(working)) {
+    level = 'junior';
+  } else if (/\b(?:senior|sr\.?)\b/i.test(working)) {
+    level = 'senior';
+  }
+
+  // Strip level wrappers/tokens from the role slug while keeping the word if it's the whole query (e.g. "Intern")
+  const stripped = working
+    .replace(/\(\s*(?:fresher|freshers|entry[-\s]?level|junior|jr\.?|intern(?:ship)?|trainee|senior|sr\.?|0\s*[-–]\s*1\s*(?:yrs?|years?))\s*\)/gi, ' ')
+    .replace(/\b(?:0\s*[-–]\s*1\s*(?:yrs?|years?)|entry[-\s]?level|freshers?|trainee|graduate|junior|jr\.?|associate|senior|sr\.?|intern(?:ship)?)\b/gi, ' ')
+    .replace(/(?:^|\s)[-–|]+\s*/g, ' ')
+    .replace(/\s*[-–|]+(?:\s|$)/g, ' ')
+    .replace(/\s{2,}/g, ' ')
+    .trim();
+
+  const role = stripped || working;
+  return { role, level, location };
+}
+
 /**
  * Single shared Playwright search & extraction path used by both the Queue page
  * (`/api/platforms/:platform/search-jobs`) and the Agent page (`runSearchJobs`).
@@ -355,8 +402,13 @@ export async function executeSharedPortalSearch(params: {
   minExpectedInrLpa?: number;
   minExpectedUsdAnnual?: number;
   maxJobAgeDays?: number;
+  fallbackRoles?: string[];
+  _isFallbackRetry?: boolean;
 }): Promise<SharedSearchResult> {
-  const { page, adapter, query, location, maxResults } = params;
+  const { page, adapter, maxResults } = params;
+  const parsedQuery = splitSearchQuery(params.query, params.location);
+  const query = parsedQuery.role;
+  const location = parsedQuery.location;
 
   if (!adapter.supportsSearch) {
     return {
@@ -738,21 +790,50 @@ export async function executeSharedPortalSearch(params: {
       droppedCount,
     };
   }
-  if (/no\s+(?:jobs?|results?|openings?|matches?)\s+(?:found|match|available)|0\s+(?:jobs?|results?)\s+found|we\s+couldn'?t\s+find\s+any\s+jobs/i.test(lowerBody)) {
+  const maybeRetryWithNextTitle = async (emptyResult: SharedSearchResult): Promise<SharedSearchResult> => {
+    if (params._isFallbackRetry || emptyResult.blocked !== 'no_jobs') return emptyResult;
+    const altRoles = [
+      ...(params.fallbackRoles ?? []),
+      ...(params.profile?.preferredRoles ?? []),
+    ]
+      .map((r) => splitSearchQuery(r).role.trim())
+      .filter((r) => r && r.toLowerCase() !== query.toLowerCase());
+    const nextRole = altRoles[0];
+    if (!nextRole) return emptyResult;
+    const retried = await executeSharedPortalSearch({
+      ...params,
+      query: nextRole,
+      location,
+      fallbackRoles: [],
+      _isFallbackRetry: true,
+    });
+    if (retried.jobs.length > 0) {
+      return {
+        ...retried,
+        message: `${retried.message} (Tried "${nextRole}" after no suitable "${params.query}" results.)`,
+      };
+    }
     return {
+      ...retried,
+      message: `No suitable jobs today on ${adapter.name} for "${params.query}" or "${nextRole}".`,
+    };
+  };
+
+  if (/no\s+(?:jobs?|results?|openings?|matches?)\s+(?:found|match|available)|0\s+(?:jobs?|results?)\s+found|we\s+couldn'?t\s+find\s+any\s+jobs/i.test(lowerBody)) {
+    return maybeRetryWithNextTitle({
       blocked: 'no_jobs',
-      message: `No jobs matched "${query}"${location ? ` in ${location}` : ''} on ${adapter.name}.`,
+      message: `No jobs matched "${params.query}"${location ? ` in ${location}` : ''} on ${adapter.name}.`,
       jobs: [],
       droppedCount,
-    };
+    });
   }
   if (normalized.length > 0 && finalJobs.length === 0) {
-    return {
+    return maybeRetryWithNextTitle({
       blocked: 'no_jobs',
-      message: `${adapter.name} returned ${normalized.length} listing(s), but none matched "${query}" (${droppedCount} dropped as unrelated).`,
+      message: `${adapter.name} returned ${normalized.length} listing(s), but none matched "${params.query}" (${droppedCount + fitDropped} dropped).`,
       jobs: [],
-      droppedCount,
-    };
+      droppedCount: droppedCount + fitDropped,
+    });
   }
   return {
     blocked: 'site_changed',

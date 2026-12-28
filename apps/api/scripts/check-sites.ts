@@ -31,8 +31,15 @@ function argument(name: string, fallback: string): string {
   return at > 0 ? (process.argv[at + 1] ?? fallback) : fallback;
 }
 
+const customRole = process.argv.includes('--role');
 const role = argument('role', 'Software Engineer');
 const city = argument('city', 'Bengaluru');
+const queriesToRun: Array<{ role: string; city: string }> = customRole
+  ? [{ role, city }]
+  : [
+      { role, city },
+      { role: 'Frontend Developer Fresher', city: 'Pune' },
+    ];
 const wanted = argument('sites', '')
   .split(',')
   .map((s) => s.trim())
@@ -56,11 +63,11 @@ const store = new DataStoreService({ dataDir });
 const runner = new PlaywrightRunnerService(store);
 const user = { id: 'check-sites', email: 'check-sites@example.com', accessToken: '' };
 
-async function checkSite(id: PlatformId): Promise<SiteResult> {
+async function checkSite(id: PlatformId, qRole: string, qCity: string): Promise<SiteResult> {
   let timer: NodeJS.Timeout | undefined;
   try {
     const result = await Promise.race([
-      runner.searchPortalJobs(user, id, { query: role, location: city, maxResults: 10 }),
+      runner.searchPortalJobs(user, id, { query: qRole, location: qCity, maxResults: 10 }),
       new Promise<never>((_, reject) => {
         timer = setTimeout(() => reject(new Error('No answer within 90 seconds')), TIMEOUT_MS);
       }),
@@ -77,25 +84,30 @@ async function checkSite(id: PlatformId): Promise<SiteResult> {
   }
 }
 
-console.log(`Searching ${sites.length} site(s) for "${role}" in ${city}...\n`);
-const results: SiteResult[] = [];
-const waiting = [...sites];
-await Promise.all(
-  Array.from({ length: AT_THE_SAME_TIME }, async () => {
-    for (let id = waiting.shift(); id; id = waiting.shift()) {
-      const result = await checkSite(id);
-      results.push(result);
-      console.log(`${result.state.padEnd(13)}${getPlatformAdapter(id).name.padEnd(24)}${result.detail}`);
-    }
-  }),
-);
+const allResults: SiteResult[] = [];
+for (const q of queriesToRun) {
+  console.log(`\nSearching ${sites.length} site(s) for "${q.role}" in ${q.city}...\n`);
+  const results: SiteResult[] = [];
+  const waiting = [...sites];
+  await Promise.all(
+    Array.from({ length: AT_THE_SAME_TIME }, async () => {
+      for (let id = waiting.shift(); id; id = waiting.shift()) {
+        const result = await checkSite(id, q.role, q.city);
+        results.push(result);
+        console.log(`${result.state.padEnd(13)}${getPlatformAdapter(id).name.padEnd(24)}${result.detail}`);
+      }
+    }),
+  );
+  allResults.push(...results);
+  const qProblems = results.filter((r) => r.state === 'PROBLEM');
+  console.log(
+    `\n${results.length - qProblems.length} of ${results.length} sites answered for "${q.role}" in ${q.city}.` +
+      (qProblems.length ? ` Needs a look: ${qProblems.map((r) => r.id).join(', ')}` : ''),
+  );
+}
 
 await runner.closeAll();
 await fs.rm(dataDir, { recursive: true, force: true }).catch(() => undefined);
 
-const problems = results.filter((r) => r.state === 'PROBLEM');
-console.log(
-  `\n${results.length - problems.length} of ${results.length} sites answered.` +
-    (problems.length ? ` Needs a look: ${problems.map((r) => r.id).join(', ')}` : ''),
-);
+const problems = allResults.filter((r) => r.state === 'PROBLEM');
 process.exit(problems.length ? 1 : 0);
