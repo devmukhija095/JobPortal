@@ -11,6 +11,7 @@ import { getStartOfUtcDayIso } from '../services/email-outreach.service.js';
 import { inferImapFromSmtpHost } from '../services/imap-sync.service.js';
 import { computeJobMatchScore } from '../services/match-score.service.js';
 import { recomputeSavedInterviewTime } from '../services/reply-intelligence.service.js';
+import { listActiveSiteBackoffs } from '../services/site-backoff.service.js';
 import {
   RunAutomationSchema,
   UpdateAutomationConfigSchema,
@@ -269,7 +270,8 @@ async function buildDashboardSummary(
     }))
     .sort((a, b) => b.date.localeCompare(a.date));
 
-  const localNow = getLocalDateParts(new Date(), tz);
+  const localNow = getLocalDateParts(scheduler.now(), tz);
+  const siteBackoffs = await listActiveSiteBackoffs(store, user.id, scheduler.now());
   const nextAction = evaluateScheduleAction({
     enabled: settings.automationEnabled,
     dateKey: localNow.dateKey,
@@ -363,6 +365,7 @@ async function buildDashboardSummary(
       attachResume: settings.attachResume,
       useLlmPersonalize: settings.useLlmPersonalize,
       savedSessionPlatforms,
+      siteBackoffs,
       nextAction,
       localDateKey: localNow.dateKey,
       localHour: localNow.hour,

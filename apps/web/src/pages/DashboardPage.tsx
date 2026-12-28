@@ -518,6 +518,21 @@ export function DashboardPage({
         onClick: () => onNavigatePlatform(job.platform),
       });
     }
+    for (const backoff of summary?.automation.siteBackoffs ?? []) {
+      const until = new Date(backoff.expiresAt).toLocaleString('en-US', {
+        month: 'short',
+        day: 'numeric',
+        hour: 'numeric',
+        minute: '2-digit',
+      });
+      items.push({
+        id: `backoff-${backoff.platform}`,
+        title: `${siteName(backoff.platform)} · Check needed`,
+        detail: `Paused until ${until}. Open the page to finish the human check.`,
+        cta: 'Open page',
+        onClick: () => onNavigatePlatform(backoff.platform),
+      });
+    }
     const drafts = kpis?.emailQueued ?? 0;
     if (drafts > 0) {
       items.push({
@@ -539,7 +554,7 @@ export function DashboardPage({
       });
     }
     return items.slice(0, 4);
-  }, [waitingJobs, kpis?.emailQueued, summary?.reports, navigate, onNavigatePlatform, setActiveTab, siteName]);
+  }, [waitingJobs, kpis?.emailQueued, summary?.automation.siteBackoffs, summary?.reports, navigate, onNavigatePlatform, setActiveTab, siteName]);
 
   const interviews = useMemo(
     () => (summary?.byDate ?? []).flatMap((b) => b.applications).filter((a) => a.replyCategory === 'interview_invite'),

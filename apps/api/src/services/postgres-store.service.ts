@@ -2144,6 +2144,58 @@ export class PostgresStoreService {
     );
   }
 
+  async getSchedulerRecord(
+    lockKey: string,
+  ): Promise<{ lockKey: string; ownerId: string; expiresAt: string } | null> {
+    await this.ensureReady();
+    const res = await this.pool.query<{ lock_key: string; owner_id: string; expires_at: string }>(
+      'SELECT lock_key, owner_id, expires_at FROM public.automation_scheduler_locks WHERE lock_key = $1 LIMIT 1',
+      [lockKey],
+    );
+    const row = res.rows[0];
+    if (!row) return null;
+    return {
+      lockKey: String(row.lock_key),
+      ownerId: String(row.owner_id),
+      expiresAt: toIsoString(row.expires_at),
+    };
+  }
+
+  async setSchedulerRecord(lockKey: string, ownerId: string, expiresAtIso: string): Promise<void> {
+    await this.ensureReady();
+    await this.pool.query(
+      `INSERT INTO public.automation_scheduler_locks (lock_key, owner_id, expires_at, updated_at)
+       VALUES ($1, $2, $3, $4)
+       ON CONFLICT (lock_key) DO UPDATE SET
+         owner_id = EXCLUDED.owner_id,
+         expires_at = EXCLUDED.expires_at,
+         updated_at = EXCLUDED.updated_at`,
+      [lockKey, ownerId, expiresAtIso, new Date().toISOString()],
+    );
+  }
+
+  async deleteSchedulerRecord(lockKey: string): Promise<void> {
+    await this.ensureReady();
+    await this.pool.query('DELETE FROM public.automation_scheduler_locks WHERE lock_key = $1', [
+      lockKey,
+    ]);
+  }
+
+  async listSchedulerRecordsByPrefix(
+    prefix: string,
+  ): Promise<Array<{ lockKey: string; ownerId: string; expiresAt: string }>> {
+    await this.ensureReady();
+    const res = await this.pool.query<{ lock_key: string; owner_id: string; expires_at: string }>(
+      'SELECT lock_key, owner_id, expires_at FROM public.automation_scheduler_locks WHERE lock_key LIKE $1',
+      [`${prefix}%`],
+    );
+    return res.rows.map((row) => ({
+      lockKey: String(row.lock_key),
+      ownerId: String(row.owner_id),
+      expiresAt: toIsoString(row.expires_at),
+    }));
+  }
+
   // ---- Multi-Resume Variants ----
 
   async listResumeVariants(userId: string): Promise<ResumeVariant[]> {

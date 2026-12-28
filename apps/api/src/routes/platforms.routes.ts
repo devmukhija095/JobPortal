@@ -4,6 +4,11 @@ import { createAuthGuard } from '../middleware/auth.middleware.js';
 import type { DataStoreService } from '../services/data-store.service.js';
 import { getPlatformAdapter } from '../services/platform-registry.js';
 import type { PlaywrightRunnerService } from '../services/playwright-runner.service.js';
+import {
+  clearSiteBackoff,
+  listActiveSiteBackoffs,
+  type SiteBackoffEntry,
+} from '../services/site-backoff.service.js';
 import { PLATFORM_IDS, PlatformSchema } from '../types.js';
 
 const SearchJobsSchema = z.object({
@@ -16,12 +21,15 @@ const SearchJobsSchema = z.object({
 function serializePlatformSummary(
   connections: Awaited<ReturnType<DataStoreService['getPlatforms']>>,
   jobs: Awaited<ReturnType<DataStoreService['listJobs']>>,
+  backoffs: SiteBackoffEntry[] = [],
 ) {
+  const backoffByPlatform = new Map(backoffs.map((b) => [b.platform, b]));
   return connections.map((conn) => {
     const adapter = getPlatformAdapter(conn.platform);
     const platformJobs = jobs.filter((j) => j.platform === conn.platform);
     return {
       ...conn,
+      backoff: backoffByPlatform.get(conn.platform) ?? null,
       meta: {
         name: adapter.name,
         domain: adapter.domain,
@@ -51,15 +59,34 @@ export function registerPlatformRoutes(
   app: FastifyInstance,
   store: DataStoreService,
   runner: PlaywrightRunnerService,
+  options: { now?: () => Date } = {},
 ): void {
   const requireAuth = createAuthGuard(store);
+  const now = () => options.now?.() ?? new Date();
 
   app.get('/api/platforms', { preHandler: [requireAuth] }, async (req) => {
-    const [connections, jobs] = await Promise.all([
+    const [connections, jobs, backoffs] = await Promise.all([
       store.getPlatforms(req.authUser!),
       store.listJobs(req.authUser!),
+      listActiveSiteBackoffs(store, req.authUser!.id, now()),
     ]);
-    return { platforms: serializePlatformSummary(connections, jobs) };
+    return { platforms: serializePlatformSummary(connections, jobs, backoffs) };
+  });
+
+  app.post('/api/platforms/:platform/clear-backoff', { preHandler: [requireAuth] }, async (req, reply) => {
+    const parsedPlatform = PlatformSchema.safeParse((req.params as { platform?: string }).platform);
+    if (!parsedPlatform.success) {
+      return reply.code(400).send({
+        error: `Unsupported platform. Supported: ${PLATFORM_IDS.join(', ')}.`,
+      });
+    }
+    await clearSiteBackoff(store, req.authUser!.id, parsedPlatform.data);
+    const [connections, jobs, backoffs] = await Promise.all([
+      store.getPlatforms(req.authUser!),
+      store.listJobs(req.authUser!),
+      listActiveSiteBackoffs(store, req.authUser!.id, now()),
+    ]);
+    return { cleared: true, platforms: serializePlatformSummary(connections, jobs, backoffs) };
   });
 
   app.post('/api/platforms/:platform/select', { preHandler: [requireAuth] }, async (req, reply) => {

@@ -60,6 +60,7 @@ export interface BuildAppOptions {
   fetchFn?: typeof fetch;
   mxResolver?: MxResolver;
   enableScheduler?: boolean;
+  now?: () => Date;
 }
 
 export async function buildApp(options: BuildAppOptions = {}): Promise<{
@@ -83,6 +84,7 @@ export async function buildApp(options: BuildAppOptions = {}): Promise<{
     imapClientFactory: options.imapClientFactory,
     fetchFn: options.fetchFn,
     mxResolver: options.mxResolver,
+    now: options.now,
   });
 
   await app.register(websocket);
@@ -110,7 +112,7 @@ export async function buildApp(options: BuildAppOptions = {}): Promise<{
   registerHealthRoutes(app, store);
   registerAuthRoutes(app, store);
   registerProfileRoutes(app, store);
-  registerPlatformRoutes(app, store, runner);
+  registerPlatformRoutes(app, store, runner, { now: options.now });
   registerJobRoutes(app, store);
   registerAgentRoutes(app, store, agent);
   registerOutreachRoutes(app, store, agent, {

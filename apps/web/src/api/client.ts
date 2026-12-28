@@ -174,6 +174,12 @@ export const api = {
       { method: 'POST' },
     ),
 
+  clearSiteBackoff: (platform: PlatformName) =>
+    request<{ cleared: boolean; platforms: PlatformSummary[] }>(
+      `/api/platforms/${platform}/clear-backoff`,
+      { method: 'POST' },
+    ),
+
   openPortalLogin: (platform: PlatformName) =>
     request<{ opened: boolean; url: string; message: string }>(
       `/api/platforms/${platform}/open-login`,

@@ -94,10 +94,19 @@ export interface PlatformMeta {
   supportsLogin: boolean;
 }
 
+export interface SiteBackoffEntry {
+  platform: PlatformName;
+  reason: 'captcha' | 'blocked';
+  hits: number;
+  message: string;
+  expiresAt: string;
+}
+
 export interface PlatformSummary {
   userId: string;
   platform: PlatformName;
   isSelected: boolean;
+  backoff?: SiteBackoffEntry | null;
   sessionSaved: boolean;
   lastUsedAt: string | null;
   meta: PlatformMeta;
@@ -606,6 +615,7 @@ export interface DashboardAutomationState {
   attachResume: boolean;
   useLlmPersonalize: boolean;
   savedSessionPlatforms: string[];
+  siteBackoffs?: SiteBackoffEntry[];
   nextAction: 'none' | 'scan' | 'apply';
   localDateKey: string;
   localHour: number;

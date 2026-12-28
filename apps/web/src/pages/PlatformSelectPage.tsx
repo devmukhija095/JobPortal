@@ -293,11 +293,15 @@ export function PlatformSelectPage({
             const isQueuedOnly = !isActive && item.counts.queued > 0;
 
             const microLine =
-              item.counts.applied > 0
-                ? `${item.counts.applied} applied · ${item.sessionSaved ? 'Session saved' : 'History'}`
-                : item.counts.queued > 0
-                  ? `${item.counts.queued} queued`
-                  : item.meta.tagline;
+              item.backoff
+                ? `Needs you — paused until ${new Date(item.backoff.expiresAt).toLocaleString('en-US', { month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' })}`
+                : item.counts.applied > 0
+                  ? `${item.counts.applied} applied · ${item.sessionSaved ? 'Session saved' : 'History'}`
+                  : item.counts.queued > 0
+                    ? `${item.counts.queued} queued`
+                    : item.platform === 'indeed' && !item.sessionSaved
+                      ? 'Off by default — turn on in Settings after checking'
+                      : item.meta.tagline;
 
             return (
               <div
@@ -331,7 +335,9 @@ export function PlatformSelectPage({
                     </div>
                   </div>
 
-                  {isActive ? (
+                  {item.backoff ? (
+                    <StatusChip status="waiting_captcha" tone="needs" label="Needs you" />
+                  ) : isActive ? (
                     <StatusChip status="applied" tone="done" label={item.sessionSaved ? 'Signed in' : 'Ready'} />
                   ) : isQueuedOnly ? (
                     <StatusChip status="queued" tone="needs" label="Queued" />
@@ -342,6 +348,27 @@ export function PlatformSelectPage({
 
                 <div className="flex items-center justify-between gap-2">
                   <div className="flex items-center gap-1.5">
+                    {item.backoff && (
+                      <button
+                        type="button"
+                        disabled={isBusy}
+                        onClick={async () => {
+                          setBusyPlatform(item.platform);
+                          try {
+                            const res = await api.clearSiteBackoff(item.platform);
+                            onPlatformsUpdated(res.platforms);
+                            setMessage(`${item.meta.name} is ready to search again.`);
+                          } catch (err) {
+                            setError(err instanceof Error ? err.message : 'Unable to clear pause');
+                          } finally {
+                            setBusyPlatform(null);
+                          }
+                        }}
+                        className="ap-btn ap-btn-secondary ap-btn-sm border-pri-line bg-peach text-link"
+                      >
+                        Resume search
+                      </button>
+                    )}
                     {item.meta.supportsLogin && (
                       <button
                         type="button"

@@ -3056,6 +3056,98 @@ export class DataStoreService {
     });
   }
 
+  async getSchedulerRecord(
+    lockKey: string,
+  ): Promise<{ lockKey: string; ownerId: string; expiresAt: string } | null> {
+    if (this.mode === 'postgres') {
+      return this.postgres!.getSchedulerRecord(lockKey);
+    }
+    if (this.mode === 'supabase') {
+      const sb = this.createServiceSupabase();
+      const { data } = await sb
+        .from('automation_scheduler_locks')
+        .select('lock_key, owner_id, expires_at')
+        .eq('lock_key', lockKey)
+        .maybeSingle();
+      if (!data) return null;
+      return {
+        lockKey: String(data.lock_key),
+        ownerId: String(data.owner_id),
+        expiresAt: toIsoString(data.expires_at),
+      };
+    }
+    const db = await this.readLocalDb();
+    const match = (db.schedulerLocks ?? []).find((l) => l.lockKey === lockKey);
+    return match ? { ...match } : null;
+  }
+
+  async setSchedulerRecord(lockKey: string, ownerId: string, expiresAtIso: string): Promise<void> {
+    if (this.mode === 'postgres') {
+      await this.postgres!.setSchedulerRecord(lockKey, ownerId, expiresAtIso);
+      return;
+    }
+    if (this.mode === 'supabase') {
+      const sb = this.createServiceSupabase();
+      await sb.from('automation_scheduler_locks').upsert({
+        lock_key: lockKey,
+        owner_id: ownerId,
+        expires_at: expiresAtIso,
+        updated_at: new Date().toISOString(),
+      });
+      return;
+    }
+    await this.mutateLocalDb((db) => {
+      const locks = db.schedulerLocks ?? (db.schedulerLocks = []);
+      const existing = locks.find((l) => l.lockKey === lockKey);
+      if (existing) {
+        existing.ownerId = ownerId;
+        existing.expiresAt = expiresAtIso;
+      } else {
+        locks.push({ lockKey, ownerId, expiresAt: expiresAtIso });
+      }
+    });
+  }
+
+  async deleteSchedulerRecord(lockKey: string): Promise<void> {
+    if (this.mode === 'postgres') {
+      await this.postgres!.deleteSchedulerRecord(lockKey);
+      return;
+    }
+    if (this.mode === 'supabase') {
+      const sb = this.createServiceSupabase();
+      await sb.from('automation_scheduler_locks').delete().eq('lock_key', lockKey);
+      return;
+    }
+    await this.mutateLocalDb((db) => {
+      const locks = db.schedulerLocks ?? [];
+      db.schedulerLocks = locks.filter((l) => l.lockKey !== lockKey);
+    });
+  }
+
+  async listSchedulerRecordsByPrefix(
+    prefix: string,
+  ): Promise<Array<{ lockKey: string; ownerId: string; expiresAt: string }>> {
+    if (this.mode === 'postgres') {
+      return this.postgres!.listSchedulerRecordsByPrefix(prefix);
+    }
+    if (this.mode === 'supabase') {
+      const sb = this.createServiceSupabase();
+      const { data } = await sb
+        .from('automation_scheduler_locks')
+        .select('lock_key, owner_id, expires_at')
+        .like('lock_key', `${prefix}%`);
+      return (data ?? []).map((row) => ({
+        lockKey: String(row.lock_key),
+        ownerId: String(row.owner_id),
+        expiresAt: toIsoString(row.expires_at),
+      }));
+    }
+    const db = await this.readLocalDb();
+    return (db.schedulerLocks ?? [])
+      .filter((l) => l.lockKey.startsWith(prefix))
+      .map((l) => ({ ...l }));
+  }
+
   // ---- Multi-Resume Variants ----
 
   async listResumeVariants(userId: string): Promise<ResumeVariant[]> {

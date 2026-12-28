@@ -24,6 +24,11 @@ import {
   sendOutreachBatch,
   type SendOutreachBatchResult,
 } from './outreach-runner.js';
+import {
+  clearSiteBackoff,
+  getActiveSiteBackoff,
+  recordSiteBackoff,
+} from './site-backoff.service.js';
 import type {
   AuthUser,
   AutomationRunReport,
@@ -227,6 +232,10 @@ export class AutomationSchedulerService {
     return this.mxResolver;
   }
 
+  now(): Date {
+    return this.nowFn();
+  }
+
   start(intervalMs = 60_000): void {
     if (this.timer) return;
     this.timer = setInterval(() => {
@@ -339,6 +348,27 @@ export class AutomationSchedulerService {
     for (const platform of platforms) {
       platformsScanned.push(platform);
 
+      const activeBackoff = await getActiveSiteBackoff(this.store, user.id, platform, this.nowFn());
+      if (activeBackoff) {
+        const untilText = new Date(activeBackoff.expiresAt).toLocaleString('en-US', {
+          month: 'short',
+          day: 'numeric',
+          hour: 'numeric',
+          minute: '2-digit',
+        });
+        const detail = `${platform}: Needs you — paused until ${untilText} after a verification check. Open ${platform} to finish it; never bypassed.`;
+        gateNotes.push(detail);
+        siteResults.push({
+          platform,
+          status: 'backoff',
+          detail,
+          jobsFound: 0,
+          emailsFound: 0,
+          phoneLeadsFound: 0,
+        });
+        continue;
+      }
+
       if (platform === 'linkedin') {
         let siteEmails = 0;
         let sitePhones = 0;
@@ -357,9 +387,24 @@ export class AutomationSchedulerService {
             if (scanResult.gate !== 'none') {
               siteStatus = scanResult.gate === 'login' ? 'sign_in_needed' : 'captcha';
               siteDetail = scanResult.gateReason || 'sign-in or CAPTCHA required';
-              gateNotes.push(
-                `${platform}: paused at ${scanResult.gate} gate (${siteDetail}). Never bypassed.`,
-              );
+              if (scanResult.gate === 'captcha') {
+                const entry = await recordSiteBackoff(
+                  this.store,
+                  user.id,
+                  platform,
+                  'captcha',
+                  siteDetail,
+                  this.nowFn(),
+                );
+                const hrs = entry.hits <= 1 ? '6 hours' : '24 hours';
+                gateNotes.push(
+                  `${platform}: paused at captcha gate — Needs you (${siteDetail}). Paused for ${hrs}; never bypassed.`,
+                );
+              } else {
+                gateNotes.push(
+                  `${platform}: paused at ${scanResult.gate} gate (${siteDetail}). Never bypassed.`,
+                );
+              }
               break;
             }
 
@@ -393,6 +438,9 @@ export class AutomationSchedulerService {
         if (siteStatus === 'nothing_suitable' && (siteEmails > 0 || sitePhones > 0)) {
           siteStatus = 'found';
           siteDetail = `${siteEmails} email(s), ${sitePhones} phone lead(s)`;
+        }
+        if (siteStatus === 'found' || siteStatus === 'nothing_suitable') {
+          await clearSiteBackoff(this.store, user.id, platform).catch(() => undefined);
         }
         siteResults.push({
           platform,
@@ -437,8 +485,17 @@ export class AutomationSchedulerService {
           continue;
         }
         if (searchResult.blocked === 'captcha' || searchResult.blocked === 'blocked') {
+          const entry = await recordSiteBackoff(
+            this.store,
+            user.id,
+            platform,
+            searchResult.blocked === 'blocked' ? 'blocked' : 'captcha',
+            searchResult.message || 'Verification check required.',
+            this.nowFn(),
+          );
+          const hrs = entry.hits <= 1 ? '6 hours' : '24 hours';
           gateNotes.push(
-            `${platform}: paused at captcha gate (${searchResult.message || 'verification required'}). Never bypassed.`,
+            `${platform}: paused at captcha gate — Needs you (${searchResult.message || 'verification required'}). Paused for ${hrs}; never bypassed.`,
           );
           siteResults.push({
             platform,
@@ -509,6 +566,7 @@ export class AutomationSchedulerService {
           duplicatesSkipped += phoneRes.skippedDuplicates.length;
         }
 
+        await clearSiteBackoff(this.store, user.id, platform).catch(() => undefined);
         const foundAnything = searchResult.jobs.length > 0 || siteEmails > 0 || sitePhones > 0;
         siteResults.push({
           platform,

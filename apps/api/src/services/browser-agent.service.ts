@@ -30,6 +30,7 @@ import { refuseAnswer, SECRET_FIELD_RE, type AnswerFacts } from '../agent/answer
 import { classifyQuestion, cleanQuestionLabel, stripSelectOptionText } from '../agent/question-match.js';
 import { createBrowserTools, type BrowserHost, type PageScan, type PlanStepInput } from '../agent/browser-tools.js';
 import { runClaudeLoop, type ClaudeConversation } from '../agent/claude-loop.js';
+import { clearSiteBackoff } from './site-backoff.service.js';
 import { buildOpening, CLAUDE_AGENT_SYSTEM } from '../agent/prompt.js';
 import {
   buildAtsPromptPlaybook,
@@ -3122,10 +3123,12 @@ export class BrowserAgentService {
         return this.toSnapshot(session, true);
       }
       this.updatePlanStep(session, 'review', 'done', 'Human verification completed');
+      await clearSiteBackoff(this.store, user.id, platform).catch(() => undefined);
     }
 
     if (previousReason === 'login') {
       await withTimeout(this.saveSession(user, platform), 4000).catch(() => undefined);
+      await clearSiteBackoff(this.store, user.id, platform).catch(() => undefined);
     }
 
     if (previousReason === 'review' || previousReason === 'captcha') {
