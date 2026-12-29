@@ -4,6 +4,7 @@ import {
   ChevronDown,
   ChevronUp,
   Loader2,
+  Mail,
   Plus,
   Save,
   ShieldCheck,
@@ -22,6 +23,7 @@ import type {
   EmailSendMode,
   PlatformName,
   PlatformSummary,
+  EmailTransportType,
   PublicFeedId,
   SmtpPreset,
 } from '../types';
@@ -91,7 +93,13 @@ export function SettingsPage({ platforms, profile }: SettingsPageProps) {
   const [resumeCount, setResumeCount] = useState(0);
   const [notice, setNotice] = useState<{ kind: 'success' | 'warning' | 'error'; text: string } | null>(null);
 
-  // Email / SMTP / IMAP
+  // Email / HTTPS API / SMTP / IMAP
+  const [emailTransport, setEmailTransport] = useState<EmailTransportType>('smtp');
+  const [gmailClientId, setGmailClientId] = useState('');
+  const [gmailClientSecret, setGmailClientSecret] = useState('');
+  const [gmailRefreshToken, setGmailRefreshToken] = useState('');
+  const [brevoApiKey, setBrevoApiKey] = useState('');
+  const [connectingGmail, setConnectingGmail] = useState(false);
   const [selectedPresetId, setSelectedPresetId] = useState<string>('gmail');
   const [smtpHost, setSmtpHost] = useState('smtp.gmail.com');
   const [smtpPort, setSmtpPort] = useState(465);
@@ -141,6 +149,8 @@ export function SettingsPage({ platforms, profile }: SettingsPageProps) {
   const hydrate = useCallback(
     (s: EmailOutreachSettingsView, imapDefaults?: { host: string; port: number; secure: boolean }) => {
       setSettings(s);
+      setEmailTransport(s.emailTransport ?? 'smtp');
+      setGmailClientId(s.gmailClientId ?? '');
       const effectiveHost = s.smtpHost || 'smtp.gmail.com';
       setSmtpHost(effectiveHost);
       setSmtpPort(s.smtpPort || 465);
@@ -218,6 +228,22 @@ export function SettingsPage({ platforms, profile }: SettingsPageProps) {
     };
   }, [hydrate]);
 
+  useEffect(() => {
+    const gmailStatus = searchParams.get('gmail');
+    const gmailErr = searchParams.get('gmail_error');
+    if (gmailStatus === 'connected') {
+      setNotice({ kind: 'success', text: 'Gmail API connected over HTTPS (port 443). Ready to send on Railway Hobby!' });
+      const next = new URLSearchParams(searchParams);
+      next.delete('gmail');
+      setSearchParams(next, { replace: true });
+    } else if (gmailErr) {
+      setNotice({ kind: 'error', text: gmailErr });
+      const next = new URLSearchParams(searchParams);
+      next.delete('gmail_error');
+      setSearchParams(next, { replace: true });
+    }
+  }, [searchParams, setSearchParams]);
+
   const changeSection = (next: SettingsSection) => {
     setSection(next);
     setSearchParams(next === 'email' ? {} : { tab: next }, { replace: true });
@@ -246,33 +272,70 @@ export function SettingsPage({ platforms, profile }: SettingsPageProps) {
     setKeywordDraft('');
   };
 
+  const handleConnectGmailOAuth = async () => {
+    setConnectingGmail(true);
+    setNotice(null);
+    try {
+      // Save Client ID / Secret first if user entered them in the form
+      if (gmailClientId.trim() || gmailClientSecret.trim() || fromEmail.trim() || fromName.trim()) {
+        const saved = await api.outreachSaveSettings({
+          emailTransport: 'gmail_api',
+          ...(gmailClientId.trim() ? { gmailClientId: gmailClientId.trim() } : {}),
+          ...(gmailClientSecret.trim() ? { gmailClientSecret: gmailClientSecret.trim() } : {}),
+          fromName: fromName.trim() || profile.fullName,
+          fromEmail: fromEmail.trim() || smtpUser.trim() || profile.email,
+        });
+        hydrate(saved.settings);
+        setGmailClientSecret('');
+      }
+      const { authUrl } = await api.outreachGetGmailAuthUrl();
+      window.location.href = authUrl;
+    } catch (err) {
+      setNotice({
+        kind: 'error',
+        text: err instanceof Error ? err.message : 'Could not start Gmail OAuth flow.',
+      });
+      setConnectingGmail(false);
+    }
+  };
+
   const handleSaveAndVerifyEmail = async (e: FormEvent) => {
     e.preventDefault();
     setSaving(true);
     setNotice(null);
     try {
+      const effectiveFrom = (fromEmail || smtpUser || profile.email).trim();
       const saved = await api.outreachSaveSettings({
+        emailTransport,
+        gmailClientId: gmailClientId.trim() || undefined,
+        gmailClientSecret: gmailClientSecret.trim() || undefined,
+        gmailRefreshToken: gmailRefreshToken.trim() || undefined,
+        brevoApiKey: brevoApiKey.trim() || undefined,
         smtpHost,
         smtpPort: Number(smtpPort) || 465,
         smtpSecure,
-        smtpUser: smtpUser.trim(),
+        smtpUser: smtpUser.trim() || effectiveFrom,
         smtpPass: smtpPass.trim() ? smtpPass.trim() : undefined,
         fromName: fromName.trim() || profile.fullName,
-        fromEmail: fromEmail.trim() || smtpUser.trim(),
+        fromEmail: effectiveFrom,
         imapHost: imapHost.trim(),
         imapPort: Number(imapPort) || 993,
         imapSecure: true,
       });
       hydrate(saved.settings);
       setSmtpPass('');
+      setGmailClientSecret('');
+      setGmailRefreshToken('');
+      setBrevoApiKey('');
 
       const verify = await api.outreachTestSettings({
+        emailTransport,
         smtpHost,
         smtpPort: Number(smtpPort) || 465,
         smtpSecure,
-        smtpUser: smtpUser.trim(),
+        smtpUser: smtpUser.trim() || effectiveFrom,
         fromName: fromName.trim() || profile.fullName,
-        fromEmail: fromEmail.trim() || smtpUser.trim(),
+        fromEmail: effectiveFrom,
         sendSample: false,
       });
       setNotice({
@@ -504,6 +567,175 @@ export function SettingsPage({ platforms, profile }: SettingsPageProps) {
                 )}
               </div>
 
+              {/* Sending method selector: HTTPS (works on Railway Hobby) vs SMTP (local / Railway Pro) */}
+              <div className="space-y-1.5">
+                <div className="text-xs font-semibold text-ink">Sending Method</div>
+                <div className="grid gap-2 sm:grid-cols-3">
+                  {(
+                    [
+                      { id: 'gmail_api', label: 'Gmail API (HTTPS · Free)', hint: 'Works on Railway Hobby & sends from your real Gmail.' },
+                      { id: 'brevo_api', label: 'Brevo API (HTTPS · 300/day)', hint: 'Free API key on port 443. Best with a custom domain.' },
+                      { id: 'smtp', label: 'SMTP (App Password)', hint: 'Works locally or on Railway Pro (ports 465/587).' },
+                    ] as const
+                  ).map((opt) => {
+                    const active = emailTransport === opt.id;
+                    return (
+                      <button
+                        key={opt.id}
+                        type="button"
+                        onClick={() => setEmailTransport(opt.id)}
+                        className={`rounded-[16px] px-3 py-2.5 text-left ring-1 transition ${
+                          active
+                            ? 'bg-peach text-link ring-pri-line'
+                            : 'bg-white text-nav ring-line hover:bg-soft'
+                        }`}
+                      >
+                        <div className="text-xs font-semibold">{opt.label}</div>
+                        <div className="mt-0.5 text-[11px] font-normal text-muted">{opt.hint}</div>
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
+
+              {emailTransport === 'gmail_api' && (
+                <div className="space-y-3 rounded-[16px] border border-pri-line bg-peach/40 p-4">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <div className="space-y-0.5">
+                      <div className="text-xs font-semibold text-ink">
+                        Gmail API over HTTPS (Port 443) {settings?.hasGmailRefreshToken && <span className="font-normal text-link">(connected)</span>}
+                      </div>
+                      <p className="text-xs text-muted">
+                        Free, never blocked on Railway Hobby, and lands in your real Gmail Sent folder with proper DKIM/DMARC.
+                      </p>
+                    </div>
+                    <button
+                      type="button"
+                      disabled={connectingGmail}
+                      onClick={() => void handleConnectGmailOAuth()}
+                      className="ap-btn ap-btn-sm ap-btn-primary shrink-0"
+                    >
+                      {connectingGmail ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <Mail className="h-3.5 w-3.5" />}
+                      <span>{settings?.hasGmailRefreshToken ? 'Reconnect Gmail' : 'Connect Gmail'}</span>
+                    </button>
+                  </div>
+
+                  <div className="text-[11px] text-nav">
+                    One-time Google Cloud Console OAuth redirect URI:{' '}
+                    <code className="rounded bg-white px-1.5 py-0.5 text-[11px]">{`${window.location.origin}/api/outreach/gmail/callback`}</code>
+                  </div>
+
+                  <div className="grid gap-3 sm:grid-cols-2">
+                    <div>
+                      <label htmlFor="gmail-from-email" className="mb-1 block text-xs font-semibold text-ink">Gmail Address</label>
+                      <input
+                        id="gmail-from-email"
+                        type="email"
+                        value={fromEmail}
+                        onChange={(e) => setFromEmail(e.target.value)}
+                        placeholder="you@gmail.com"
+                        className="ap-field bg-white"
+                      />
+                    </div>
+                    <div>
+                      <label htmlFor="gmail-from-name" className="mb-1 block text-xs font-semibold text-ink">Sender Name</label>
+                      <input
+                        id="gmail-from-name"
+                        type="text"
+                        value={fromName}
+                        onChange={(e) => setFromName(e.target.value)}
+                        className="ap-field bg-white"
+                      />
+                    </div>
+                    <div>
+                      <label htmlFor="gmail-client-id" className="mb-1 block text-xs font-semibold text-ink">
+                        Google OAuth Client ID {settings?.gmailOAuthReady && !gmailClientId && <span className="font-normal text-link">(server default active)</span>}
+                      </label>
+                      <input
+                        id="gmail-client-id"
+                        type="text"
+                        value={gmailClientId}
+                        onChange={(e) => setGmailClientId(e.target.value)}
+                        placeholder="123456.apps.googleusercontent.com"
+                        className="ap-field bg-white"
+                      />
+                    </div>
+                    <div>
+                      <label htmlFor="gmail-client-secret" className="mb-1 block text-xs font-semibold text-ink">
+                        Google OAuth Client Secret {settings?.hasGmailClientSecret && <span className="font-normal text-link">(saved)</span>}
+                      </label>
+                      <input
+                        id="gmail-client-secret"
+                        type="password"
+                        value={gmailClientSecret}
+                        onChange={(e) => setGmailClientSecret(e.target.value)}
+                        placeholder={settings?.hasGmailClientSecret ? 'Leave blank to keep saved secret' : 'GOCSPX-...'}
+                        className="ap-field bg-white"
+                      />
+                    </div>
+                    <div className="sm:col-span-2">
+                      <label htmlFor="gmail-refresh-token" className="mb-1 block text-xs font-semibold text-ink">
+                        Refresh Token (filled automatically by Connect Gmail) {settings?.hasGmailRefreshToken && <span className="font-normal text-link">(saved)</span>}
+                      </label>
+                      <input
+                        id="gmail-refresh-token"
+                        type="password"
+                        value={gmailRefreshToken}
+                        onChange={(e) => setGmailRefreshToken(e.target.value)}
+                        placeholder={settings?.hasGmailRefreshToken ? 'Leave blank to keep connected token' : 'Optional: paste refresh token directly'}
+                        className="ap-field bg-white"
+                      />
+                    </div>
+                  </div>
+                </div>
+              )}
+
+              {emailTransport === 'brevo_api' && (
+                <div className="space-y-3 rounded-[16px] border border-pri-line bg-peach/40 p-4">
+                  <p className="text-xs text-nav">
+                    Free tier up to <strong>300 emails/day</strong> over HTTPS port 443 (never blocked on Railway Hobby). Note: a verified custom domain delivers much better than a personal <code>@gmail.com</code> address.
+                  </p>
+                  <div className="grid gap-3 sm:grid-cols-2">
+                    <div>
+                      <label htmlFor="brevo-from-email" className="mb-1 block text-xs font-semibold text-ink">Verified Sender Email</label>
+                      <input
+                        id="brevo-from-email"
+                        type="email"
+                        value={fromEmail}
+                        onChange={(e) => setFromEmail(e.target.value)}
+                        placeholder="you@yourdomain.com"
+                        className="ap-field bg-white"
+                      />
+                    </div>
+                    <div>
+                      <label htmlFor="brevo-from-name" className="mb-1 block text-xs font-semibold text-ink">Sender Name</label>
+                      <input
+                        id="brevo-from-name"
+                        type="text"
+                        value={fromName}
+                        onChange={(e) => setFromName(e.target.value)}
+                        className="ap-field bg-white"
+                      />
+                    </div>
+                    <div className="sm:col-span-2">
+                      <label htmlFor="brevo-api-key" className="mb-1 block text-xs font-semibold text-ink">
+                        Brevo API Key {settings?.hasBrevoApiKey && <span className="font-normal text-link">(saved)</span>}
+                      </label>
+                      <input
+                        id="brevo-api-key"
+                        type="password"
+                        value={brevoApiKey}
+                        onChange={(e) => setBrevoApiKey(e.target.value)}
+                        placeholder={settings?.hasBrevoApiKey ? 'Leave blank to keep saved key' : 'xkeysib-...'}
+                        className="ap-field bg-white"
+                      />
+                    </div>
+                  </div>
+                </div>
+              )}
+
+              {emailTransport === 'smtp' && (
+              <>
               <div className="grid grid-cols-2 gap-2 sm:grid-cols-5">
                 {presets.map((preset) => {
                   const active = selectedPresetId === preset.id;
@@ -559,6 +791,8 @@ export function SettingsPage({ platforms, profile }: SettingsPageProps) {
                   />
                 </div>
               </div>
+              </>
+              )}
 
               <div className="rounded-[16px] border border-line bg-well">
                 <button
@@ -606,9 +840,10 @@ export function SettingsPage({ platforms, profile }: SettingsPageProps) {
               </div>
 
               <div className="flex flex-wrap items-center justify-between gap-2 pt-1">
-                <span className="text-xs text-muted">
-                  Encrypted at rest with AES-256-GCM.
-                </span>
+                <div className="space-y-0.5 text-xs text-muted">
+                  <div>Encrypted at rest with AES-256-GCM.</div>
+                  <div>On Railway Free, Trial, or Hobby plans, outbound SMTP ports 465/587 are blocked by Railway — upgrade to Railway Pro (and redeploy) or run ApplyPilot locally.</div>
+                </div>
                 <div className="flex flex-wrap gap-2">
                   <button
                     type="submit"

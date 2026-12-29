@@ -782,6 +782,7 @@ test('Postgres storage mode persists automation config, phone leads, reports, an
   const settings = new Map<string, Record<string, unknown>>();
   const phoneLeads = new Map<string, Record<string, unknown>>();
   const reports = new Map<string, Record<string, unknown>>();
+  const schedulerLocks = new Map<string, { lock_key: string; owner_id: string; expires_at: string }>();
 
   const pgPool = {
     async query<R extends Record<string, unknown>>(text: string, values: unknown[] = []) {
@@ -868,6 +869,20 @@ test('Postgres storage mode persists automation config, phone leads, reports, an
       if (sql.startsWith('SELECT * FROM public.automation_run_reports WHERE user_id')) {
         const rows = [...reports.values()].filter((r) => r.user_id === values[0]);
         return { rows: rows as unknown as R[], rowCount: rows.length };
+      }
+      if (sql.startsWith('SELECT lock_key, owner_id, expires_at FROM public.automation_scheduler_locks')) {
+        const row = schedulerLocks.get(String(values[0]));
+        return { rows: (row ? [row] : []) as unknown as R[], rowCount: row ? 1 : 0 };
+      }
+      if (sql.startsWith('INSERT INTO public.automation_scheduler_locks')) {
+        const key = String(values[0]);
+        const row = { lock_key: key, owner_id: String(values[1]), expires_at: String(values[2]) };
+        schedulerLocks.set(key, row);
+        return { rows: [row] as unknown as R[], rowCount: 1 };
+      }
+      if (sql.startsWith('DELETE FROM public.automation_scheduler_locks')) {
+        schedulerLocks.delete(String(values[0]));
+        return { rows: [] as R[], rowCount: 1 };
       }
       throw new Error(`Unhandled dashboard PG SQL: ${sql}`);
     },

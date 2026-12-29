@@ -450,7 +450,18 @@ export interface CallRecallSnapshot {
   appliedAt: string;
 }
 
+export type EmailTransportType = 'smtp' | 'gmail_api' | 'brevo_api';
+export const EmailTransportSchema = z.enum(['smtp', 'gmail_api', 'brevo_api']);
+
 export interface EmailOutreachSettingsView {
+  emailTransport?: EmailTransportType;
+  gmailClientId?: string;
+  hasGmailClientSecret?: boolean;
+  hasGmailRefreshToken?: boolean;
+  gmailRefreshTokenPreview?: string;
+  gmailOAuthReady?: boolean;
+  hasBrevoApiKey?: boolean;
+  brevoApiKeyPreview?: string;
   smtpHost: string;
   smtpPort: number;
   smtpSecure: boolean;
@@ -518,6 +529,9 @@ export interface EmailOutreachSettingsView {
 export interface DecryptedEmailOutreachSettings extends EmailOutreachSettingsView {
   smtpPass: string;
   telegramBotToken: string;
+  gmailClientSecret?: string;
+  gmailRefreshToken?: string;
+  brevoApiKey?: string;
 }
 
 export interface EmailOutreachItem {
@@ -624,6 +638,13 @@ export interface AutomationRunReport {
 }
 
 export const UpdateEmailOutreachSettingsSchema = z.object({
+  emailTransport: EmailTransportSchema.optional(),
+  gmailClientId: z.string().trim().max(300).optional(),
+  gmailClientSecret: z.string().max(300).optional(),
+  gmailRefreshToken: z.string().max(1000).optional(),
+  clearGmailCredentials: z.boolean().optional(),
+  brevoApiKey: z.string().max(400).optional(),
+  clearBrevoApiKey: z.boolean().optional(),
   smtpHost: z.string().trim().max(200).optional(),
   smtpPort: z.coerce.number().int().min(1).max(65535).optional(),
   smtpSecure: z.boolean().optional(),
@@ -733,6 +754,7 @@ export const UpdateAutomationConfigSchema = z.object({
 export const RunAutomationSchema = z.object({
   action: z.enum(['scan', 'apply', 'full']).optional().default('full'),
   skipDelay: z.boolean().optional().default(false),
+  async: z.boolean().optional().default(false),
 });
 
 export const CreateManualPhoneLeadSchema = z.object({

@@ -179,6 +179,8 @@ test('Step 6: runScanPhase searches all 4 enabled sites (LinkedIn posts + job se
     const notesText = res.report.gateNotes.join(' | ');
     assert.match(notesText, /wellfound.*sign[- ]?in/i);
     assert.match(notesText, /hirist.*(not reachable|timeout|too long)/i);
+    // Summary also includes the short failure reason directly instead of hiding it
+    assert.match(res.report.summary, /hirist: not reachable \(.*timeout/i);
   } finally {
     await app.close();
     await fs.rm(dataDir, { recursive: true, force: true }).catch(() => undefined);

@@ -2,13 +2,17 @@ import { DEFAULT_FOLLOW_UP_TEMPLATE } from './data-store.helpers.js';
 import type { DataStoreService } from './data-store.service.js';
 import {
   draftOutreachEmail,
+  formatSmtpErrorMessage,
+  getAlternateSmtpEndpoint,
   getStartOfUtcDayIso,
+  isSmtpConnectionTimeoutOrBlockError,
   normalizeEmailAddress,
   renderOutreachTemplate,
   sendSingleOutreachEmail,
   type ExtractedOutreachLead,
   type MailTransportFactory,
 } from './email-outreach.service.js';
+import { createHttpsTransportFromSettings, isHttpsEmailTransport } from './https-mail.service.js';
 import {
   parseSalaryEstimate,
   verifyEmailPreflight,
@@ -183,6 +187,7 @@ export async function sendOutreachBatch(params: {
   minMatchScore?: number;
   skipDelay?: boolean;
   mxResolver?: MxResolver;
+  fetchFn?: typeof fetch;
   now?: Date;
 }): Promise<SendOutreachBatchResult> {
   const settings = await params.store.getDecryptedEmailOutreachSettings(
@@ -257,13 +262,19 @@ export async function sendOutreachBatch(params: {
       .map((item) => normalizeEmailAddress(item.recipientEmail)),
   );
 
-  const transport = params.transportFactory({
-    smtpHost: settings.smtpHost,
-    smtpPort: settings.smtpPort,
-    smtpSecure: settings.smtpSecure,
-    smtpUser: settings.smtpUser,
-    smtpPass: settings.smtpPass,
-  });
+  let activePort = settings.smtpPort;
+  let activeSecure = settings.smtpSecure;
+  let triedFallbackPort = false;
+  const usingHttpsTransport = isHttpsEmailTransport(settings.emailTransport);
+  let transport = usingHttpsTransport
+    ? createHttpsTransportFromSettings(settings, { fetchFn: params.fetchFn })!
+    : params.transportFactory({
+        smtpHost: settings.smtpHost,
+        smtpPort: activePort,
+        smtpSecure: activeSecure,
+        smtpUser: settings.smtpUser,
+        smtpPass: settings.smtpPass,
+      });
 
   let sent = 0;
   let failed = 0;
@@ -425,14 +436,53 @@ export async function sendOutreachBatch(params: {
 
         const coverLetterAttached = false;
 
-        const sendInfo = await sendSingleOutreachEmail({
-          settings,
-          to: item.recipientEmail,
-          subject: item.subject,
-          body: item.body,
-          attachments,
-          transport,
-        });
+        let sendInfo: { messageId?: string };
+        try {
+          sendInfo = await sendSingleOutreachEmail({
+            settings,
+            to: item.recipientEmail,
+            subject: item.subject,
+            body: item.body,
+            attachments,
+            transport,
+          });
+        } catch (sendErr) {
+          if (usingHttpsTransport || !isSmtpConnectionTimeoutOrBlockError(sendErr)) {
+            throw sendErr;
+          }
+          if (!triedFallbackPort) {
+            const alt = getAlternateSmtpEndpoint({
+              smtpHost: settings.smtpHost,
+              smtpPort: activePort,
+              smtpSecure: activeSecure,
+            });
+            if (alt) {
+              triedFallbackPort = true;
+              transport.close?.();
+              activePort = alt.smtpPort;
+              activeSecure = alt.smtpSecure;
+              transport = params.transportFactory({
+                smtpHost: settings.smtpHost,
+                smtpPort: activePort,
+                smtpSecure: activeSecure,
+                smtpUser: settings.smtpUser,
+                smtpPass: settings.smtpPass,
+              });
+              sendInfo = await sendSingleOutreachEmail({
+                settings,
+                to: item.recipientEmail,
+                subject: item.subject,
+                body: item.body,
+                attachments,
+                transport,
+              });
+            } else {
+              throw sendErr;
+            }
+          } else {
+            throw sendErr;
+          }
+        }
 
         const sentAt = (params.now ?? new Date()).toISOString();
         alreadySentEmails.add(normEmail);
@@ -478,7 +528,14 @@ export async function sendOutreachBatch(params: {
         });
       } catch (err) {
         failed++;
-        const reason = err instanceof Error ? err.message.slice(0, 300) : 'SMTP send failed.';
+        const isConnFailure = !usingHttpsTransport && isSmtpConnectionTimeoutOrBlockError(err);
+        const reason = usingHttpsTransport
+          ? (err instanceof Error ? err.message : 'HTTPS email send failed.').slice(0, 420)
+          : formatSmtpErrorMessage(
+              err,
+              { smtpHost: settings.smtpHost, smtpPort: settings.smtpPort },
+              triedFallbackPort && isConnFailure,
+            ).slice(0, 420);
         await params.store.updateEmailOutreachItem(params.user.id, item.id, {
           status: 'failed',
           errorMessage: reason,
@@ -492,6 +549,9 @@ export async function sendOutreachBatch(params: {
           status: 'failed',
           reason,
         });
+        if (isConnFailure) {
+          break;
+        }
       }
 
       if (
@@ -529,6 +589,7 @@ export async function runFollowUpBatch(params: {
   transportFactory: MailTransportFactory;
   force?: boolean;
   skipDelay?: boolean;
+  fetchFn?: typeof fetch;
   now?: Date;
 }): Promise<{
   sent: number;
@@ -585,13 +646,19 @@ export async function runFollowUpBatch(params: {
     };
   }
 
-  const transport = params.transportFactory({
-    smtpHost: settings.smtpHost,
-    smtpPort: settings.smtpPort,
-    smtpSecure: settings.smtpSecure,
-    smtpUser: settings.smtpUser,
-    smtpPass: settings.smtpPass,
-  });
+  let activePort = settings.smtpPort;
+  let activeSecure = settings.smtpSecure;
+  let triedFallbackPort = false;
+  const usingHttpsTransport = isHttpsEmailTransport(settings.emailTransport);
+  let transport = usingHttpsTransport
+    ? createHttpsTransportFromSettings(settings, { fetchFn: params.fetchFn })!
+    : params.transportFactory({
+        smtpHost: settings.smtpHost,
+        smtpPort: activePort,
+        smtpSecure: activeSecure,
+        smtpUser: settings.smtpUser,
+        smtpPass: settings.smtpPass,
+      });
 
   let sent = 0;
   let failed = 0;
@@ -727,7 +794,14 @@ export function buildAutomationRunReportPayload(params: {
       backoff: 'paused',
     };
     const siteLine = params.siteResults
-      .map((s) => `${s.platform}: ${labelMap[s.status] ?? s.status}`)
+      .map((s) => {
+        const label = labelMap[s.status] ?? s.status;
+        if (s.status === 'not_reachable' || s.status === 'sign_in_needed' || s.status === 'captcha') {
+          const reason = s.detail.replace(/\s+/g, ' ').trim().slice(0, 180);
+          return reason ? `${s.platform}: ${label} (${reason})` : `${s.platform}: ${label}`;
+        }
+        return `${s.platform}: ${label}`;
+      })
       .join(', ');
     parts.push(`Sites: ${siteLine}.`);
   }

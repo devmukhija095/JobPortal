@@ -370,7 +370,17 @@ export interface SmtpPreset {
   note: string;
 }
 
+export type EmailTransportType = 'smtp' | 'gmail_api' | 'brevo_api';
+
 export interface EmailOutreachSettingsView {
+  emailTransport?: EmailTransportType;
+  gmailClientId?: string;
+  hasGmailClientSecret?: boolean;
+  hasGmailRefreshToken?: boolean;
+  gmailRefreshTokenPreview?: string;
+  gmailOAuthReady?: boolean;
+  hasBrevoApiKey?: boolean;
+  brevoApiKeyPreview?: string;
   smtpHost: string;
   smtpPort: number;
   smtpSecure: boolean;

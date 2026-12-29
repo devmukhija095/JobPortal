@@ -403,11 +403,19 @@ test('Postgres storage mode supports scheduler lease locks and 0008 fields', asy
       if (/^CREATE TABLE IF NOT EXISTS|^CREATE (?:UNIQUE )?INDEX|^ALTER TABLE /i.test(sql)) {
         return { rows: [] as R[], rowCount: 0 };
       }
+      if (sql.startsWith('SELECT lock_key, owner_id, expires_at FROM public.automation_scheduler_locks')) {
+        const row = locks.get(String(values[0]));
+        return { rows: (row ? [row] : []) as unknown as R[], rowCount: row ? 1 : 0 };
+      }
       if (sql.startsWith('INSERT INTO public.automation_scheduler_locks')) {
         const key = String(values[0]);
         const owner = String(values[1]);
         const expiresAt = String(values[2]);
         const nowIso = String(values[3]);
+        if (!sql.includes('RETURNING lock_key')) {
+          locks.set(key, { lock_key: key, owner_id: owner, expires_at: expiresAt });
+          return { rows: [] as R[], rowCount: 1 };
+        }
         const existing = locks.get(key);
         if (!existing || existing.owner_id === owner || existing.expires_at < nowIso) {
           locks.set(key, { lock_key: key, owner_id: owner, expires_at: expiresAt });

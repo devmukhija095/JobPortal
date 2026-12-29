@@ -429,6 +429,13 @@ export const api = {
     }>('/api/outreach/settings'),
 
   outreachSaveSettings: (payload: {
+    emailTransport?: 'smtp' | 'gmail_api' | 'brevo_api';
+    gmailClientId?: string;
+    gmailClientSecret?: string;
+    gmailRefreshToken?: string;
+    clearGmailCredentials?: boolean;
+    brevoApiKey?: string;
+    clearBrevoApiKey?: boolean;
     smtpHost?: string;
     smtpPort?: number;
     smtpSecure?: boolean;
@@ -486,6 +493,13 @@ export const api = {
     ),
 
   outreachTestSettings: (payload: {
+    emailTransport?: 'smtp' | 'gmail_api' | 'brevo_api';
+    gmailClientId?: string;
+    gmailClientSecret?: string;
+    gmailRefreshToken?: string;
+    clearGmailCredentials?: boolean;
+    brevoApiKey?: string;
+    clearBrevoApiKey?: boolean;
     smtpHost?: string;
     smtpPort?: number;
     smtpSecure?: boolean;
@@ -500,6 +514,9 @@ export const api = {
       method: 'POST',
       body: JSON.stringify(payload),
     }),
+
+  outreachGetGmailAuthUrl: () =>
+    request<{ authUrl: string; redirectUri: string }>('/api/outreach/gmail/auth-url'),
 
   outreachListItems: (status?: EmailOutreachStatus) =>
     request<{ items: EmailOutreachItem[]; sentToday: number; dailyLimit: number }>(
@@ -697,15 +714,25 @@ export const api = {
       },
     ),
 
-  automationRun: (payload: { action: 'scan' | 'apply' | 'full'; skipDelay?: boolean }) =>
+  automationRun: (payload: { action: 'scan' | 'apply' | 'full'; skipDelay?: boolean; async?: boolean }) =>
     request<{
       status: string;
+      isRunningNow?: boolean;
       report: AutomationRunReport | null;
       summary: DashboardSummaryResponse;
     }>('/api/automation/run', {
       method: 'POST',
       body: JSON.stringify(payload),
     }),
+
+  automationRunStatus: () =>
+    request<{
+      isRunningNow: boolean;
+      automationPhase: string;
+      automationStatusMessage: string;
+      latestReport: AutomationRunReport | null;
+      summary: DashboardSummaryResponse;
+    }>('/api/automation/run/status'),
 
   phoneLeadsList: (status?: PhoneLeadStatus) =>
     request<{ leads: PhoneOutreachLead[] }>(
