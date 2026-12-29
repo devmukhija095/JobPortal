@@ -83,6 +83,50 @@ export type MailTransportFactory = (settings: {
   smtpPass: string;
 }) => MailTransport;
 
+export function isSmtpConnectionTimeoutOrBlockError(err: unknown): boolean {
+  if (!err || typeof err !== 'object') return false;
+  const e = err as { code?: unknown; command?: unknown; message?: unknown };
+  const code = String(e.code ?? '').toUpperCase();
+  const cmd = String(e.command ?? '').toUpperCase();
+  const msg = String(e.message ?? '');
+  if (['ETIMEDOUT', 'ENETUNREACH', 'ECONNREFUSED', 'EHOSTUNREACH'].includes(code)) {
+    return true;
+  }
+  if (code === 'ESOCKET' && (!cmd || cmd === 'CONN')) {
+    return true;
+  }
+  return /\b(connection timeout|greeting never received|enetunreach|econnrefused|ehostunreach)\b/i.test(msg);
+}
+
+export function getAlternateSmtpEndpoint(settings: {
+  smtpHost: string;
+  smtpPort: number;
+  smtpSecure: boolean;
+}): { smtpPort: number; smtpSecure: boolean } | null {
+  const host = settings.smtpHost.trim().toLowerCase();
+  if (settings.smtpPort === 465) {
+    return { smtpPort: 587, smtpSecure: false };
+  }
+  if (settings.smtpPort === 587) {
+    // Office 365 / Outlook only supports STARTTLS on 587 (not implicit TLS on 465).
+    if (host.includes('office365') || host.includes('outlook')) return null;
+    return { smtpPort: 465, smtpSecure: true };
+  }
+  return null;
+}
+
+export function formatSmtpErrorMessage(
+  err: unknown,
+  settings: { smtpHost: string; smtpPort: number },
+  triedFallback = false,
+): string {
+  if (isSmtpConnectionTimeoutOrBlockError(err)) {
+    const suffix = triedFallback ? ' (fallback port also timed out)' : '';
+    return `Connection timeout on ${settings.smtpHost}:${settings.smtpPort}${suffix}. If ApplyPilot is hosted on Railway Free, Trial, or Hobby, outbound SMTP ports 465/587 are blocked by Railway — upgrade to Railway Pro and redeploy, run ApplyPilot locally, or switch to an HTTPS email API (port 443).`;
+  }
+  return err instanceof Error ? err.message : 'SMTP send failed.';
+}
+
 export function createNodemailerTransport(settings: {
   smtpHost: string;
   smtpPort: number;
@@ -90,18 +134,25 @@ export function createNodemailerTransport(settings: {
   smtpUser: string;
   smtpPass: string;
 }): MailTransport {
-  const transporter = nodemailer.createTransport({
+  const transportOptions = {
     host: settings.smtpHost,
     port: settings.smtpPort,
     secure: settings.smtpSecure,
+    family: 4,
     auth: {
       user: settings.smtpUser,
       pass: settings.smtpPass,
     },
-    connectionTimeout: 15_000,
-    greetingTimeout: 10_000,
-    socketTimeout: 20_000,
-  });
+    tls: {
+      servername: settings.smtpHost,
+    },
+    connectionTimeout: 10_000,
+    greetingTimeout: 8_000,
+    socketTimeout: 15_000,
+  };
+  const transporter = nodemailer.createTransport(
+    transportOptions as unknown as Parameters<typeof nodemailer.createTransport>[0],
+  );
 
   return {
     async verify() {
@@ -867,34 +918,57 @@ export async function verifySmtpSettings(
   }
 
   const factory = options.transportFactory ?? createNodemailerTransport;
-  const transport = factory(settings);
-  try {
-    await transport.verify();
-    if (options.sendSample) {
-      const targetEmail = sanitizeHeaderValue(settings.fromEmail || settings.smtpUser, 200);
-      const fromName = sanitizeHeaderValue(settings.fromName || 'ApplyPilot', 120);
-      await transport.sendMail({
-        from: `"${fromName.replace(/"/g, '')}" <${targetEmail}>`,
-        to: targetEmail,
-        subject: 'ApplyPilot SMTP test email',
-        text: 'Your email outreach SMTP connection is configured and working properly.',
-      });
+  const tryVerify = async (port: number, secure: boolean) => {
+    const transport = factory({ ...settings, smtpPort: port, smtpSecure: secure });
+    try {
+      await transport.verify();
+      if (options.sendSample) {
+        const targetEmail = sanitizeHeaderValue(settings.fromEmail || settings.smtpUser, 200);
+        const fromName = sanitizeHeaderValue(settings.fromName || 'ApplyPilot', 120);
+        await transport.sendMail({
+          from: `"${fromName.replace(/"/g, '')}" <${targetEmail}>`,
+          to: targetEmail,
+          subject: 'ApplyPilot SMTP test email',
+          text: 'Your email outreach SMTP connection is configured and working properly.',
+        });
+        return {
+          ok: true,
+          message: `SMTP verified on port ${port} and test email sent to ${targetEmail}.`,
+        };
+      }
       return {
         ok: true,
-        message: `SMTP verified and test email sent to ${targetEmail}.`,
+        message: `Connected to ${settings.smtpHost}:${port} successfully.`,
       };
+    } finally {
+      transport.close?.();
+    }
+  };
+
+  try {
+    return await tryVerify(settings.smtpPort, settings.smtpSecure);
+  } catch (err) {
+    if (isSmtpConnectionTimeoutOrBlockError(err)) {
+      const alt = getAlternateSmtpEndpoint(settings);
+      if (alt) {
+        try {
+          const altRes = await tryVerify(alt.smtpPort, alt.smtpSecure);
+          return {
+            ok: true,
+            message: `${altRes.message} (Port ${settings.smtpPort} timed out; switch your saved SMTP port to ${alt.smtpPort}.)`,
+          };
+        } catch (altErr) {
+          return {
+            ok: false,
+            message: formatSmtpErrorMessage(altErr, settings, true),
+          };
+        }
+      }
     }
     return {
-      ok: true,
-      message: `Connected to ${settings.smtpHost}:${settings.smtpPort} successfully.`,
-    };
-  } catch (err) {
-    return {
       ok: false,
-      message: err instanceof Error ? err.message : 'SMTP verification failed.',
+      message: formatSmtpErrorMessage(err, settings, false),
     };
-  } finally {
-    transport.close?.();
   }
 }
 

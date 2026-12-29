@@ -701,15 +701,25 @@ export const api = {
       },
     ),
 
-  automationRun: (payload: { action: 'scan' | 'apply' | 'full'; skipDelay?: boolean }) =>
+  automationRun: (payload: { action: 'scan' | 'apply' | 'full'; skipDelay?: boolean; async?: boolean }) =>
     request<{
       status: string;
+      isRunningNow?: boolean;
       report: AutomationRunReport | null;
       summary: DashboardSummaryResponse;
     }>('/api/automation/run', {
       method: 'POST',
       body: JSON.stringify(payload),
     }),
+
+  automationRunStatus: () =>
+    request<{
+      isRunningNow: boolean;
+      automationPhase: string;
+      automationStatusMessage: string;
+      latestReport: AutomationRunReport | null;
+      summary: DashboardSummaryResponse;
+    }>('/api/automation/run/status'),
 
   phoneLeadsList: (status?: PhoneLeadStatus) =>
     request<{ leads: PhoneOutreachLead[] }>(

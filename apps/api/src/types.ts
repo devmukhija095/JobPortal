@@ -733,6 +733,7 @@ export const UpdateAutomationConfigSchema = z.object({
 export const RunAutomationSchema = z.object({
   action: z.enum(['scan', 'apply', 'full']).optional().default('full'),
   skipDelay: z.boolean().optional().default(false),
+  async: z.boolean().optional().default(false),
 });
 
 export const CreateManualPhoneLeadSchema = z.object({

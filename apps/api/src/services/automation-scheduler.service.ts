@@ -842,19 +842,106 @@ export class AutomationSchedulerService {
     });
   }
 
-  async runScanPhase(
+  private startLeaseRenewal(leaseKey: string): () => void {
+    const timer = setInterval(() => {
+      void this.store.acquireSchedulerLease(leaseKey, this.instanceId, 900).catch(() => undefined);
+    }, 60_000);
+    timer.unref?.();
+    return () => clearInterval(timer);
+  }
+
+  async startRunInBackground(
     user: AuthUser,
-    options: { triggerType?: AutomationTriggerType; dateKey?: string; onlySites?: PlatformName[] } = {},
-  ): Promise<{ busy?: boolean; report: AutomationRunReport | null }> {
+    action: 'scan' | 'apply' | 'full',
+    options: { skipDelay?: boolean; onlySites?: PlatformName[] } = {},
+  ): Promise<{ busy: boolean; started: boolean }> {
     if (this.inFlightUsers.has(user.id)) {
-      return { busy: true, report: null };
+      return { busy: true, started: false };
     }
     const leaseKey = `user:${user.id}`;
     const leased = await this.store.acquireSchedulerLease(leaseKey, this.instanceId, 900);
     if (!leased) {
-      return { busy: true, report: null };
+      return { busy: true, started: false };
     }
     this.inFlightUsers.add(user.id);
+    await this.store
+      .saveEmailOutreachSettings(
+        user.id,
+        {
+          automationPhase: action === 'apply' ? 'applying' : 'scanning',
+          automationStatusMessage:
+            action === 'apply'
+              ? 'Sending approved email applications in the background...'
+              : action === 'scan'
+                ? 'Scanning enabled job sites in the background...'
+                : 'Running scan & apply in the background...',
+        },
+        user.email,
+      )
+      .catch(() => undefined);
+
+    const stopRenew = this.startLeaseRenewal(leaseKey);
+    const task = (
+      action === 'scan'
+        ? this.runScanPhase(user, {
+            triggerType: 'manual_scan',
+            onlySites: options.onlySites,
+            _alreadyLeased: true,
+          })
+        : action === 'apply'
+          ? this.runApplyPhase(user, {
+              triggerType: 'manual_apply',
+              skipDelay: options.skipDelay,
+              _alreadyLeased: true,
+            })
+          : this.runFullCycleNow(user, { skipDelay: options.skipDelay, _alreadyLeased: true })
+    )
+      .catch(async (err) => {
+        const msg = err instanceof Error ? err.message.slice(0, 240) : 'Unexpected run failure.';
+        console.error(`[ApplyPilot background run] user=${user.id} action=${action} error:`, err);
+        await this.store
+          .saveEmailOutreachSettings(
+            user.id,
+            {
+              automationPhase: 'paused',
+              automationStatusMessage: `Run stopped: ${msg}`,
+            },
+            user.email,
+          )
+          .catch(() => undefined);
+      })
+      .finally(async () => {
+        stopRenew();
+        this.inFlightUsers.delete(user.id);
+        await this.store.releaseSchedulerLease(leaseKey, this.instanceId).catch(() => undefined);
+        this.searchWaitingSites(user);
+      });
+    void task;
+    return { busy: false, started: true };
+  }
+
+  async runScanPhase(
+    user: AuthUser,
+    options: {
+      triggerType?: AutomationTriggerType;
+      dateKey?: string;
+      onlySites?: PlatformName[];
+      _alreadyLeased?: boolean;
+    } = {},
+  ): Promise<{ busy?: boolean; report: AutomationRunReport | null }> {
+    const leaseKey = `user:${user.id}`;
+    let stopRenew: (() => void) | null = null;
+    if (!options._alreadyLeased) {
+      if (this.inFlightUsers.has(user.id)) {
+        return { busy: true, report: null };
+      }
+      const leased = await this.store.acquireSchedulerLease(leaseKey, this.instanceId, 900);
+      if (!leased) {
+        return { busy: true, report: null };
+      }
+      this.inFlightUsers.add(user.id);
+      stopRenew = this.startLeaseRenewal(leaseKey);
+    }
     const startedAt = this.nowFn().toISOString();
 
     try {
@@ -898,25 +985,37 @@ export class AutomationSchedulerService {
       );
       return { report };
     } finally {
-      this.inFlightUsers.delete(user.id);
-      await this.store.releaseSchedulerLease(leaseKey, this.instanceId).catch(() => undefined);
-      this.searchWaitingSites(user);
+      stopRenew?.();
+      if (!options._alreadyLeased) {
+        this.inFlightUsers.delete(user.id);
+        await this.store.releaseSchedulerLease(leaseKey, this.instanceId).catch(() => undefined);
+        this.searchWaitingSites(user);
+      }
     }
   }
 
   async runApplyPhase(
     user: AuthUser,
-    options: { triggerType?: AutomationTriggerType; dateKey?: string; skipDelay?: boolean } = {},
+    options: {
+      triggerType?: AutomationTriggerType;
+      dateKey?: string;
+      skipDelay?: boolean;
+      _alreadyLeased?: boolean;
+    } = {},
   ): Promise<{ busy?: boolean; report: AutomationRunReport | null }> {
-    if (this.inFlightUsers.has(user.id)) {
-      return { busy: true, report: null };
-    }
     const leaseKey = `user:${user.id}`;
-    const leased = await this.store.acquireSchedulerLease(leaseKey, this.instanceId, 900);
-    if (!leased) {
-      return { busy: true, report: null };
+    let stopRenew: (() => void) | null = null;
+    if (!options._alreadyLeased) {
+      if (this.inFlightUsers.has(user.id)) {
+        return { busy: true, report: null };
+      }
+      const leased = await this.store.acquireSchedulerLease(leaseKey, this.instanceId, 900);
+      if (!leased) {
+        return { busy: true, report: null };
+      }
+      this.inFlightUsers.add(user.id);
+      stopRenew = this.startLeaseRenewal(leaseKey);
     }
-    this.inFlightUsers.add(user.id);
     const startedAt = this.nowFn().toISOString();
 
     try {
@@ -963,25 +1062,32 @@ export class AutomationSchedulerService {
       );
       return { report };
     } finally {
-      this.inFlightUsers.delete(user.id);
-      await this.store.releaseSchedulerLease(leaseKey, this.instanceId).catch(() => undefined);
-      this.searchWaitingSites(user);
+      stopRenew?.();
+      if (!options._alreadyLeased) {
+        this.inFlightUsers.delete(user.id);
+        await this.store.releaseSchedulerLease(leaseKey, this.instanceId).catch(() => undefined);
+        this.searchWaitingSites(user);
+      }
     }
   }
 
   async runFullCycleNow(
     user: AuthUser,
-    options: { skipDelay?: boolean } = {},
+    options: { skipDelay?: boolean; _alreadyLeased?: boolean } = {},
   ): Promise<{ busy?: boolean; report: AutomationRunReport | null }> {
-    if (this.inFlightUsers.has(user.id)) {
-      return { busy: true, report: null };
-    }
     const leaseKey = `user:${user.id}`;
-    const leased = await this.store.acquireSchedulerLease(leaseKey, this.instanceId, 900);
-    if (!leased) {
-      return { busy: true, report: null };
+    let stopRenew: (() => void) | null = null;
+    if (!options._alreadyLeased) {
+      if (this.inFlightUsers.has(user.id)) {
+        return { busy: true, report: null };
+      }
+      const leased = await this.store.acquireSchedulerLease(leaseKey, this.instanceId, 900);
+      if (!leased) {
+        return { busy: true, report: null };
+      }
+      this.inFlightUsers.add(user.id);
+      stopRenew = this.startLeaseRenewal(leaseKey);
     }
-    this.inFlightUsers.add(user.id);
     const startedAt = this.nowFn().toISOString();
 
     try {
@@ -1033,9 +1139,12 @@ export class AutomationSchedulerService {
       );
       return { report };
     } finally {
-      this.inFlightUsers.delete(user.id);
-      await this.store.releaseSchedulerLease(leaseKey, this.instanceId).catch(() => undefined);
-      this.searchWaitingSites(user);
+      stopRenew?.();
+      if (!options._alreadyLeased) {
+        this.inFlightUsers.delete(user.id);
+        await this.store.releaseSchedulerLease(leaseKey, this.instanceId).catch(() => undefined);
+        this.searchWaitingSites(user);
+      }
     }
   }
 }

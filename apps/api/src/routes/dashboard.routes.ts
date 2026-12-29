@@ -424,12 +424,40 @@ export function registerDashboardRoutes(
     return { settings, automation: summary.automation };
   });
 
+  app.get('/api/automation/run/status', { preHandler: [requireAuth] }, async (req) => {
+    const summary = await buildDashboardSummary(store, scheduler, req.authUser!);
+    return {
+      isRunningNow: summary.automation.isRunningNow,
+      automationPhase: summary.automation.automationPhase,
+      automationStatusMessage: summary.automation.automationStatusMessage,
+      latestReport: summary.reports[0] ?? null,
+      summary,
+    };
+  });
+
   app.post('/api/automation/run', { preHandler: [requireAuth] }, async (req, reply) => {
     const parsed = RunAutomationSchema.safeParse(req.body ?? {});
     if (!parsed.success) {
       return reply.code(400).send({ error: 'Invalid automation run action.' });
     }
-    const { action, skipDelay } = parsed.data;
+    const { action, skipDelay, async: runInBackground } = parsed.data;
+
+    if (runInBackground) {
+      const started = await scheduler.startRunInBackground(req.authUser!, action, { skipDelay });
+      if (started.busy) {
+        return reply.code(409).send({
+          error: 'An automation run is already in progress for your account.',
+        });
+      }
+      const summary = await buildDashboardSummary(store, scheduler, req.authUser!);
+      return reply.code(202).send({
+        status: 'started',
+        isRunningNow: true,
+        report: null,
+        summary,
+      });
+    }
+
     const result =
       action === 'scan'
         ? await scheduler.runScanPhase(req.authUser!, { triggerType: 'manual_scan' })

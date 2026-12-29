@@ -17,7 +17,7 @@ import {
   Trash2,
   UserCheck,
 } from 'lucide-react';
-import { useCallback, useEffect, useMemo, useState, type FormEvent } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState, type FormEvent } from 'react';
 import { Link, useNavigate, useSearchParams } from 'react-router-dom';
 import { api } from '../api/client';
 import { ApplicationDetailDrawer } from '../components/ApplicationDetailDrawer';
@@ -148,6 +148,13 @@ export function DashboardPage({
   onNavigatePlatform,
 }: DashboardPageProps) {
   const navigate = useNavigate();
+  const mountedRef = useRef(true);
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+    };
+  }, []);
   const [searchParams, setSearchParams] = useSearchParams();
   const tabParam = searchParams.get('tab');
   const activeTab: DashboardTab =
@@ -239,14 +246,72 @@ export function DashboardPage({
     }
   };
 
+  const pollRunUntilDone = useCallback(async (actionLabel: 'scan' | 'apply' | 'full') => {
+    setRunningAction(actionLabel);
+    const maxPolls = 200; // up to ~10 minutes at 3s intervals
+    try {
+      for (let i = 0; i < maxPolls; i++) {
+        await new Promise((r) => setTimeout(r, 3000));
+        if (!mountedRef.current) return;
+        const status = await api.automationRunStatus();
+        if (!mountedRef.current) return;
+        setSummary(status.summary);
+        if (!status.isRunningNow) {
+          const rep = status.latestReport;
+          if (rep) setActiveTab('dates');
+          if (status.summary.byDate.length > 0) setSelectedDate(status.summary.byDate[0]!.date);
+          const hasWarnings =
+            rep?.phase === 'paused' ||
+            (rep?.gateNotes?.length ?? 0) > 0 ||
+            status.automationPhase === 'paused';
+          setNotice({
+            kind: hasWarnings ? 'warning' : 'success',
+            text: status.automationStatusMessage || rep?.summary || 'Run finished.',
+          });
+          return;
+        }
+        if (status.automationStatusMessage) {
+          setNotice({ kind: 'success', text: status.automationStatusMessage });
+        }
+      }
+      setNotice({
+        kind: 'warning',
+        text: 'Run is still working on the server. Refresh in a moment to view the completed report.',
+      });
+    } catch (err) {
+      setNotice({
+        kind: 'error',
+        text: err instanceof Error ? err.message : 'Lost connection while checking run status.',
+      });
+    } finally {
+      setRunningAction(null);
+    }
+  }, [setActiveTab]);
+
+  useEffect(() => {
+    if (summary?.automation.isRunningNow && !runningAction) {
+      void pollRunUntilDone('full');
+    }
+  }, [summary?.automation.isRunningNow, runningAction, pollRunUntilDone]);
+
   const handleRun = async (action: 'scan' | 'apply' | 'full') => {
     setShowMoreMenu(false);
     setConfirmRunOpen(false);
     setRunningAction(action);
     setNotice(null);
     try {
-      const res = await api.automationRun({ action });
+      const res = await api.automationRun({ action, async: true });
       setSummary(res.summary);
+      if (res.status === 'started' || res.isRunningNow) {
+        setNotice({
+          kind: 'success',
+          text:
+            res.summary.automation.automationStatusMessage ||
+            'Run started in the background — updating progress automatically...',
+        });
+        await pollRunUntilDone(action);
+        return;
+      }
       if (res.report) {
         setActiveTab('dates');
       }
@@ -257,12 +322,12 @@ export function DashboardPage({
         kind: hasWarnings ? 'warning' : 'success',
         text: res.report?.summary || 'Run finished.',
       });
+      setRunningAction(null);
     } catch (err) {
       setNotice({
         kind: 'error',
         text: err instanceof Error ? err.message : 'Automation run failed.',
       });
-    } finally {
       setRunningAction(null);
     }
   };

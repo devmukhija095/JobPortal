@@ -606,9 +606,10 @@ export function SettingsPage({ platforms, profile }: SettingsPageProps) {
               </div>
 
               <div className="flex flex-wrap items-center justify-between gap-2 pt-1">
-                <span className="text-xs text-muted">
-                  Encrypted at rest with AES-256-GCM.
-                </span>
+                <div className="space-y-0.5 text-xs text-muted">
+                  <div>Encrypted at rest with AES-256-GCM.</div>
+                  <div>On Railway Free, Trial, or Hobby plans, outbound SMTP ports 465/587 are blocked by Railway — upgrade to Railway Pro (and redeploy) or run ApplyPilot locally.</div>
+                </div>
                 <div className="flex flex-wrap gap-2">
                   <button
                     type="submit"

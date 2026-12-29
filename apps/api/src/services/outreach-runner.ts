@@ -2,7 +2,10 @@ import { DEFAULT_FOLLOW_UP_TEMPLATE } from './data-store.helpers.js';
 import type { DataStoreService } from './data-store.service.js';
 import {
   draftOutreachEmail,
+  formatSmtpErrorMessage,
+  getAlternateSmtpEndpoint,
   getStartOfUtcDayIso,
+  isSmtpConnectionTimeoutOrBlockError,
   normalizeEmailAddress,
   renderOutreachTemplate,
   sendSingleOutreachEmail,
@@ -214,10 +217,13 @@ export async function sendOutreachBatch(params: {
       .map((item) => normalizeEmailAddress(item.recipientEmail)),
   );
 
-  const transport = params.transportFactory({
+  let activePort = settings.smtpPort;
+  let activeSecure = settings.smtpSecure;
+  let triedFallbackPort = false;
+  let transport = params.transportFactory({
     smtpHost: settings.smtpHost,
-    smtpPort: settings.smtpPort,
-    smtpSecure: settings.smtpSecure,
+    smtpPort: activePort,
+    smtpSecure: activeSecure,
     smtpUser: settings.smtpUser,
     smtpPass: settings.smtpPass,
   });
@@ -382,14 +388,53 @@ export async function sendOutreachBatch(params: {
 
         const coverLetterAttached = false;
 
-        const sendInfo = await sendSingleOutreachEmail({
-          settings,
-          to: item.recipientEmail,
-          subject: item.subject,
-          body: item.body,
-          attachments,
-          transport,
-        });
+        let sendInfo: { messageId?: string };
+        try {
+          sendInfo = await sendSingleOutreachEmail({
+            settings,
+            to: item.recipientEmail,
+            subject: item.subject,
+            body: item.body,
+            attachments,
+            transport,
+          });
+        } catch (sendErr) {
+          if (!isSmtpConnectionTimeoutOrBlockError(sendErr)) {
+            throw sendErr;
+          }
+          if (!triedFallbackPort) {
+            const alt = getAlternateSmtpEndpoint({
+              smtpHost: settings.smtpHost,
+              smtpPort: activePort,
+              smtpSecure: activeSecure,
+            });
+            if (alt) {
+              triedFallbackPort = true;
+              transport.close?.();
+              activePort = alt.smtpPort;
+              activeSecure = alt.smtpSecure;
+              transport = params.transportFactory({
+                smtpHost: settings.smtpHost,
+                smtpPort: activePort,
+                smtpSecure: activeSecure,
+                smtpUser: settings.smtpUser,
+                smtpPass: settings.smtpPass,
+              });
+              sendInfo = await sendSingleOutreachEmail({
+                settings,
+                to: item.recipientEmail,
+                subject: item.subject,
+                body: item.body,
+                attachments,
+                transport,
+              });
+            } else {
+              throw sendErr;
+            }
+          } else {
+            throw sendErr;
+          }
+        }
 
         const sentAt = (params.now ?? new Date()).toISOString();
         alreadySentEmails.add(normEmail);
@@ -435,7 +480,12 @@ export async function sendOutreachBatch(params: {
         });
       } catch (err) {
         failed++;
-        const reason = err instanceof Error ? err.message.slice(0, 300) : 'SMTP send failed.';
+        const isConnFailure = isSmtpConnectionTimeoutOrBlockError(err);
+        const reason = formatSmtpErrorMessage(
+          err,
+          { smtpHost: settings.smtpHost, smtpPort: settings.smtpPort },
+          triedFallbackPort && isConnFailure,
+        ).slice(0, 420);
         await params.store.updateEmailOutreachItem(params.user.id, item.id, {
           status: 'failed',
           errorMessage: reason,
@@ -449,6 +499,9 @@ export async function sendOutreachBatch(params: {
           status: 'failed',
           reason,
         });
+        if (isConnFailure) {
+          break;
+        }
       }
 
       if (
@@ -542,10 +595,13 @@ export async function runFollowUpBatch(params: {
     };
   }
 
-  const transport = params.transportFactory({
+  let activePort = settings.smtpPort;
+  let activeSecure = settings.smtpSecure;
+  let triedFallbackPort = false;
+  let transport = params.transportFactory({
     smtpHost: settings.smtpHost,
-    smtpPort: settings.smtpPort,
-    smtpSecure: settings.smtpSecure,
+    smtpPort: activePort,
+    smtpSecure: activeSecure,
     smtpUser: settings.smtpUser,
     smtpPass: settings.smtpPass,
   });
