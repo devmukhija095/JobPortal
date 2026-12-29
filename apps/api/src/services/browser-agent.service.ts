@@ -2447,7 +2447,10 @@ export class BrowserAgentService {
       )}&sortBy=%22date_posted%22`;
       const hasLiveViewer = this.getSubscriberCount(this.sessionKey(user.id, platform)) > 0;
       const coldStartUrl = mode === 'linkedin_posts' && !hasLiveViewer ? searchUrl : undefined;
+      const pageBefore = this.sessions.get(this.sessionKey(user.id, platform))?.page;
       const session = await this.getActivePage(user, platform, coldStartUrl);
+      // A page that was already open may show the posts of an earlier search, so only a new one is used as it is.
+      const justOpened = session.page !== pageBefore;
       const useDedicatedTab =
         mode === 'linkedin_posts' && hasLiveViewer && Boolean(session.context);
       let scanPage: Page | null = null;
@@ -2481,6 +2484,7 @@ export class BrowserAgentService {
           await scanPage.route('**/*', routeHandler).catch(() => undefined);
           const alreadyOnTarget =
             coldStartUrl !== undefined &&
+            justOpened &&
             scanPage.url().includes('/search/results/content/') &&
             scanPage.url().includes(encodeURIComponent(q));
           if (!alreadyOnTarget) {

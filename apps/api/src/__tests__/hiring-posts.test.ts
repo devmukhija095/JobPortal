@@ -111,6 +111,19 @@ test('every page layout gives the same two emails; wrong jobs and job seekers ge
       assert.ok(out.skippedNotFit.every((s: { reason: string }) => s.reason.length > 10), name);
       assert.equal(out.jobSeekersSkipped, 1, name);
     }
+
+    // The same search again, while its page is still open, must show the posts of now.
+    const again = async (body: string) => {
+      html = body;
+      const res = await app.inject({
+        method: 'POST', url: '/api/outreach/scan', headers: { authorization: `Bearer ${user.accessToken}` },
+        payload: { platform: 'linkedin', mode: 'linkedin_posts', maxScrolls: 0, query: 'hiring frontend again' },
+      });
+      return (res.json().added as Array<{ recipientEmail: string }>).map((a) => a.recipientEmail);
+    };
+    await again(LAYOUTS.comments!);
+    const fresh = '<div><p>Ravi Das</p><p>We are hiring! Frontend Developer (React) at NewLeaf Labs, Pune. 0-1 years. Share your resume at jobs@newleaf.example</p><button>Comment</button></div>';
+    assert.deepEqual(await again(fresh), ['jobs@newleaf.example'], 'a repeated search loads the page again');
   } finally {
     await app.close();
     await fs.rm(dataDir, { recursive: true, force: true }).catch(() => undefined);
