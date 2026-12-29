@@ -4,11 +4,13 @@ import type {
   CandidateProfile,
   DecryptedEmailOutreachSettings,
   EmailOutreachSourceType,
+  EmailTransportType,
   PlatformName,
   SmtpPreset,
 } from '../types.js';
 import { personalizeOutreachEmailWithExternalAgent } from './agent-llm.service.js';
 import { DEFAULT_OUTREACH_BODY, DEFAULT_OUTREACH_SUBJECT } from './data-store.helpers.js';
+import { createHttpsTransportFromSettings, isHttpsEmailTransport } from './https-mail.service.js';
 import { computeJobMatchScore, orderTailoredSkills } from './match-score.service.js';
 
 export const SMTP_PRESETS: SmtpPreset[] = [
@@ -897,6 +899,11 @@ export async function draftOutreachEmail(params: {
 
 export async function verifySmtpSettings(
   settings: {
+    emailTransport?: EmailTransportType;
+    gmailClientId?: string;
+    gmailClientSecret?: string;
+    gmailRefreshToken?: string;
+    brevoApiKey?: string;
     smtpHost: string;
     smtpPort: number;
     smtpSecure: boolean;
@@ -908,8 +915,48 @@ export async function verifySmtpSettings(
   options: {
     sendSample?: boolean;
     transportFactory?: MailTransportFactory;
+    fetchFn?: typeof fetch;
   } = {},
 ): Promise<{ ok: boolean; message: string }> {
+  if (isHttpsEmailTransport(settings.emailTransport)) {
+    let transport: MailTransport | null = null;
+    try {
+      transport = createHttpsTransportFromSettings(settings, { fetchFn: options.fetchFn });
+      if (!transport) {
+        return { ok: false, message: 'Email transport is not configured.' };
+      }
+      await transport.verify();
+      if (options.sendSample) {
+        const targetEmail = sanitizeHeaderValue(settings.fromEmail || settings.smtpUser, 200);
+        const fromName = sanitizeHeaderValue(settings.fromName || 'ApplyPilot', 120);
+        if (!targetEmail) {
+          return { ok: false, message: 'Enter your From email address first.' };
+        }
+        await transport.sendMail({
+          from: `"${fromName.replace(/"/g, '')}" <${targetEmail}>`,
+          to: targetEmail,
+          subject: 'ApplyPilot HTTPS email test',
+          text: `Your ${settings.emailTransport === 'gmail_api' ? 'Gmail API' : 'Brevo API'} connection (HTTPS port 443) is working properly.`,
+        });
+        return {
+          ok: true,
+          message: `Verified via ${settings.emailTransport === 'gmail_api' ? 'Gmail API' : 'Brevo API'} and sent a test email to ${targetEmail}.`,
+        };
+      }
+      return {
+        ok: true,
+        message: `Connected via ${settings.emailTransport === 'gmail_api' ? 'Gmail API' : 'Brevo API'} (HTTPS port 443) successfully.`,
+      };
+    } catch (err) {
+      return {
+        ok: false,
+        message: err instanceof Error ? err.message : 'HTTPS email verification failed.',
+      };
+    } finally {
+      transport?.close?.();
+    }
+  }
+
   if (!settings.smtpHost.trim() || !settings.smtpUser.trim() || !settings.smtpPass.trim()) {
     return {
       ok: false,

@@ -435,6 +435,13 @@ export const api = {
     }>('/api/outreach/settings'),
 
   outreachSaveSettings: (payload: {
+    emailTransport?: 'smtp' | 'gmail_api' | 'brevo_api';
+    gmailClientId?: string;
+    gmailClientSecret?: string;
+    gmailRefreshToken?: string;
+    clearGmailCredentials?: boolean;
+    brevoApiKey?: string;
+    clearBrevoApiKey?: boolean;
     smtpHost?: string;
     smtpPort?: number;
     smtpSecure?: boolean;
@@ -492,6 +499,13 @@ export const api = {
     ),
 
   outreachTestSettings: (payload: {
+    emailTransport?: 'smtp' | 'gmail_api' | 'brevo_api';
+    gmailClientId?: string;
+    gmailClientSecret?: string;
+    gmailRefreshToken?: string;
+    clearGmailCredentials?: boolean;
+    brevoApiKey?: string;
+    clearBrevoApiKey?: boolean;
     smtpHost?: string;
     smtpPort?: number;
     smtpSecure?: boolean;
@@ -506,6 +520,9 @@ export const api = {
       method: 'POST',
       body: JSON.stringify(payload),
     }),
+
+  outreachGetGmailAuthUrl: () =>
+    request<{ authUrl: string; redirectUri: string }>('/api/outreach/gmail/auth-url'),
 
   outreachListItems: (status?: EmailOutreachStatus) =>
     request<{ items: EmailOutreachItem[]; sentToday: number; dailyLimit: number }>(

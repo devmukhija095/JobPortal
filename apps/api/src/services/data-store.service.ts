@@ -26,6 +26,7 @@ import {
   type EmailOutreachSourceType,
   type EmailOutreachStatus,
   type EmailSendMode,
+  type EmailTransportType,
   type JobOpening,
   type JobStatus,
   type LinkedInConnection,
@@ -1595,12 +1596,145 @@ export class DataStoreService {
     };
   }
 
+  private mailTransportKey(userId: string): string {
+    return `mail_transport:${userId}`;
+  }
+
+  private async readMailTransportExtras(userId: string): Promise<{
+    emailTransport: EmailTransportType;
+    gmailClientId: string;
+    gmailClientSecret: string;
+    gmailRefreshToken: string;
+    brevoApiKey: string;
+  }> {
+    const rec = await this.getSchedulerRecord(this.mailTransportKey(userId));
+    if (!rec?.ownerId) {
+      return {
+        emailTransport: 'smtp',
+        gmailClientId: '',
+        gmailClientSecret: '',
+        gmailRefreshToken: '',
+        brevoApiKey: '',
+      };
+    }
+    try {
+      const dec = decryptSecret(rec.ownerId);
+      const parsed = JSON.parse(dec || '{}') as Record<string, unknown>;
+      const t = String(parsed.emailTransport ?? 'smtp');
+      const emailTransport: EmailTransportType =
+        t === 'gmail_api' || t === 'brevo_api' ? t : 'smtp';
+      return {
+        emailTransport,
+        gmailClientId: String(parsed.gmailClientId ?? '').trim(),
+        gmailClientSecret: String(parsed.gmailClientSecret ?? '').trim(),
+        gmailRefreshToken: String(parsed.gmailRefreshToken ?? '').trim(),
+        brevoApiKey: String(parsed.brevoApiKey ?? '').trim(),
+      };
+    } catch {
+      return {
+        emailTransport: 'smtp',
+        gmailClientId: '',
+        gmailClientSecret: '',
+        gmailRefreshToken: '',
+        brevoApiKey: '',
+      };
+    }
+  }
+
+  private async writeMailTransportExtras(
+    userId: string,
+    input: {
+      emailTransport?: EmailTransportType;
+      gmailClientId?: string;
+      gmailClientSecret?: string;
+      gmailRefreshToken?: string;
+      clearGmailCredentials?: boolean;
+      brevoApiKey?: string;
+      clearBrevoApiKey?: boolean;
+    },
+  ): Promise<void> {
+    const touched =
+      input.emailTransport !== undefined ||
+      input.gmailClientId !== undefined ||
+      input.gmailClientSecret !== undefined ||
+      input.gmailRefreshToken !== undefined ||
+      input.clearGmailCredentials ||
+      input.brevoApiKey !== undefined ||
+      input.clearBrevoApiKey;
+    if (!touched) return;
+
+    const current = await this.readMailTransportExtras(userId);
+    const next = {
+      emailTransport: input.emailTransport ?? current.emailTransport,
+      gmailClientId: input.clearGmailCredentials
+        ? ''
+        : input.gmailClientId !== undefined
+          ? input.gmailClientId.trim()
+          : current.gmailClientId,
+      gmailClientSecret: input.clearGmailCredentials
+        ? ''
+        : input.gmailClientSecret !== undefined && input.gmailClientSecret.trim()
+          ? input.gmailClientSecret.trim()
+          : current.gmailClientSecret,
+      gmailRefreshToken: input.clearGmailCredentials
+        ? ''
+        : input.gmailRefreshToken !== undefined && input.gmailRefreshToken.trim()
+          ? input.gmailRefreshToken.trim()
+          : current.gmailRefreshToken,
+      brevoApiKey: input.clearBrevoApiKey
+        ? ''
+        : input.brevoApiKey !== undefined && input.brevoApiKey.trim()
+          ? input.brevoApiKey.trim()
+          : current.brevoApiKey,
+    };
+    await this.setSchedulerRecord(
+      this.mailTransportKey(userId),
+      encryptSecret(JSON.stringify(next)),
+      '2099-12-31T00:00:00.000Z',
+    );
+  }
+
+  private applyMailTransportView(
+    view: EmailOutreachSettingsView,
+    extras: {
+      emailTransport: EmailTransportType;
+      gmailClientId: string;
+      gmailClientSecret: string;
+      gmailRefreshToken: string;
+      brevoApiKey: string;
+    },
+  ): EmailOutreachSettingsView {
+    const effClientId = extras.gmailClientId || env.GMAIL_OAUTH_CLIENT_ID;
+    const effClientSecret = extras.gmailClientSecret || env.GMAIL_OAUTH_CLIENT_SECRET;
+    const sender = view.fromEmail || view.smtpUser;
+    const isConfigured =
+      extras.emailTransport === 'gmail_api'
+        ? Boolean(effClientId && effClientSecret && extras.gmailRefreshToken && sender)
+        : extras.emailTransport === 'brevo_api'
+          ? Boolean(extras.brevoApiKey && sender)
+          : view.isConfigured;
+    return {
+      ...view,
+      emailTransport: extras.emailTransport,
+      gmailClientId: extras.gmailClientId,
+      hasGmailClientSecret: Boolean(extras.gmailClientSecret),
+      hasGmailRefreshToken: Boolean(extras.gmailRefreshToken),
+      gmailRefreshTokenPreview: maskSecret(extras.gmailRefreshToken),
+      gmailOAuthReady: Boolean(effClientId && effClientSecret),
+      hasBrevoApiKey: Boolean(extras.brevoApiKey),
+      brevoApiKeyPreview: maskSecret(extras.brevoApiKey),
+      isConfigured,
+    };
+  }
+
   async getEmailOutreachSettingsView(
     userId: string,
     fallbackEmail = '',
   ): Promise<EmailOutreachSettingsView> {
+    const extras = await this.readMailTransportExtras(userId);
     if (this.mode === 'postgres') {
-      return this.postgres!.getEmailOutreachSettingsView(userId, fallbackEmail);
+      const base = await this.postgres!.getEmailOutreachSettingsView(userId, fallbackEmail);
+      return this.applyMailTransportView(base, extras);
     }
     if (this.mode === 'supabase') {
       const sb = this.createServiceSupabase();
@@ -1609,24 +1743,29 @@ export class DataStoreService {
         .select('*')
         .eq('user_id', userId)
         .maybeSingle();
-      if (!data) return defaultEmailOutreachSettingsView(fallbackEmail);
-      return mapEmailOutreachSettingsView(data as Record<string, unknown>);
+      const base = !data
+        ? defaultEmailOutreachSettingsView(fallbackEmail)
+        : mapEmailOutreachSettingsView(data as Record<string, unknown>);
+      return this.applyMailTransportView(base, extras);
     }
 
     const db = await this.readLocalDb();
     const entry = (db.emailOutreachSettings ?? []).find((s) => s.userId === userId);
-    if (!entry) return defaultEmailOutreachSettingsView(fallbackEmail);
-    return this.mapLocalEmailOutreachSettingsView(entry, fallbackEmail);
+    const base = !entry
+      ? defaultEmailOutreachSettingsView(fallbackEmail)
+      : this.mapLocalEmailOutreachSettingsView(entry, fallbackEmail);
+    return this.applyMailTransportView(base, extras);
   }
 
   async getDecryptedEmailOutreachSettings(
     userId: string,
     fallbackEmail = '',
   ): Promise<DecryptedEmailOutreachSettings> {
+    const extras = await this.readMailTransportExtras(userId);
+    let base: DecryptedEmailOutreachSettings;
     if (this.mode === 'postgres') {
-      return this.postgres!.getDecryptedEmailOutreachSettings(userId, fallbackEmail);
-    }
-    if (this.mode === 'supabase') {
+      base = await this.postgres!.getDecryptedEmailOutreachSettings(userId, fallbackEmail);
+    } else if (this.mode === 'supabase') {
       const sb = this.createServiceSupabase();
       const { data } = await sb
         .from('email_outreach_settings')
@@ -1634,42 +1773,60 @@ export class DataStoreService {
         .eq('user_id', userId)
         .maybeSingle();
       if (!data) {
-        return {
+        base = {
           ...defaultEmailOutreachSettingsView(fallbackEmail),
           smtpPass: '',
           telegramBotToken: '',
         };
+      } else {
+        const view = mapEmailOutreachSettingsView(data as Record<string, unknown>);
+        base = {
+          ...view,
+          smtpPass: decryptSecret(String((data as Record<string, unknown>).encrypted_smtp_pass ?? '')),
+          telegramBotToken: decryptSecret(
+            String((data as Record<string, unknown>).encrypted_telegram_bot_token ?? ''),
+          ),
+        };
       }
-      const view = mapEmailOutreachSettingsView(data as Record<string, unknown>);
-      return {
-        ...view,
-        smtpPass: decryptSecret(String((data as Record<string, unknown>).encrypted_smtp_pass ?? '')),
-        telegramBotToken: decryptSecret(
-          String((data as Record<string, unknown>).encrypted_telegram_bot_token ?? ''),
-        ),
-      };
+    } else {
+      const db = await this.readLocalDb();
+      const entry = (db.emailOutreachSettings ?? []).find((s) => s.userId === userId);
+      if (!entry) {
+        base = {
+          ...defaultEmailOutreachSettingsView(fallbackEmail),
+          smtpPass: '',
+          telegramBotToken: '',
+        };
+      } else {
+        const view = this.mapLocalEmailOutreachSettingsView(entry, fallbackEmail);
+        base = {
+          ...view,
+          smtpPass: decryptSecret(entry.encryptedSmtpPass),
+          telegramBotToken: decryptSecret(entry.encryptedTelegramBotToken ?? ''),
+        };
+      }
     }
 
-    const db = await this.readLocalDb();
-    const entry = (db.emailOutreachSettings ?? []).find((s) => s.userId === userId);
-    if (!entry) {
-      return {
-        ...defaultEmailOutreachSettingsView(fallbackEmail),
-        smtpPass: '',
-        telegramBotToken: '',
-      };
-    }
-    const view = this.mapLocalEmailOutreachSettingsView(entry, fallbackEmail);
+    const merged = this.applyMailTransportView(base, extras);
     return {
-      ...view,
-      smtpPass: decryptSecret(entry.encryptedSmtpPass),
-      telegramBotToken: decryptSecret(entry.encryptedTelegramBotToken ?? ''),
+      ...base,
+      ...merged,
+      gmailClientSecret: extras.gmailClientSecret || env.GMAIL_OAUTH_CLIENT_SECRET,
+      gmailRefreshToken: extras.gmailRefreshToken,
+      brevoApiKey: extras.brevoApiKey,
     };
   }
 
   async saveEmailOutreachSettings(
     userId: string,
     input: {
+      emailTransport?: EmailTransportType;
+      gmailClientId?: string;
+      gmailClientSecret?: string;
+      gmailRefreshToken?: string;
+      clearGmailCredentials?: boolean;
+      brevoApiKey?: string;
+      clearBrevoApiKey?: boolean;
       smtpHost?: string;
       smtpPort?: number;
       smtpSecure?: boolean;
@@ -1734,8 +1891,11 @@ export class DataStoreService {
     },
     fallbackEmail = '',
   ): Promise<EmailOutreachSettingsView> {
+    await this.writeMailTransportExtras(userId, input);
+    const extras = await this.readMailTransportExtras(userId);
     if (this.mode === 'postgres') {
-      return this.postgres!.saveEmailOutreachSettings(userId, input, fallbackEmail);
+      const base = await this.postgres!.saveEmailOutreachSettings(userId, input, fallbackEmail);
+      return this.applyMailTransportView(base, extras);
     }
     const now = new Date().toISOString();
 
@@ -2020,10 +2180,13 @@ export class DataStoreService {
       };
       const { error } = await sb.from('email_outreach_settings').upsert(payload);
       if (error) throw new Error(error.message);
-      return mapEmailOutreachSettingsView(payload as Record<string, unknown>);
+      return this.applyMailTransportView(
+        mapEmailOutreachSettingsView(payload as Record<string, unknown>),
+        extras,
+      );
     }
 
-    return this.mutateLocalDb((db) => {
+    const localSaved = await this.mutateLocalDb((db) => {
       const list = db.emailOutreachSettings ?? (db.emailOutreachSettings = []);
       let entry = list.find((s) => s.userId === userId);
       let encryptedSmtpPass = entry?.encryptedSmtpPass ?? '';
@@ -2251,6 +2414,7 @@ export class DataStoreService {
 
       return this.mapLocalEmailOutreachSettingsView(entry, fallbackEmail);
     });
+    return this.applyMailTransportView(localSaved, extras);
   }
 
   async listEmailOutreachItems(

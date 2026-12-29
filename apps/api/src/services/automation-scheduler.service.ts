@@ -808,6 +808,7 @@ export class AutomationSchedulerService {
       minMatchScore: options.minMatchScore,
       skipDelay: options.skipDelay,
       mxResolver: this.mxResolver,
+      fetchFn: this.fetchFn,
       now: this.nowFn(),
     });
     const settings = await this.store.getEmailOutreachSettingsView(user.id, user.email);
@@ -817,6 +818,7 @@ export class AutomationSchedulerService {
         user,
         transportFactory: this.transportFactory,
         skipDelay: options.skipDelay,
+        fetchFn: this.fetchFn,
         now: this.nowFn(),
       }).catch((err) => {
         console.error(`[ApplyPilot follow-up] user=${user.id} error:`, err);

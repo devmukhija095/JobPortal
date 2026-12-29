@@ -12,6 +12,7 @@ import {
   type ExtractedOutreachLead,
   type MailTransportFactory,
 } from './email-outreach.service.js';
+import { createHttpsTransportFromSettings, isHttpsEmailTransport } from './https-mail.service.js';
 import {
   parseSalaryEstimate,
   verifyEmailPreflight,
@@ -143,6 +144,7 @@ export async function sendOutreachBatch(params: {
   minMatchScore?: number;
   skipDelay?: boolean;
   mxResolver?: MxResolver;
+  fetchFn?: typeof fetch;
   now?: Date;
 }): Promise<SendOutreachBatchResult> {
   const settings = await params.store.getDecryptedEmailOutreachSettings(
@@ -220,13 +222,16 @@ export async function sendOutreachBatch(params: {
   let activePort = settings.smtpPort;
   let activeSecure = settings.smtpSecure;
   let triedFallbackPort = false;
-  let transport = params.transportFactory({
-    smtpHost: settings.smtpHost,
-    smtpPort: activePort,
-    smtpSecure: activeSecure,
-    smtpUser: settings.smtpUser,
-    smtpPass: settings.smtpPass,
-  });
+  const usingHttpsTransport = isHttpsEmailTransport(settings.emailTransport);
+  let transport = usingHttpsTransport
+    ? createHttpsTransportFromSettings(settings, { fetchFn: params.fetchFn })!
+    : params.transportFactory({
+        smtpHost: settings.smtpHost,
+        smtpPort: activePort,
+        smtpSecure: activeSecure,
+        smtpUser: settings.smtpUser,
+        smtpPass: settings.smtpPass,
+      });
 
   let sent = 0;
   let failed = 0;
@@ -399,7 +404,7 @@ export async function sendOutreachBatch(params: {
             transport,
           });
         } catch (sendErr) {
-          if (!isSmtpConnectionTimeoutOrBlockError(sendErr)) {
+          if (usingHttpsTransport || !isSmtpConnectionTimeoutOrBlockError(sendErr)) {
             throw sendErr;
           }
           if (!triedFallbackPort) {
@@ -480,12 +485,14 @@ export async function sendOutreachBatch(params: {
         });
       } catch (err) {
         failed++;
-        const isConnFailure = isSmtpConnectionTimeoutOrBlockError(err);
-        const reason = formatSmtpErrorMessage(
-          err,
-          { smtpHost: settings.smtpHost, smtpPort: settings.smtpPort },
-          triedFallbackPort && isConnFailure,
-        ).slice(0, 420);
+        const isConnFailure = !usingHttpsTransport && isSmtpConnectionTimeoutOrBlockError(err);
+        const reason = usingHttpsTransport
+          ? (err instanceof Error ? err.message : 'HTTPS email send failed.').slice(0, 420)
+          : formatSmtpErrorMessage(
+              err,
+              { smtpHost: settings.smtpHost, smtpPort: settings.smtpPort },
+              triedFallbackPort && isConnFailure,
+            ).slice(0, 420);
         await params.store.updateEmailOutreachItem(params.user.id, item.id, {
           status: 'failed',
           errorMessage: reason,
@@ -539,6 +546,7 @@ export async function runFollowUpBatch(params: {
   transportFactory: MailTransportFactory;
   force?: boolean;
   skipDelay?: boolean;
+  fetchFn?: typeof fetch;
   now?: Date;
 }): Promise<{
   sent: number;
@@ -598,13 +606,16 @@ export async function runFollowUpBatch(params: {
   let activePort = settings.smtpPort;
   let activeSecure = settings.smtpSecure;
   let triedFallbackPort = false;
-  let transport = params.transportFactory({
-    smtpHost: settings.smtpHost,
-    smtpPort: activePort,
-    smtpSecure: activeSecure,
-    smtpUser: settings.smtpUser,
-    smtpPass: settings.smtpPass,
-  });
+  const usingHttpsTransport = isHttpsEmailTransport(settings.emailTransport);
+  let transport = usingHttpsTransport
+    ? createHttpsTransportFromSettings(settings, { fetchFn: params.fetchFn })!
+    : params.transportFactory({
+        smtpHost: settings.smtpHost,
+        smtpPort: activePort,
+        smtpSecure: activeSecure,
+        smtpUser: settings.smtpUser,
+        smtpPass: settings.smtpPass,
+      });
 
   let sent = 0;
   let failed = 0;

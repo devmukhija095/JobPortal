@@ -124,6 +124,7 @@ export async function buildApp(options: BuildAppOptions = {}): Promise<{
     mailTransportFactory: options.mailTransportFactory,
     imapClientFactory: options.imapClientFactory,
     mxResolver: options.mxResolver,
+    fetchFn: options.fetchFn,
   });
   registerDashboardRoutes(app, store, scheduler);
   registerPowerRoutes(app, store, scheduler, {

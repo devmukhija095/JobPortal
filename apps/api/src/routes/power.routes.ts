@@ -91,6 +91,7 @@ export function registerPowerRoutes(
       transportFactory,
       force: opts.force,
       skipDelay: opts.skipDelay,
+      fetchFn: options.fetchFn,
     });
   });
 

@@ -60,6 +60,9 @@ export const env = {
       ? Math.min(Math.round(rawMaxParallel), 10)
       : defaultMaxParallel,
   LOCAL_DATA_DIR: resolvedLocalDataDir,
+  GMAIL_OAUTH_CLIENT_ID: (process.env.GMAIL_OAUTH_CLIENT_ID ?? '').trim(),
+  GMAIL_OAUTH_CLIENT_SECRET: (process.env.GMAIL_OAUTH_CLIENT_SECRET ?? '').trim(),
+  GMAIL_OAUTH_REDIRECT_URI: (process.env.GMAIL_OAUTH_REDIRECT_URI ?? '').trim(),
 };
 
 export function isSupabaseConfigured(): boolean {

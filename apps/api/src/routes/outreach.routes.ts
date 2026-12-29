@@ -1,7 +1,15 @@
 import type { FastifyInstance } from 'fastify';
+import { env } from '../config/env.js';
 import { createAuthGuard } from '../middleware/auth.middleware.js';
 import type { BrowserAgentService } from '../services/browser-agent.service.js';
 import type { DataStoreService } from '../services/data-store.service.js';
+import {
+  buildGmailAuthUrl,
+  exchangeGmailAuthCode,
+  resolveGmailRedirectUri,
+  signGmailOAuthState,
+  verifyGmailOAuthState,
+} from '../services/https-mail.service.js';
 import {
   SMTP_PRESETS,
   createNodemailerTransport,
@@ -53,6 +61,7 @@ export function registerOutreachRoutes(
     mailTransportFactory?: MailTransportFactory;
     imapClientFactory?: ImapClientFactory;
     mxResolver?: MxResolver;
+    fetchFn?: typeof fetch;
   } = {},
 ): void {
   const requireAuth = createAuthGuard(store);
@@ -95,18 +104,105 @@ export function registerOutreachRoutes(
     return { settings, presets: SMTP_PRESETS };
   });
 
+  app.get('/api/outreach/gmail/auth-url', { preHandler: [requireAuth] }, async (req, reply) => {
+    const saved = await store.getDecryptedEmailOutreachSettings(
+      req.authUser!.id,
+      req.authUser!.email,
+    );
+    const clientId = (saved.gmailClientId || env.GMAIL_OAUTH_CLIENT_ID || '').trim();
+    const clientSecret = (saved.gmailClientSecret || env.GMAIL_OAUTH_CLIENT_SECRET || '').trim();
+    const hostHeader = String(req.headers['x-forwarded-host'] || req.headers.host || '').split(',')[0]!.trim();
+    const protoHeader = String(req.headers['x-forwarded-proto'] || req.protocol || 'http').split(',')[0]!.trim();
+    const origin = hostHeader ? `${protoHeader}://${hostHeader}` : '';
+    const redirectUri = resolveGmailRedirectUri(origin);
+
+    if (!clientId || !clientSecret) {
+      return reply.code(400).send({
+        error: 'Enter your Google OAuth Client ID and Client Secret first (or set GMAIL_OAUTH_CLIENT_ID / GMAIL_OAUTH_CLIENT_SECRET on Railway).',
+        redirectUri,
+      });
+    }
+    const state = signGmailOAuthState(req.authUser!.id);
+    const authUrl = buildGmailAuthUrl({ clientId, redirectUri, state });
+    return { authUrl, redirectUri };
+  });
+
+  app.get('/api/outreach/gmail/callback', async (req, reply) => {
+    const webBase = (env.WEB_URL.split(',')[0]?.trim().replace(/\/+$/, '') || 'http://localhost:5173');
+    const q = (req.query ?? {}) as { code?: string; state?: string; error?: string };
+    const failRedirect = (msg: string) =>
+      reply.redirect(`${webBase}/settings?tab=email&gmail_error=${encodeURIComponent(msg.slice(0, 200))}`);
+
+    if (q.error) {
+      return failRedirect(`Google authorization cancelled: ${q.error}`);
+    }
+    const userId = verifyGmailOAuthState(String(q.state ?? ''));
+    if (!userId) {
+      return failRedirect('Invalid or expired OAuth state. Please click Connect Gmail again.');
+    }
+    if (!q.code) {
+      return failRedirect('Missing authorization code from Google.');
+    }
+
+    try {
+      const saved = await store.getDecryptedEmailOutreachSettings(userId, '');
+      const clientId = (saved.gmailClientId || env.GMAIL_OAUTH_CLIENT_ID || '').trim();
+      const clientSecret = (saved.gmailClientSecret || env.GMAIL_OAUTH_CLIENT_SECRET || '').trim();
+      const hostHeader = String(req.headers['x-forwarded-host'] || req.headers.host || '').split(',')[0]!.trim();
+      const protoHeader = String(req.headers['x-forwarded-proto'] || req.protocol || 'http').split(',')[0]!.trim();
+      const origin = hostHeader ? `${protoHeader}://${hostHeader}` : '';
+      const redirectUri = resolveGmailRedirectUri(origin);
+
+      const exchanged = await exchangeGmailAuthCode({
+        code: q.code,
+        clientId,
+        clientSecret,
+        redirectUri,
+        fetchFn: options.fetchFn,
+      });
+
+      await store.saveEmailOutreachSettings(
+        userId,
+        {
+          emailTransport: 'gmail_api',
+          gmailRefreshToken: exchanged.refreshToken,
+          ...(exchanged.email ? { fromEmail: exchanged.email, smtpUser: exchanged.email } : {}),
+        },
+        exchanged.email,
+      );
+      return reply.redirect(`${webBase}/settings?tab=email&gmail=connected`);
+    } catch (err) {
+      return failRedirect(err instanceof Error ? err.message : 'Failed to connect Gmail.');
+    }
+  });
+
   app.post('/api/outreach/settings/test', { preHandler: [requireAuth] }, async (req, reply) => {
     const parsed = TestEmailOutreachSettingsSchema.safeParse(req.body ?? {});
     if (!parsed.success) {
-      return reply.code(400).send({ error: 'Invalid SMTP test settings.' });
+      return reply.code(400).send({ error: 'Invalid email test settings.' });
     }
     const saved = await store.getDecryptedEmailOutreachSettings(
       req.authUser!.id,
       req.authUser!.email,
     );
     const effectivePass = parsed.data.smtpPass?.trim() || (parsed.data.clearPassword ? '' : saved.smtpPass);
+    const effectiveGmailSecret =
+      parsed.data.gmailClientSecret?.trim() ||
+      (parsed.data.clearGmailCredentials ? '' : saved.gmailClientSecret);
+    const effectiveGmailRefresh =
+      parsed.data.gmailRefreshToken?.trim() ||
+      (parsed.data.clearGmailCredentials ? '' : saved.gmailRefreshToken);
+    const effectiveBrevoKey =
+      parsed.data.brevoApiKey?.trim() ||
+      (parsed.data.clearBrevoApiKey ? '' : saved.brevoApiKey);
+
     const result = await verifySmtpSettings(
       {
+        emailTransport: parsed.data.emailTransport ?? saved.emailTransport ?? 'smtp',
+        gmailClientId: parsed.data.gmailClientId ?? saved.gmailClientId,
+        gmailClientSecret: effectiveGmailSecret,
+        gmailRefreshToken: effectiveGmailRefresh,
+        brevoApiKey: effectiveBrevoKey,
         smtpHost: parsed.data.smtpHost ?? saved.smtpHost,
         smtpPort: parsed.data.smtpPort ?? saved.smtpPort,
         smtpSecure: parsed.data.smtpSecure ?? saved.smtpSecure,
@@ -115,7 +211,7 @@ export function registerOutreachRoutes(
         fromName: parsed.data.fromName ?? saved.fromName,
         fromEmail: parsed.data.fromEmail ?? saved.fromEmail,
       },
-      { sendSample: parsed.data.sendSample, transportFactory },
+      { sendSample: parsed.data.sendSample, transportFactory, fetchFn: options.fetchFn },
     );
     return result;
   });
@@ -290,6 +386,7 @@ export function registerOutreachRoutes(
         pickedByApp: true,
         allowAutoDrafts: true,
         mxResolver: options.mxResolver,
+        fetchFn: options.fetchFn,
       });
     }
 
@@ -426,6 +523,7 @@ export function registerOutreachRoutes(
       allowAutoDrafts: parsed.data.allowAutoDrafts,
       skipDelay: parsed.data.skipDelay,
       mxResolver: options.mxResolver,
+      fetchFn: options.fetchFn,
     });
     if (summary.error) {
       return reply.code(400).send(summary);
