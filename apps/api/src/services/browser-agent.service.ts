@@ -2393,9 +2393,15 @@ export class BrowserAgentService {
       leads: ExtractedOutreachLead[];
       phoneLeads: ExtractedPhoneLead[];
     }> => {
-      const session = await this.getActivePage(user, platform);
+      const q = (options.query ?? '').trim() || 'hiring software engineer email';
+      const searchUrl = `https://www.linkedin.com/search/results/content/?keywords=${encodeURIComponent(
+        q,
+      )}&sortBy=%22date_posted%22`;
+      const hasLiveViewer = this.getSubscriberCount(this.sessionKey(user.id, platform)) > 0;
+      const coldStartUrl = mode === 'linkedin_posts' && !hasLiveViewer ? searchUrl : undefined;
+      const session = await this.getActivePage(user, platform, coldStartUrl);
       const useDedicatedTab =
-        mode === 'linkedin_posts' && Boolean(session.context);
+        mode === 'linkedin_posts' && hasLiveViewer && Boolean(session.context);
       let scanPage: Page | null = null;
       let ownsScanPage = false;
 
@@ -2415,7 +2421,7 @@ export class BrowserAgentService {
 
       const routeHandler = async (route: { request: () => { resourceType: () => string }; abort: () => Promise<void>; continue: () => Promise<void> }) => {
         const type = route.request().resourceType();
-        if (type === 'media' || type === 'font') {
+        if (type === 'image' || type === 'media' || type === 'font') {
           await route.abort().catch(() => undefined);
           return;
         }
@@ -2425,15 +2431,17 @@ export class BrowserAgentService {
       try {
         if (mode === 'linkedin_posts') {
           await scanPage.route('**/*', routeHandler).catch(() => undefined);
-          const q = (options.query ?? '').trim() || 'hiring software engineer email';
-          const searchUrl = `https://www.linkedin.com/search/results/content/?keywords=${encodeURIComponent(
-            q,
-          )}&sortBy=%22date_posted%22`;
-          try {
-            await scanPage.goto(searchUrl, { waitUntil: 'domcontentloaded', timeout: 30_000 });
-          } catch (navErr) {
-            if (isPageCrashError(navErr) || this.crashedPagesSet.has(scanPage) || scanPage.isClosed()) {
-              throw navErr;
+          const alreadyOnTarget =
+            coldStartUrl !== undefined &&
+            scanPage.url().includes('/search/results/content/') &&
+            scanPage.url().includes(encodeURIComponent(q));
+          if (!alreadyOnTarget) {
+            try {
+              await scanPage.goto(searchUrl, { waitUntil: 'domcontentloaded', timeout: 30_000 });
+            } catch (navErr) {
+              if (isPageCrashError(navErr) || this.crashedPagesSet.has(scanPage) || scanPage.isClosed()) {
+                throw navErr;
+              }
             }
           }
           if (this.crashedPagesSet.has(scanPage) || scanPage.isClosed()) {
@@ -2642,8 +2650,14 @@ export class BrowserAgentService {
     };
 
     const runOnce = async () => {
-      const session = await this.getActivePage(user, platform);
-      const ownsTab = Boolean(session.context);
+      const hasLiveViewer = this.getSubscriberCount(this.sessionKey(user.id, platform)) > 0;
+      const adapter = getPlatformAdapter(platform);
+      const coldStartUrl =
+        !hasLiveViewer && adapter.supportsSearch
+          ? adapter.buildSearchUrl(options.query, options.location ?? '')
+          : undefined;
+      const session = await this.getActivePage(user, platform, coldStartUrl);
+      const ownsTab = hasLiveViewer && Boolean(session.context);
       const scanPage = ownsTab ? await session.context!.newPage() : session.page;
       if (!scanPage || scanPage.isClosed() || this.crashedPagesSet.has(scanPage)) {
         if (ownsTab && scanPage && !scanPage.isClosed()) {
@@ -2653,7 +2667,6 @@ export class BrowserAgentService {
       }
 
       try {
-        const adapter = getPlatformAdapter(platform);
         const searchRes = await executeSharedPortalSearch({
           page: scanPage,
           adapter,
@@ -2765,7 +2778,11 @@ export class BrowserAgentService {
     };
   }
 
-  private async getActivePage(user: AuthUser, platform: PlatformName): Promise<ManagedSession> {
+  private async getActivePage(
+    user: AuthUser,
+    platform: PlatformName,
+    initialUrl?: string,
+  ): Promise<ManagedSession> {
     const key = this.sessionKey(user.id, platform);
     const existing = this.sessions.get(key);
     const isDead =
@@ -2777,7 +2794,7 @@ export class BrowserAgentService {
       if (existing?.page && this.crashedPagesSet.has(existing.page)) {
         await this.closeSession(user.id, platform).catch(() => undefined);
       }
-      await this.ensureSession(user, platform);
+      await this.ensureSession(user, platform, initialUrl);
     }
     return this.sessions.get(key)!;
   }

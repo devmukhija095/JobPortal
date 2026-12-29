@@ -740,7 +740,14 @@ export function buildAutomationRunReportPayload(params: {
       backoff: 'paused',
     };
     const siteLine = params.siteResults
-      .map((s) => `${s.platform}: ${labelMap[s.status] ?? s.status}`)
+      .map((s) => {
+        const label = labelMap[s.status] ?? s.status;
+        if (s.status === 'not_reachable' || s.status === 'sign_in_needed' || s.status === 'captcha') {
+          const reason = s.detail.replace(/\s+/g, ' ').trim().slice(0, 180);
+          return reason ? `${s.platform}: ${label} (${reason})` : `${s.platform}: ${label}`;
+        }
+        return `${s.platform}: ${label}`;
+      })
       .join(', ');
     parts.push(`Sites: ${siteLine}.`);
   }

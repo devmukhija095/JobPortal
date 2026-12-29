@@ -459,6 +459,7 @@ export class AutomationSchedulerService {
             }
           } catch (err) {
             const msg = err instanceof Error ? err.message.slice(0, 200) : 'Scan failed.';
+            console.error(`[ApplyPilot scan] platform=${platform} error:`, err);
             siteStatus = 'not_reachable';
             siteDetail = msg;
             gateNotes.push(`${platform}: not reachable — ${msg}`);
