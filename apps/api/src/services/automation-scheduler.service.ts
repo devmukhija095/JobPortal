@@ -402,6 +402,7 @@ export class AutomationSchedulerService {
       if (platform === 'linkedin') {
         let siteEmails = 0;
         let sitePhones = 0;
+        let siteNotFit = 0;
         let siteStatus: SiteScanResult['status'] = 'nothing_suitable';
         let siteDetail = 'No matching posts found.';
 
@@ -442,11 +443,13 @@ export class AutomationSchedulerService {
             emailsFound += scanResult.leads.length;
             siteEmails += scanResult.leads.length;
             if (scanResult.leads.length > 0) {
-              const { added, skippedDuplicates } = await draftAndStoreLeads({
+              const { added, skippedDuplicates, skippedNotFit } = await draftAndStoreLeads({
                 store: this.store,
                 user,
                 leads: scanResult.leads,
+                checkFit: true,
               });
+              siteNotFit += skippedNotFit.length;
               draftsAdded += added.length;
               duplicatesSkipped += skippedDuplicates.length;
             }
@@ -468,7 +471,7 @@ export class AutomationSchedulerService {
 
         if (siteStatus === 'nothing_suitable' && (siteEmails > 0 || sitePhones > 0)) {
           siteStatus = 'found';
-          siteDetail = `${siteEmails} email(s), ${sitePhones} phone lead(s)`;
+          siteDetail = `${siteEmails} email(s), ${sitePhones} phone lead(s)${siteNotFit > 0 ? `, ${siteNotFit} did not fit you and got no email` : ''}`;
         }
         if (siteStatus === 'found' || siteStatus === 'nothing_suitable') {
           await clearSiteBackoff(this.store, user.id, platform).catch(() => undefined);

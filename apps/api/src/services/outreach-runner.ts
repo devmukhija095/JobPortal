@@ -58,15 +58,40 @@ export function pickBestResumeVariant(
   return variants.find((v) => v.isDefault) ?? null;
 }
 
+export interface SkippedLead {
+  recipientEmail: string;
+  company: string;
+  role: string;
+  location: string;
+  reason: string;
+  sourceUrl: string;
+  sourceSnippet: string;
+}
+
+function toSkippedLead(lead: ExtractedOutreachLead, reason: string): SkippedLead {
+  return {
+    recipientEmail: lead.recipientEmail,
+    company: lead.company,
+    role: lead.role,
+    location: lead.location ?? '',
+    reason,
+    sourceUrl: lead.sourceUrl,
+    sourceSnippet: lead.sourceSnippet,
+  };
+}
+
 export async function draftAndStoreLeads(params: {
   store: DataStoreService;
   user: AuthUser;
   leads: ExtractedOutreachLead[];
   useLlm?: boolean;
   approveNow?: boolean;
-}): Promise<{ added: EmailOutreachItem[]; skippedDuplicates: string[] }> {
+  /** For posts the app found itself: no email is written for a job that does not fit the person. */
+  checkFit?: boolean;
+}): Promise<{ added: EmailOutreachItem[]; skippedDuplicates: string[]; skippedNotFit: SkippedLead[] }> {
+  const skippedNotFit: SkippedLead[] = [];
   if (params.leads.length === 0) {
-    return { added: [], skippedDuplicates: [] };
+    return { added: [], skippedDuplicates: [], skippedNotFit };
   }
 
   const [settings, agentConfig, profile, projects] = await Promise.all([
@@ -78,6 +103,23 @@ export async function draftAndStoreLeads(params: {
 
   const drafted = [];
   for (const lead of params.leads) {
+    let checkFirst = '';
+    if (params.checkFit) {
+      const fit = evaluateJobFit({
+        title: lead.role,
+        company: lead.company,
+        location: lead.location ?? '',
+        description: lead.sourceSnippet,
+        profile,
+        minExpectedInrLpa: settings.minExpectedInrLpa,
+        minExpectedUsdAnnual: settings.minExpectedUsdAnnual,
+      });
+      if (fit.verdict === 'does_not_fit') {
+        skippedNotFit.push(toSkippedLead(lead, fit.reason));
+        continue;
+      }
+      if (fit.verdict === 'not_sure') checkFirst = `Check first: ${fit.reason}`;
+    }
     const matchedProjects = pickRelevantProjects({
       projects,
       jobText: `${lead.role} ${lead.company} ${lead.sourceSnippet}`,
@@ -104,12 +146,13 @@ export async function draftAndStoreLeads(params: {
       body: result.body,
       usedLlm: result.usedLlm,
       matchScore: result.matchScore,
-      matchReasons: result.matchReasons,
+      matchReasons: checkFirst ? [checkFirst, ...result.matchReasons] : result.matchReasons,
       status: params.approveNow ? ('approved' as const) : ('draft' as const),
     });
   }
 
-  return params.store.createEmailOutreachItems(params.user.id, drafted);
+  const stored = await params.store.createEmailOutreachItems(params.user.id, drafted);
+  return { ...stored, skippedNotFit };
 }
 
 export interface SendOutreachBatchResult {

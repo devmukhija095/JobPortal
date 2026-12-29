@@ -43,6 +43,7 @@ export type KnownFieldId =
   | 'graduation_year'
   | 'cgpa'
   | 'role_title'
+  | 'skills'
   | 'start_date'
   | 'referral_source'
   | 'achievements'
@@ -281,7 +282,11 @@ const EXACT_FIELD_PATTERNS: Array<{ field: KnownFieldId; re: RegExp }> = [
   },
   {
     field: 'role_title',
-    re: /^(?:(?:current |present |most recent |target )?(?:job )?(?:title|role|designation|position)|headline|current job title)$/,
+    re: /^(?:(?:current |present |most recent |target )?(?:job )?(?:title|role|designation|position)|(?:resume |profile |professional )?headline|current job title)$/,
+  },
+  {
+    field: 'skills',
+    re: /^(?:(?:my |your )?(?:(?:key|primary|technical|top|core|professional|it) )?skills?(?: ?set)?(?: \(.*\))?)$/,
   },
   {
     field: 'start_date',

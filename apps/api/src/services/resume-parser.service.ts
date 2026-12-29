@@ -4,6 +4,16 @@ import { PDFParse } from 'pdf-parse';
 import type { AuthUser, CandidateProfile } from '../types.js';
 import { parseResumeJsonWithExternalAgent } from './agent-llm.service.js';
 import type { DataStoreService } from './data-store.service.js';
+import {
+  looksLikeJobTitle,
+  readCompany,
+  readDegree,
+  readHeadline,
+  readIndianPlace,
+  readName,
+  readWorkPeriods,
+  sumWorkYears,
+} from './resume-facts.js';
 
 export interface ParsedResumeData {
   fullName?: string;
@@ -41,6 +51,8 @@ export interface ParsedResumeData {
   achievements: string[];
   preferredRoles: string[];
   preferredLocations: string[];
+  /** Details that were found but may be wrong. The person is asked to look at them. */
+  unsure?: string[];
 }
 
 const CITY_STATE_LOOKUP: Array<{ pattern: RegExp; city: string; state: string; country: string }> = [
@@ -61,6 +73,27 @@ const CITY_STATE_LOOKUP: Array<{ pattern: RegExp; city: string; state: string; c
   { pattern: /\b(udaipur)\b/i, city: 'Udaipur', state: 'Rajasthan', country: 'India' },
   { pattern: /\b(jodhpur)\b/i, city: 'Jodhpur', state: 'Rajasthan', country: 'India' },
   { pattern: /\b(kota)\b/i, city: 'Kota', state: 'Rajasthan', country: 'India' },
+  { pattern: /\b(lucknow)\b/i, city: 'Lucknow', state: 'Uttar Pradesh', country: 'India' },
+  { pattern: /\b(kanpur)\b/i, city: 'Kanpur', state: 'Uttar Pradesh', country: 'India' },
+  { pattern: /\b(nagpur)\b/i, city: 'Nagpur', state: 'Maharashtra', country: 'India' },
+  { pattern: /\b(nashik)\b/i, city: 'Nashik', state: 'Maharashtra', country: 'India' },
+  { pattern: /\b(coimbatore)\b/i, city: 'Coimbatore', state: 'Tamil Nadu', country: 'India' },
+  { pattern: /\b(madurai)\b/i, city: 'Madurai', state: 'Tamil Nadu', country: 'India' },
+  { pattern: /\b(thrissur)\b/i, city: 'Thrissur', state: 'Kerala', country: 'India' },
+  { pattern: /\b(thiruvananthapuram|trivandrum)\b/i, city: 'Thiruvananthapuram', state: 'Kerala', country: 'India' },
+  { pattern: /\b(surat)\b/i, city: 'Surat', state: 'Gujarat', country: 'India' },
+  { pattern: /\b(vadodara)\b/i, city: 'Vadodara', state: 'Gujarat', country: 'India' },
+  { pattern: /\b(bhopal)\b/i, city: 'Bhopal', state: 'Madhya Pradesh', country: 'India' },
+  { pattern: /\b(patna)\b/i, city: 'Patna', state: 'Bihar', country: 'India' },
+  { pattern: /\b(ranchi)\b/i, city: 'Ranchi', state: 'Jharkhand', country: 'India' },
+  { pattern: /\b(bhubaneswar)\b/i, city: 'Bhubaneswar', state: 'Odisha', country: 'India' },
+  { pattern: /\b(visakhapatnam|vizag)\b/i, city: 'Visakhapatnam', state: 'Andhra Pradesh', country: 'India' },
+  { pattern: /\b(vijayawada)\b/i, city: 'Vijayawada', state: 'Andhra Pradesh', country: 'India' },
+  { pattern: /\b(mysuru|mysore)\b/i, city: 'Mysuru', state: 'Karnataka', country: 'India' },
+  { pattern: /\b(guwahati)\b/i, city: 'Guwahati', state: 'Assam', country: 'India' },
+  { pattern: /\b(ludhiana)\b/i, city: 'Ludhiana', state: 'Punjab', country: 'India' },
+  { pattern: /\b(dehradun)\b/i, city: 'Dehradun', state: 'Uttarakhand', country: 'India' },
+  { pattern: /\b(raipur)\b/i, city: 'Raipur', state: 'Chhattisgarh', country: 'India' },
 ];
 
 const CANONICAL_SKILLS: Array<[RegExp, string]> = [
@@ -145,8 +178,10 @@ const MONTHS: Record<string, string> = {
 
 const SECTION_HEADINGS: Array<{ key: string; re: RegExp }> = [
   { key: 'summary', re: /^(?:professional\s+summary|career\s+summary|summary|profile|career\s+objective|objective|about\s*me)\b[:\s-]*$/i },
-  { key: 'skills', re: /^(?:technical\s+skills|core\s+skills|skills(?:\s*&\s*tools)?|key\s+skills|core\s+competencies|tech\s+stack|technologies)\b[:\s-]*$/i },
-  { key: 'experience', re: /^(?:work\s+experience|professional\s+experience|experience|employment(?:\s+history)?|internships?)\b[:\s-]*$/i },
+  { key: 'skills', re: /^(?:(?:technical|core|computer|it|professional|soft|other)\s+skills|areas?\s+of\s+expertise|skills(?:\s*&\s*tools)?|key\s+skills|core\s+competencies|tech\s+stack|technologies)\b[:\s-]*$/i },
+  { key: 'experience', re: /^(?:work\s+experience|professional\s+experience|experience|employment(?:\s+history)?|(?:work|career)\s+history)\b[:\s-]*$/i },
+  { key: 'internship', re: /^(?:internships?(?:\s+experience)?|(?:industrial\s+)?training)\b[:\s-]*$/i },
+  { key: 'contact', re: /^(?:contact(?:\s+(?:me|details|info(?:rmation)?))?)\b[:\s-]*$/i },
   { key: 'education', re: /^(?:education(?:al)?(?:\s+background|\s+qualifications?)?|academic(?:\s+details|\s+qualifications?)?)\b[:\s-]*$/i },
   { key: 'achievements', re: /^(?:achievements?|awards?|honors?|accomplishments?|certifications?|certificates?|highlights|extracurricular(?:\s+activities)?)(?:\s*(?:&|and|\/)\s*(?:achievements?|awards?|honors?|accomplishments?|certifications?|certificates?|highlights))?[:\s-]*$/i },
   { key: 'projects', re: /^(?:projects?|key\s+projects?|personal\s+projects?)\b[:\s-]*$/i },
@@ -284,7 +319,8 @@ export async function extractResumeTextAndLinks(
         }
       }
       return {
-        text: (textRes.text || '').replace(/\0/g, ' '),
+        // The reader writes "-- 1 of 3 --" under every page; a scan has nothing else.
+        text: (textRes.text || '').replace(/\0/g, ' ').replace(/^\s*--\s*\d+\s+of\s+\d+\s*--\s*$/gim, ''),
         links: dedupeStrings(links, 40),
       };
     } catch {
@@ -310,6 +346,7 @@ export function parseResumeDeterministically(
     .filter((l) => l.length > 0 && !/^--\s*\d+\s+of\s+\d+\s*--$/i.test(l));
 
   const sections = splitResumeSections(lines);
+  const unsure: string[] = [];
   const fullJoined = `${normalizedText}\n${links.join('\n')}`;
   const out: ParsedResumeData = {
     skills: [],
@@ -322,11 +359,14 @@ export function parseResumeDeterministically(
   const emailMatch = fullJoined.match(/[a-zA-Z0-9._%+-]+@[a-zA-Z0-9.-]+\.[a-zA-Z]{2,}/);
   if (emailMatch?.[0]) out.email = emailMatch[0].toLowerCase();
 
-  const phoneMatch = normalizedText.match(/(?:\+?\d{1,3}[\s.-]?)?(?:\(?\d{3,5}\)?[\s.-]?)?\d{3,5}[\s.-]?\d{4,6}/);
-  if (phoneMatch?.[0]) {
-    const digits = phoneMatch[0].replace(/\D/g, '');
+  // Dates such as "04/2019 - 03/2023" look a little like a phone number, so every hit is checked.
+  for (const m of normalizedText.matchAll(
+    /(?:\+?\d{1,3}[\s.-]?)?(?:\(?\d{3,5}\)?[\s.-]?)?\d{3,5}[\s.-]?\d{4,6}/g,
+  )) {
+    const digits = m[0].replace(/\D/g, '');
     if (digits.length >= 10 && digits.length <= 13) {
-      out.phone = phoneMatch[0].trim();
+      out.phone = m[0].trim();
+      break;
     }
   }
 
@@ -363,25 +403,10 @@ export function parseResumeDeterministically(
     }
   }
 
-  // 2. Candidate Name (handles either standalone header or "Full Name  email@domain.com | +91...")
-  for (const line of lines.slice(0, 6)) {
-    const prefix = line
-      .replace(/\s+\S+@\S+.*$/, '')
-      .replace(/[|•·].*$/, '')
-      .replace(/\s+[+\d(].*$/, '');
-    const cleaned = cleanLine(prefix);
-    if (
-      cleaned.length >= 3 &&
-      cleaned.length <= 45 &&
-      !/(@|\d{4,}|resume|curriculum|vitae|http|linkedin|github|portfolio|summary|skills|experience)/i.test(cleaned) &&
-      /^[A-Za-z][A-Za-z\s.'-]{1,40}$/.test(cleaned) &&
-      cleaned.split(/\s+/).length >= 2 &&
-      cleaned.split(/\s+/).length <= 4
-    ) {
-      out.fullName = cleaned;
-      break;
-    }
-  }
+  // 2. Name, wherever it stands on the page
+  const isHeading = (l: string) => SECTION_HEADINGS.some((h) => h.re.test(l));
+  const listed = new Set([...(sections.skills ?? []), ...(sections.languages ?? []), ...(sections.projects ?? [])]);
+  out.fullName = readName(lines, out.email ?? '', isHeading, (l) => listed.has(l));
 
   // 3. Personal Details (DOB, Gender, Nationality, Languages)
   const dobMatch = normalizedText.match(
@@ -414,6 +439,16 @@ export function parseResumeDeterministically(
     out.languagesKnown = cleanLine(langMatch[1]);
   }
 
+  if (!out.languagesKnown && sections.languages?.length) {
+    const spoken = sections.languages
+      .slice(0, 6)
+      .join(', ')
+      .split(/[,;|•·]+/)
+      .map((l) => cleanLine(l.replace(/\(.*?\)|[-–:].*$/g, '')))
+      .filter((l) => /^[A-Z][a-z]{2,14}$/.test(l) && !/^(?:Python|Java|Ruby|Swift|Kotlin|Scala|Rust|Perl|Dart)$/.test(l));
+    if (spoken.length > 0) out.languagesKnown = dedupeStrings(spoken, 8).join(', ');
+  }
+
   // 4. Address & Location (Street, City, State, Country, PIN/ZIP)
   const pinMatch =
     normalizedText.match(/(?:pin(?:\s*code)?|postal(?:\s*code)?|zip(?:\s*code)?)\s*[:\-–]?\s*(\d{5,6})/i) ??
@@ -425,11 +460,23 @@ export function parseResumeDeterministically(
     out.streetAddress = cleanLine(addrLineMatch[1]);
   }
 
-  const headerAndPersonal = [...(sections.header ?? []), ...(sections.personal ?? [])].join(' ');
+  const headerAndPersonal = [
+    ...(sections.header ?? []),
+    ...(sections.contact ?? []),
+    ...(sections.personal ?? []),
+  ].join(' ');
   const cityHit =
     CITY_STATE_LOOKUP.find((c) => c.pattern.test(headerAndPersonal)) ??
     CITY_STATE_LOOKUP.find((c) => c.pattern.test(normalizedText));
-  if (cityHit) {
+  const statedPlace = CITY_STATE_LOOKUP.some((c) => c.pattern.test(headerAndPersonal))
+    ? null
+    : readIndianPlace(headerAndPersonal);
+  if (statedPlace) {
+    out.location = statedPlace.city;
+    out.state = statedPlace.state;
+    out.country = 'India';
+    out.preferredLocations = [statedPlace.city];
+  } else if (cityHit) {
     out.location = cityHit.city;
     out.state = cityHit.state;
     out.country = cityHit.country;
@@ -447,7 +494,15 @@ export function parseResumeDeterministically(
 
   // 5. Role Headline & Experience
   const ROLE_RE = /\b((?:senior|sr\.?|lead|junior|jr\.?|associate|staff)?\s*(?:full\s*stack|front[-\s]*end|back[-\s]*end|software|react|node(?:\.js)?|mern|web|mobile|flutter|python|java|devops|data|ai|ml|product|qa|test)\s*(?:engineer|developer|architect|designer|analyst|specialist|intern))\b/i;
-  for (const line of lines.slice(0, 10)) {
+  const nameAt = lines.findIndex((l) => out.fullName && l.toLowerCase().startsWith(out.fullName.toLowerCase()));
+  const nearName = nameAt >= 0 ? lines.slice(nameAt + 1, nameAt + 4) : [];
+  out.headline = readHeadline({
+    header: [...nearName, ...(sections.header ?? [])],
+    name: out.fullName,
+    experience: [...(sections.experience ?? []), ...(sections.internship ?? [])],
+    objective: sections.summary ?? [],
+  });
+  for (const line of out.headline ? [] : lines.slice(0, 10)) {
     if (out.fullName && line.toLowerCase() === out.fullName.toLowerCase()) continue;
     const roleHit = line.match(ROLE_RE);
     if (roleHit?.[1]) {
@@ -460,21 +515,24 @@ export function parseResumeDeterministically(
     if (roleAny?.[1]) out.headline = cleanLine(roleAny[1]);
   }
   if (out.headline) {
-    out.preferredRoles = [out.headline];
+    const wanted = out.headline.replace(/\b(?:intern|trainee)\b/gi, '').replace(/\s+/g, ' ').trim();
+    out.preferredRoles = [looksLikeJobTitle(wanted) ? wanted : out.headline];
   }
 
   const expYearsMatch = normalizedText.match(/(\d+(?:\.\d+)?)\+?\s*(?:years?|yrs?)\s*(?:of\s*)?(?:experience|exp\b)/i);
   if (expYearsMatch?.[1]) {
     out.yearsExperience = Number(expYearsMatch[1]);
   } else {
-    const expBlock = (sections.experience ?? []).join(' ');
-    const startYears = Array.from(expBlock.matchAll(/\b(20\d{2})\b/g)).map((m) => Number(m[1]));
-    if (startYears.length > 0) {
-      const minYear = Math.min(...startYears);
-      const nowYear = new Date().getFullYear();
-      const span = Math.max(0, Math.min(25, nowYear - minYear));
-      if (span > 0) out.yearsExperience = span;
+    let periods = readWorkPeriods(sections.experience ?? []);
+    if (periods.length === 0 && sections.experience?.length) {
+      // Dates printed at the right edge can come out of the file before everything else.
+      periods = readWorkPeriods(sections.header ?? []);
+      if (periods.length > 0) unsure.push('Experience Years');
+    } else if (periods.some((p) => !p.exact && !p.internship)) {
+      unsure.push('Experience Years');
     }
+    const worked = sumWorkYears(periods);
+    if (worked > 0) out.yearsExperience = worked;
   }
 
   const companyLineMatch = normalizedText.match(/\b(?:current\s+company|company|employer)\s*[:\-–]\s*([^\n]{2,80})/i);
@@ -512,6 +570,13 @@ export function parseResumeDeterministically(
     } else if (dateSpanMatch?.[1] && !/\b(at|@)\b/i.test(dateSpanMatch[1]) && dateSpanMatch[1].length <= 50) {
       out.currentCompany = cleanLine(dateSpanMatch[1]);
     }
+    const isPlace = (s: string) => CITY_STATE_LOOKUP.some((c) => c.pattern.test(s)) && s.split(/\s+/).length <= 2;
+    // "City Care Hospital, Thrissur from March" is more than a name: read it again part by part.
+    if (!out.currentCompany || looksLikeJobTitle(out.currentCompany) || /[,(]|\bfrom\b/i.test(out.currentCompany)) {
+      out.currentCompany = readCompany(sections.experience, isPlace);
+    }
+    const newest = readWorkPeriods(sections.experience)[0];
+    if (out.currentCompany && newest && !newest.isNow) unsure.push('Current Company');
   }
 
   const noticeMatch = normalizedText.match(/\bnotice\s*period\s*[:\-–]\s*([^\n,;]{2,40})/i);
@@ -533,19 +598,20 @@ export function parseResumeDeterministically(
   const eduLines = sections.education && sections.education.length > 0 ? sections.education : lines;
   const eduJoined = eduLines.join('\n');
 
-  const degreeMatch = eduJoined.match(
-    /\b(B\.?\s*Tech|B\.?\s*E\.?|M\.?\s*Tech|M\.?\s*E\.?|MCA|BCA|MBA|B\.?\s*Sc|M\.?\s*Sc|B\.?\s*Com|Bachelor(?:'s)?(?:\s+of\s+[A-Za-z]+)?|Master(?:'s)?(?:\s+of\s+[A-Za-z]+)?|Ph\.?\s*D)\b/i,
-  );
-  if (degreeMatch?.[1]) out.highestDegree = cleanLine(degreeMatch[1]);
+  const degree = readDegree(eduLines);
+  if (degree.degree) out.highestDegree = degree.degree;
 
   const fieldMatch = eduJoined.match(
     /\b(?:in\s+)?(Computer Science(?:\s*&\s*Engineering)?|Artificial Intelligence(?:\s*(?:&|and)\s*Data Science)?|Information Technology|Data Science|Software Engineering|Electronics(?:\s*(?:&|and)\s*Communication)?|Mechanical Engineering|Computer Applications?)\b/i,
   );
-  if (fieldMatch?.[1]) out.fieldOfStudy = cleanLine(fieldMatch[1]);
+  if (degree.field) out.fieldOfStudy = degree.field;
+  else if (fieldMatch?.[1]) out.fieldOfStudy = cleanLine(fieldMatch[1]);
 
-  const univLine = eduLines.find((l) =>
-    /\b(University|Institute\s+of|College|IIT|NIT|IIIT|BITS|VIT|SRM|School\s+of)\b/i.test(l),
-  );
+  const UNIVERSITY_RE = /\b(University|Institute\s+of|College|IIT|NIT|IIIT|BITS|VIT|SRM|School\s+of)\b/i;
+  const degreeAt = degree.line ? eduLines.indexOf(degree.line) : -1;
+  const univLine =
+    (degreeAt >= 0 ? eduLines.slice(degreeAt, degreeAt + 3).find((l) => UNIVERSITY_RE.test(l)) : undefined) ??
+    eduLines.find((l) => UNIVERSITY_RE.test(l));
   if (univLine) {
     const baseClean = cleanLine(
       univLine
@@ -562,8 +628,12 @@ export function parseResumeDeterministically(
       segments.find((seg) =>
         /\b(University|Institute\s+of|College|IIT|NIT|IIIT|BITS|VIT|SRM|School\s+of)\b/i.test(seg),
       ) ?? baseClean;
-    if (bestSegment.length >= 4 && bestSegment.length <= 120) {
-      out.university = bestSegment;
+    const university = bestSegment
+      .replace(/\s+(?:(?:19|20)\d{2}\b|with\s+\d|\d{2}(?:\.\d+)?\s*%).*$/i, '')
+      .replace(degree.degree && bestSegment.startsWith(degree.degree) ? degree.degree : '', '')
+      .trim();
+    if (university.length >= 4 && university.length <= 120) {
+      out.university = university;
     }
   }
 
@@ -631,8 +701,13 @@ export function parseResumeDeterministically(
     out.summary = cleanLine(sections.summary.slice(0, 6).join(' ')).slice(0, 1200);
   } else if (out.headline || out.skills.length > 0) {
     const yrsText = out.yearsExperience ? `${out.yearsExperience}+ years of experience ` : '';
-    out.summary = `${out.headline || 'Software Engineer'} with ${yrsText}skilled in ${out.skills.slice(0, 8).join(', ') || 'full-stack software development'}.`;
+    const skillsText = out.skills.length > 0 ? `skilled in ${out.skills.slice(0, 8).join(', ')}` : '';
+    const about = `${yrsText}${skillsText}`.trim();
+    out.summary = out.headline
+      ? `${out.headline}${about ? ` with ${about}` : ''}.`
+      : `${about.charAt(0).toUpperCase()}${about.slice(1)}.`;
   }
+  if (unsure.length > 0) out.unsure = unsure;
 
   return out;
 }
@@ -732,6 +807,20 @@ export function computeResumeExtractionConfidence(det: ParsedResumeData): {
   };
 }
 
+export interface KeptProfileValue {
+  field: keyof CandidateProfile;
+  label: string;
+  yours: string;
+  resume: string;
+}
+
+/** The same value written in another way: "+91 98765-43210" and "9876543210", or "pune" and "Pune". */
+function sameValue(field: string, a: string, b: string): boolean {
+  if (field === 'phone') return a.replace(/\D/g, '').slice(-10) === b.replace(/\D/g, '').slice(-10);
+  const plain = (s: string) => s.toLowerCase().replace(/^https?:\/\/(?:www\.)?/, '').replace(/[^\p{L}\p{N}]+/gu, '');
+  return plain(a) === plain(b);
+}
+
 export async function analyzeAndApplyResume(params: {
   store: DataStoreService;
   user: AuthUser;
@@ -744,6 +833,12 @@ export async function analyzeAndApplyResume(params: {
   usedAiProvider?: string;
   extractionConfidence?: number;
   lowConfidenceClusters?: string[];
+  /** The resume says something else than the profile. The profile was kept. */
+  kept: KeptProfileValue[];
+  /** Labels of filled details that may be wrong. */
+  pleaseCheck: string[];
+  /** The file is a photo or scan: there is no text to read. */
+  noText: boolean;
 }> {
   const [{ text, links }, currentProfile, agentCfg] = await Promise.all([
     extractResumeTextAndLinks(params.buffer, params.filename, params.mimeType),
@@ -752,7 +847,14 @@ export async function analyzeAndApplyResume(params: {
   ]);
 
   if (!text.trim() && links.length === 0) {
-    return { profile: currentProfile, extractedFields: [], extractionConfidence: 0 };
+    return {
+      profile: currentProfile,
+      extractedFields: [],
+      extractionConfidence: 0,
+      kept: [],
+      pleaseCheck: [],
+      noText: true,
+    };
   }
 
   const det = parseResumeDeterministically(text, links);
@@ -776,12 +878,20 @@ export async function analyzeAndApplyResume(params: {
   const parsed = mergeParsedWithLlm(det, llmJson);
   const patch: Partial<Omit<CandidateProfile, 'userId' | 'updatedAt'>> = {};
   const extractedFields: string[] = [];
+  const kept: KeptProfileValue[] = [];
 
   const applyStr = (key: keyof CandidateProfile, val: string | undefined, label: string) => {
-    if (val && val.trim()) {
-      (patch as Record<string, unknown>)[key] = val.trim();
-      extractedFields.push(label);
+    const found = val?.trim();
+    if (!found) return;
+    const yours = String(currentProfile[key] ?? '').trim();
+    // The sign-in email fills this box by itself, so nobody typed it.
+    const isPreset = !yours || (key === 'email' && yours.toLowerCase() === params.user.email.toLowerCase());
+    if (!isPreset && !sameValue(key, yours, found)) {
+      kept.push({ field: key, label, yours, resume: found });
+      return;
     }
+    if (isPreset) (patch as Record<string, unknown>)[key] = found;
+    extractedFields.push(label);
   };
 
   applyStr('fullName', parsed.fullName, 'Full Name');
@@ -814,8 +924,17 @@ export async function analyzeAndApplyResume(params: {
   applyStr('summary', parsed.summary, 'Summary');
 
   if (typeof parsed.yearsExperience === 'number' && parsed.yearsExperience > 0) {
-    patch.yearsExperience = parsed.yearsExperience;
-    extractedFields.push('Experience Years');
+    if (currentProfile.yearsExperience > 0 && currentProfile.yearsExperience !== parsed.yearsExperience) {
+      kept.push({
+        field: 'yearsExperience',
+        label: 'Experience Years',
+        yours: String(currentProfile.yearsExperience),
+        resume: String(parsed.yearsExperience),
+      });
+    } else {
+      patch.yearsExperience = parsed.yearsExperience;
+      extractedFields.push('Experience Years');
+    }
   }
   if (typeof parsed.requiresSponsorship === 'boolean') {
     patch.requiresSponsorship = parsed.requiresSponsorship;
@@ -824,28 +943,33 @@ export async function analyzeAndApplyResume(params: {
     patch.willingToRelocate = parsed.willingToRelocate;
   }
   if (parsed.skills.length > 0) {
-    patch.skills = parsed.skills;
+    // Skills are added to the ones that are already there.
+    patch.skills = dedupeStrings([...currentProfile.skills, ...parsed.skills], 40);
     extractedFields.push(`Skills (${parsed.skills.length})`);
   }
   if (parsed.achievements.length > 0) {
-    patch.achievements = parsed.achievements;
+    patch.achievements = dedupeStrings([...currentProfile.achievements, ...parsed.achievements], 25);
     extractedFields.push(`Achievements (${parsed.achievements.length})`);
   }
   if (parsed.preferredRoles.length > 0) {
-    patch.preferredRoles = parsed.preferredRoles;
+    if (currentProfile.preferredRoles.length === 0) patch.preferredRoles = parsed.preferredRoles;
     extractedFields.push('Target Roles');
   }
   if (parsed.preferredLocations.length > 0) {
-    patch.preferredLocations = parsed.preferredLocations;
+    if (currentProfile.preferredLocations.length === 0) patch.preferredLocations = parsed.preferredLocations;
     extractedFields.push('Preferred Locations');
   }
 
+  const pleaseCheck = (det.unsure ?? []).filter((label) => extractedFields.includes(label));
   if (Object.keys(patch).length === 0) {
     return {
       profile: currentProfile,
-      extractedFields: [],
+      extractedFields,
       extractionConfidence: confidence,
       lowConfidenceClusters,
+      kept,
+      pleaseCheck,
+      noText: false,
     };
   }
 
@@ -856,5 +980,8 @@ export async function analyzeAndApplyResume(params: {
     usedAiProvider,
     extractionConfidence: confidence,
     lowConfidenceClusters,
+    kept,
+    pleaseCheck,
+    noText: false,
   };
 }

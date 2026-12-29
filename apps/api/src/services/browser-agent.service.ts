@@ -32,6 +32,16 @@ import { createBrowserTools, type BrowserHost, type PageScan, type PlanStepInput
 import { runClaudeLoop, type ClaudeConversation } from '../agent/claude-loop.js';
 import { clearSiteBackoff } from './site-backoff.service.js';
 import { buildOpening, CLAUDE_AGENT_SYSTEM } from '../agent/prompt.js';
+import { answerFromPage, isProfilePage, isProfileSave, splitSteps, understandTask, type BuiltInTask, type PageIdentity } from '../agent/built-in-brain.js';
+import {
+  applySiteProfile,
+  planSiteProfile,
+  pressSave,
+  reachSiteProfile,
+  setSiteValue,
+  type ProfilePlan,
+  type SiteProfileHost,
+} from '../agent/site-profile.js';
 import {
   buildAtsPromptPlaybook,
   detectClosedPostingText,
@@ -46,6 +56,7 @@ import {
 import type { DataStoreService, PortalStorageState } from './data-store.service.js';
 import {
   extractLeadsAndPhoneLeadsFromPosts,
+  splitTextAroundEmails,
   type ExtractedOutreachLead,
   type ExtractedPhoneLead,
 } from './email-outreach.service.js';
@@ -107,6 +118,8 @@ export interface AgentRequirements {
   maxJobsPerBatch: number;
   customNotes: string;
 }
+
+const PROFILE_SAVE_STEP = 'save_profile';
 
 export interface AgentPlanStep {
   id: string;
@@ -225,6 +238,8 @@ export interface AgentSessionSnapshot {
   pauseMessage: string | null;
   /** The pause is a question from the agent, which the user can answer in the chat. */
   awaitingAnswer?: boolean;
+  /** The agent shows changes to a site profile and saves them only after a yes. */
+  awaitingSave?: boolean;
   cursor: AgentCursorState;
   requirements: AgentRequirements;
   plan: AgentPlanStep[];
@@ -398,6 +413,16 @@ interface ManagedSession {
   parallelWorkers?: Map<string, ParallelWorkerRecord>;
   trace?: AgentTraceEntry[];
   claude?: ClaudeSessionState;
+  /** A task of the built-in agent that waits for the user, and the steps that come after it. */
+  builtIn?: {
+    waiting: 'yes' | 'gate';
+    /** What to do again after the sign-in or human check. */
+    task?: Extract<BuiltInTask, { kind: 'profile_fill' | 'set_value' }>;
+    said: string;
+    plan?: ProfilePlan;
+    updateAll?: boolean;
+    next: string[];
+  };
   /** The plan of the agent replaced an open sign-in step. */
   loginNotSaved?: boolean;
   /** Recorded Q&A pairs and their sources for the current form before Ready/Review. */
@@ -878,6 +903,8 @@ export function resolveLegacyFieldValue(
       const val = (profile.headline || profile.preferredRoles[0] || '').trim();
       return val ? ret(val, 'Role / Title') : null;
     }
+    case 'skills':
+      return profile.skills.length > 0 ? ret(profile.skills.slice(0, 20).join(', '), 'Skills') : null;
     case 'start_date':
     case 'referral_source':
       return null;
@@ -1591,6 +1618,7 @@ export class BrowserAgentService {
       // Single actions set "ready" when they end; for the user the agent works until its task ends.
       status: session.status === 'ready' && this.isClaudeWorking(session) ? 'working' : session.status,
       awaitingAnswer: Boolean(session.pauseReason) && session.claude?.waiting === 'question',
+      awaitingSave: session.pauseReason === 'review' && session.builtIn?.waiting === 'yes',
       currentUrl: session.currentUrl,
       pageTitle: session.pageTitle,
       canGoBack: session.historyBackStack.length > 0,
@@ -1716,6 +1744,7 @@ export class BrowserAgentService {
     status: AgentPlanStep['status'],
     detail?: string,
   ): void {
+    if (stepId === 'search') this.showJobSteps(session);
     session.plan = session.plan.map((step) => {
       if (step.id === stepId) return { ...step, status, detail: detail ?? step.detail };
       // Company forms are open to everyone: once the work goes on, signing in was not needed.
@@ -1725,6 +1754,22 @@ export class BrowserAgentService {
       return step;
     });
     this.emitState(session);
+  }
+
+  /** Work on a site profile has its own steps: it is neither a job search nor an application. */
+  private showProfileSteps(session: ManagedSession): void {
+    session.plan = [
+      ...session.plan.filter((step) => step.id === 'login'),
+      { id: 'fill', title: 'Compare your profile', status: 'in_progress' },
+      { id: PROFILE_SAVE_STEP, title: 'Save after your yes', status: 'pending' },
+    ];
+    this.emitState(session);
+  }
+
+  private showJobSteps(session: ManagedSession): void {
+    if (!session.plan.some((step) => step.id === PROFILE_SAVE_STEP)) return;
+    const login = session.plan.find((step) => step.id === 'login');
+    session.plan = buildInitialPlan(getPlatformAdapter(session.platform).name).map((step) => (step.id === 'login' && login ? login : step));
   }
 
   private clearIdleTimer(session: ManagedSession): void {
@@ -2377,6 +2422,8 @@ export class BrowserAgentService {
     gateReason: string;
     leads: ExtractedOutreachLead[];
     phoneLeads: ExtractedPhoneLead[];
+    /** People who look for a job themselves; nothing is written to them. */
+    jobSeekerEmails?: string[];
   }> {
     const mode = options.mode === 'linkedin_posts' ? 'linkedin_posts' : 'current_page';
     const isPageCrashError = (err: unknown): boolean => {
@@ -2392,6 +2439,7 @@ export class BrowserAgentService {
       gateReason: string;
       leads: ExtractedOutreachLead[];
       phoneLeads: ExtractedPhoneLead[];
+      jobSeekerEmails: string[];
     }> => {
       const session = await this.getActivePage(user, platform);
       const useDedicatedTab =
@@ -2453,6 +2501,7 @@ export class BrowserAgentService {
             gateReason: gate.reason,
             leads: [],
             phoneLeads: [],
+            jobSeekerEmails: [],
           };
         }
 
@@ -2468,6 +2517,22 @@ export class BrowserAgentService {
             }
             await scanPage.waitForTimeout(1300);
           }
+          // The email address often stands behind "…more". Links are left alone, so the page stays open.
+          const opened = await scanPage
+            .evaluate(() => {
+              let count = 0;
+              for (const el of Array.from(document.querySelectorAll<HTMLElement>('button, [role="button"]'))) {
+                if (count >= 40) break;
+                if (el.tagName === 'A' || el.closest('a, nav, header')) continue;
+                if (/^(?:…|\.{3})?\s*(?:see\s+|show\s+|read\s+)?more$/i.test((el.textContent || '').trim())) {
+                  el.click();
+                  count += 1;
+                }
+              }
+              return count;
+            })
+            .catch(() => 0);
+          if (opened > 0) await scanPage.waitForTimeout(500);
         }
 
         let rawPosts: Array<{
@@ -2539,6 +2604,50 @@ export class BrowserAgentService {
               if (items.length > 0) return items;
             }
 
+            // The site changes its class names often. Then posts are found by what every post has.
+            if (isLinkedInFeed || /(?:^|\.)linkedin\.com$/.test(window.location.hostname)) {
+              const emailRe = /[\w.+-]+\s*(?:@|[[({]\s*at\s*[\])}])\s*[\w-]+\s*(?:\.|[[({]\s*dot\s*[\])}])\s*[a-z]{2,}/gi;
+              const climb = (start: Element, isTooBig: (box: Element) => boolean): Element => {
+                let box = start;
+                while (box.parentElement && box.parentElement !== document.body && !isTooBig(box.parentElement)) box = box.parentElement;
+                return box;
+              };
+              const commentButtons = Array.from(document.querySelectorAll('button, [role="button"]')).filter((b) =>
+                /^(?:add\s+a\s+)?comment\b/i.test((b.textContent || '').trim() || b.getAttribute('aria-label') || ''),
+              );
+              const byComment = commentButtons.map((b) =>
+                climb(b, (box) => commentButtons.filter((other) => box.contains(other)).length > 1),
+              );
+              const byList = Array.from(document.querySelectorAll('[role="listitem"], [role="article"], main li')).filter(
+                (el) => !el.querySelector('[role="listitem"], [role="article"], li'),
+              );
+              const emailHolders = Array.from(document.querySelectorAll('p, span, a, div, li')).filter(
+                (el) => (el.textContent || '').match(emailRe) && !Array.from(el.children).some((child) => (child.textContent || '').match(emailRe)),
+              );
+              const byEmail = emailHolders.map((el) => {
+                const own = new Set(((el as HTMLElement).innerText || '').match(emailRe) ?? []);
+                return climb(el, (box) => ((box as HTMLElement).innerText.match(emailRe) ?? []).some((e) => !own.has(e)));
+              });
+              for (const boxes of [commentButtons.length > 1 ? byComment : [], byList, emailHolders.length > 1 ? byEmail : []]) {
+                const posts = Array.from(new Set(boxes))
+                  .map((el) => ({ el, text: ((el as HTMLElement).innerText || '').trim() }))
+                  .filter((p) => p.text.length >= 15);
+                if (!posts.some((p) => p.text.match(emailRe) || p.text.match(/\d{5}\s?\d{5}/))) continue;
+                return posts.slice(0, 50).map(({ el, text }) => ({
+                  text: text.slice(0, 3000),
+                  authorName:
+                    text
+                      .split('\n')
+                      .slice(0, 6)
+                      .map((l) => l.trim())
+                      .find((l) => /^[A-Z][\p{L}.'-]+(?:\s[A-Z][\p{L}.'-]*){1,3}$/u.test(l) && !/^(?:Feed|Suggested|Promoted|Follow|We|Hiring|Urgent)\b/.test(l)) ?? '',
+                  url: collectPostUrl(el),
+                  mailtoLinks: collectMailtos(el),
+                  telLinks: collectTels(el),
+                }));
+              }
+            }
+
             // Fallback: whole visible page text + mailto/tel links (works on job boards & ATS pages)
             const pageText = (document.body?.innerText || '').trim().slice(0, 30_000);
             return pageText
@@ -2560,7 +2669,13 @@ export class BrowserAgentService {
           rawPosts = [];
         }
 
-        const { emailLeads, phoneLeads } = extractLeadsAndPhoneLeadsFromPosts({
+        const wholePage = rawPosts.length === 1 && mode === 'linkedin_posts' ? rawPosts[0]! : null;
+        if (wholePage) {
+          rawPosts = splitTextAroundEmails(wholePage.text).map((text) => ({ ...wholePage, text, mailtoLinks: [], telLinks: [] }));
+          if (rawPosts.length === 1) rawPosts = [wholePage];
+        }
+
+        const { emailLeads, phoneLeads, jobSeekerEmails } = extractLeadsAndPhoneLeadsFromPosts({
           posts: rawPosts,
           platform,
           sourceType: mode === 'linkedin_posts' ? 'linkedin_post' : 'page_scan',
@@ -2573,6 +2688,7 @@ export class BrowserAgentService {
           gateReason: '',
           leads: emailLeads,
           phoneLeads,
+          jobSeekerEmails,
         };
       } finally {
         if (mode === 'linkedin_posts') {
@@ -3106,6 +3222,12 @@ export class BrowserAgentService {
 
     const previousReason = session.pauseReason;
 
+    if (previousReason === 'review' && session.builtIn?.waiting === 'yes') {
+      // "Continue" also belongs to older messages in the chat, so it is no yes to saving.
+      this.pushMessage(session, { role: 'agent', kind: 'text', text: 'Shall I save the changes to your profile? Please say "yes" or "no".' });
+      return this.toSnapshot(session, true);
+    }
+
     if (previousReason === 'captcha') {
       let gate: Awaited<ReturnType<typeof detectPortalGate>>;
       try {
@@ -3141,6 +3263,17 @@ export class BrowserAgentService {
     if (previousReason === 'login') {
       await withTimeout(this.saveSession(user, platform), 4000).catch(() => undefined);
       await clearSiteBackoff(this.store, user.id, platform).catch(() => undefined);
+    }
+
+    if ((previousReason === 'login' || previousReason === 'captcha') && session.builtIn?.waiting === 'gate') {
+      const { task, said, next } = session.builtIn;
+      session.builtIn = undefined;
+      if (await this.evaluateGateAfterAction(session)) {
+        session.builtIn = { waiting: 'gate', task, said, next };
+        return this.toSnapshot(session, true);
+      }
+      if (task) await this.runBuiltInTask(session, task, said, next);
+      return this.toSnapshot(session, true);
     }
 
     if (previousReason === 'review' || previousReason === 'captcha') {
@@ -3429,6 +3562,7 @@ export class BrowserAgentService {
   async stopAgentWork(user: AuthUser, platform: PlatformName): Promise<AgentSessionSnapshot> {
     const session = await this.getActivePage(user, platform);
     session.abortWork = true;
+    session.builtIn = undefined;
     session.queueRunEpoch += 1;
     this.stopClaude(session);
     if (session.parallelWorkers) {
@@ -3472,12 +3606,26 @@ export class BrowserAgentService {
     return this.toSnapshot(session, false);
   }
 
-  async handleChat(
+  async handleChat(user: AuthUser, platform: PlatformName, rawMessage: string): Promise<AgentSessionSnapshot> {
+    const steps = splitSteps(rawMessage);
+    let snapshot = await this.answerChat(user, platform, rawMessage.trim(), steps);
+    const session = this.sessions.get(this.sessionKey(user.id, platform));
+    // Every message gets an answer, also when a step ended without a word.
+    if (session && !this.isClaudeWorking(session) && session.messages.at(-1)?.role === 'user') {
+      this.pushMessage(session, { role: 'agent', kind: 'text', text: await this.describeOpenPage(session) });
+      snapshot = this.toSnapshot(session, true);
+    }
+    return snapshot;
+  }
+
+  private async answerChat(
     user: AuthUser,
     platform: PlatformName,
-    rawMessage: string,
+    message: string,
+    steps: string[],
+    /** A later part of a message that is already in the chat. */
+    isLaterStep = false,
   ): Promise<AgentSessionSnapshot> {
-    const message = rawMessage.trim();
     if (!message) {
       return this.toSnapshot(await this.getActivePage(user, platform), false);
     }
@@ -3494,7 +3642,7 @@ export class BrowserAgentService {
       return this.toSnapshot(session, false);
     }
     session.abortWork = false;
-    this.pushMessage(session, { role: 'user', kind: 'text', text: message });
+    if (!isLaterStep) this.pushMessage(session, { role: 'user', kind: 'text', text: message });
 
     const trainingCmd = parseChatTrainingRule(message);
     if (trainingCmd) {
@@ -3529,6 +3677,27 @@ export class BrowserAgentService {
         }
         return this.toSnapshot(session, true);
       }
+    }
+
+    if (session.builtIn?.waiting === 'yes') {
+      const yes = /^(?:yes|yeah|yep|ok(?:ay)?|sure|go\s*ahead|do\s+it|save|continue|proceed|haan?|update\s+all|replace|overwrite)\b/i.test(message);
+      if (yes && !/\b(?:not|don'?t|but)\b/i.test(message)) {
+        const all = /\b(?:all|everything|replace|overwrite)\b/i.test(message);
+        await this.saveApprovedProfile(session, all || (session.builtIn.updateAll ?? false));
+        return this.toSnapshot(session, true);
+      }
+      session.builtIn = undefined;
+      session.pauseReason = null;
+      session.pauseMessage = null;
+      session.status = 'ready';
+      session.filledReview = undefined;
+      this.showJobSteps(session);
+      if (/^(?:no|nope|cancel|stop|don'?t|leave|not\s+now|nahi)\b/i.test(message)) {
+        this.pushMessage(session, { role: 'agent', kind: 'text', text: 'Okay. I saved nothing on the site.' });
+        return this.toSnapshot(session, false);
+      }
+    } else if (session.builtIn && !/^(?:continue|resume|done|logged\s*in|verified|solved)\b/i.test(message)) {
+      session.builtIn = undefined;
     }
 
     const { updated, changedKeys } = parseRequirementsFromMessage(message, session.requirements);
@@ -3582,6 +3751,10 @@ export class BrowserAgentService {
       if (handledByExternal) {
         return this.toSnapshot(session, true);
       }
+    }
+    const task = understandTask(steps[0] ?? message);
+    if ((task || steps.length > 1) && session.page && !session.page.isClosed()) {
+      if (await this.runBuiltInSteps(session, steps, changedKeys.length > 0)) return this.toSnapshot(session, true);
     }
     if (intent.kind === 'open_login') {
       session.sawAuthPage = true;
@@ -3646,7 +3819,11 @@ export class BrowserAgentService {
       }
       const ctrl = targetEl ? controls.find((c) => c.index === targetEl.controlIndex) : undefined;
       if (ctrl && targetEl) {
-        if (isFinalSubmitControl(ctrl) && session.requirements.pauseBeforeSubmit) {
+        if (
+          isFinalSubmitControl(ctrl) &&
+          session.requirements.pauseBeforeSubmit &&
+          !isProfileSave(ctrl, await this.identifyPage(session.page))
+        ) {
           await this.pauseOnSubmitIfReady(session, [ctrl]);
           return this.toSnapshot(session, true);
         }
@@ -3689,6 +3866,11 @@ export class BrowserAgentService {
       if (session.page && !session.page.isClosed()) {
         await this.waitForApplicationFields(session.page);
         const controls = await this.inspectControls(session.page);
+        const identity = await this.identifyPage(session.page);
+        if (isProfilePage(identity) && controls.some((c) => isProfileSave(c, identity))) {
+          await this.runBuiltInTask(session, { kind: 'profile_fill', updateAll: false, loose: false }, message, []);
+          return this.toSnapshot(session, true);
+        }
         const hasForm = hasRealApplicationForm(controls) || Boolean(this.findNextStepControl(controls));
         const submitCtrl = this.findSubmitControl(controls);
         if (!hasForm && submitCtrl && submitCtrl.tag !== 'a') {
@@ -3729,38 +3911,355 @@ export class BrowserAgentService {
       return this.toSnapshot(session, false);
     }
 
-    const adapter = getPlatformAdapter(platform);
-    let hint = `Try: "Find ${session.requirements.targetRole} jobs in ${session.requirements.location} and apply", "Fill this form", "Click #N", "Scroll down", or "Go back".`;
-    if (session.page && !session.page.isClosed()) {
-      const [controls, bodyText, gate] = await Promise.all([
-        this.inspectControls(session.page),
-        session.page.evaluate(() => (document.body?.innerText ?? '').slice(0, 1500)).catch(() => ''),
-        detectPortalGate(session.page),
-      ]);
-      const archetype = detectPageArchetype({
-        url: session.page.url() || session.currentUrl,
-        title: session.pageTitle,
-        bodyText,
-        controls,
-        hasLoginGate: gate.kind === 'login',
-        hasCaptchaGate: gate.kind === 'captcha',
-      });
-      if (archetype === 'login') {
-        hint = 'This page is a sign-in gate. Sign in on the left or click "Sync Chrome" above, then say "Find and apply".';
-      } else if (archetype === 'job_listing') {
-        hint = 'I see a job listing here — say "Apply" and I will click Apply and fill your resume & details.';
-      } else if (archetype === 'application_form') {
-        hint = 'I see an application form here — say "Fill this form" to populate all fields and attach your resume.';
-      } else if (archetype === 'settings_dashboard') {
-        hint = `You are on your account/dashboard page — say "Find and apply" and I will jump straight to ${adapter.name} job search for "${session.requirements.targetRole}".`;
+    this.pushMessage(session, { role: 'agent', kind: 'text', text: await this.describeOpenPage(session) });
+    return this.toSnapshot(session, false);
+  }
+
+  private async identifyPage(page: Page): Promise<PageIdentity> {
+    const heading = await page
+      .evaluate(() => `${document.title} ${document.querySelector('h1')?.textContent || ''}`.replace(/\s+/g, ' ').trim())
+      .catch(() => '');
+    return { url: page.url(), heading };
+  }
+
+  /** Says honestly what is open and what can be asked. Used when a message was not understood. */
+  private async describeOpenPage(session: ManagedSession): Promise<string> {
+    const site = getPlatformAdapter(session.platform).name;
+    const examples = `"Complete my profile on this site", "Update my headline to …", "Find ${session.requirements.targetRole} jobs and apply", "Fill this form", or a question about the page`;
+    if (!session.page || session.page.isClosed()) return `I am ready for ${site}. You can say: ${examples}.`;
+    const [controls, text, gate, identity] = await Promise.all([
+      this.inspectControls(session.page),
+      this.readPageText(session.page),
+      detectPortalGate(session.page),
+      this.identifyPage(session.page),
+    ]);
+    const kind = detectPageArchetype({
+      url: identity.url,
+      title: session.pageTitle,
+      bodyText: text.slice(0, 1500),
+      controls,
+      hasLoginGate: gate.kind === 'login',
+      hasCaptchaGate: gate.kind === 'captcha',
+    });
+    let sees = identity.heading ? `The page "${identity.heading.slice(0, 80)}" is open.` : '';
+    let next = '';
+    if (kind === 'login') {
+      sees = `${site} asks you to sign in.`;
+      next = 'Sign in on the left, or press "Use my Chrome login". Then tell me what to do.';
+    } else if (isProfilePage(identity)) {
+      sees = `Your profile on ${site} is open.`;
+      next = 'Say "Complete my profile" and I show you what I would fill in.';
+    } else if (kind === 'application_form') {
+      sees = 'An application form is open.';
+      next = 'Say "Fill this form" and I fill it with your details and resume.';
+    } else if (kind === 'job_listing') {
+      sees = 'A job is open.';
+      next = 'Say "Apply" and I open the application and fill it.';
+    }
+    return `${[sees, next].filter(Boolean).join(' ')} I follow fixed steps and did not find one for your message. You can say: ${examples}.`.trim();
+  }
+
+  private async createSiteProfileHost(session: ManagedSession): Promise<SiteProfileHost> {
+    const [profile, resumePath, trainedRules] = await Promise.all([
+      this.store.getProfile(session.user),
+      this.store.getLocalResumeForPlaywright(session.user),
+      this.store.listTrainedAnswers(session.user.id),
+    ]);
+    const known = [serializeCandidateProfileForAgent(profile), ...trainedRules.map((r) => r.answer)].join('\n');
+    const adapter = getPlatformAdapter(session.platform);
+    const page = (): Page => {
+      if (!session.page || session.page.isClosed()) throw new Error('The browser page was closed.');
+      return session.page;
+    };
+    const settle = async () => {
+      await this.waitForSpaFormReady(page(), 3000);
+      session.currentUrl = page().url();
+      session.pageTitle = await page().title().catch(() => session.pageTitle);
+      this.emitState(session);
+    };
+    return {
+      page,
+      settle,
+      controls: () => this.inspectControls(page()),
+      isInput: (c) => isApplicationFormControl(c) && !(c.tag === 'input' && ['file', 'password', 'hidden'].includes(c.type)),
+      isResumeUpload,
+      text: () => this.readPageText(page()),
+      identity: () => this.identifyPage(page()),
+      click: async (control, label) => {
+        await this.cursorClickControl(session, control, label);
+        await this.captureFallbackFrame(session);
+      },
+      clickMark: async (mark, label) => {
+        const locator = page().locator(`[data-ap-open="${mark}"]`).first();
+        await locator.scrollIntoViewIfNeeded({ timeout: 2000 }).catch(() => undefined);
+        const box = await locator.boundingBox({ timeout: 2000 }).catch(() => null);
+        if (!box) return false;
+        await this.cursorClickBox(session, this.clampViewportBox(box), label, locator);
+        return true;
+      },
+      value: async (control) => {
+        if (control.tag === 'select' || control.customCombobox) return control.valuePreview;
+        const { locator } = await this.resolveLiveControlBox(page(), control);
+        return (await locator?.inputValue({ timeout: 1000 }).catch(() => control.valuePreview)) ?? control.valuePreview;
+      },
+      near: async (control) => {
+        const { locator } = await this.resolveLiveControlBox(page(), control);
+        return (
+          (await locator
+            ?.evaluate((el) => {
+              const box = el.closest('[role="dialog"], form, fieldset, section') ?? el.parentElement;
+              return ((box as HTMLElement | null)?.innerText || '').slice(0, 4000);
+            })
+            .catch(() => '')) ?? ''
+        );
+      },
+      type: async (control, value) => {
+        const { locator } = await this.cursorClickControl(session, control, `Filling ${control.label || 'this box'}`, true);
+        const entered = await this.typeVerifiedInputValue(page(), locator, control, value);
+        this.scheduleFallbackFrame(session, 90);
+        return entered;
+      },
+      addSkills: async (control, skills) => {
+        const added: string[] = [];
+        for (const skill of skills.slice(0, 15)) {
+          if (session.abortWork) break;
+          const { locator } = await this.cursorClickControl(session, control, `Adding ${skill}`, true);
+          if (!locator) break;
+          await locator.fill(skill).catch(() => undefined);
+          const option = page()
+            .locator('[role="option"]:visible, [class*="suggest" i] li:visible, [class*="dropdown" i] li:visible')
+            .filter({ hasText: new RegExp(`^\\s*${escapeRegExp(skill)}\\s*$`, 'i') })
+            .first();
+          const picked = await option.click({ timeout: 1500 }).then(() => true).catch(() => false);
+          if (picked) added.push(skill);
+          else await locator.fill('').catch(() => undefined);
+        }
+        return added;
+      },
+      upload: async (control) => {
+        if (!resumePath) return false;
+        const { locator } = await this.resolveLiveControlBox(page(), control);
+        const done = (await locator?.setInputFiles(resumePath).then(() => true).catch(() => false)) ?? false;
+        await page().waitForTimeout(1200).catch(() => undefined);
+        return done;
+      },
+      navigate: async (url) => {
+        await this.navigate(session.user, session.platform, url);
+        session.status = 'working';
+      },
+      gate: async () => {
+        const gated = await this.evaluateGateAfterAction(session);
+        if (!gated) session.status = 'working';
+        return gated;
+      },
+      errors: () => this.readFormValidationErrors(page(), page().url()),
+      suggest: (control) => this.resolveFieldValue(control, profile, session.requirements, trainedRules, session.platform),
+      refuse: (control, value, suggested, said) =>
+        refuseAnswer(control, value, { known, replies: said, suggested, tickAllowed: false }),
+      progress: (detail) => {
+        const saving = session.plan.find((step) => step.id === PROFILE_SAVE_STEP);
+        if (saving) this.updatePlanStep(session, saving.status === 'in_progress' ? saving.id : 'fill', 'in_progress', detail);
+      },
+      stopped: () => session.abortWork,
+      skills: profile.skills.slice(0, 20),
+      resumeFilename: resumePath ? profile.resumeFilename : '',
+      profileUrls: [adapter.profileUrl, session.platform === 'company_ats' ? undefined : adapter.baseUrl].filter(
+        (url): url is string => Boolean(url),
+      ),
+    };
+  }
+
+  /** Runs the steps of one message. Returns false when the older commands should handle it. */
+  private async runBuiltInSteps(session: ManagedSession, steps: string[], changedWishes: boolean): Promise<boolean> {
+    const [first = '', ...next] = steps;
+    const task = understandTask(first);
+    if (!task) {
+      await this.answerChat(session.user, session.platform, first, [first], true);
+      if (next.length > 0 && !session.pauseReason && !session.abortWork) await this.runNextSteps(session, next);
+      return true;
+    }
+    if (task.kind === 'set_value' && !task.onSite && !task.save && changedWishes) {
+      // "Set my notice period to 30 days" is a wish for the search, unless such a box is open.
+      const identity = await this.identifyPage(session.page!);
+      if (!isProfilePage(identity)) return false;
+    }
+    if (task.kind === 'profile_fill' && task.loose) {
+      const identity = await this.identifyPage(session.page!);
+      if (!isProfilePage(identity) && hasRealApplicationForm(await this.inspectControls(session.page!))) return false;
+    }
+    await this.runBuiltInTask(session, task, first, next);
+    return true;
+  }
+
+  private async runNextSteps(session: ManagedSession, steps: string[]): Promise<void> {
+    if (steps.length === 0 || session.abortWork || session.pauseReason) return;
+    await this.answerChat(session.user, session.platform, steps[0]!, steps, true);
+  }
+
+  private async runBuiltInTask(session: ManagedSession, task: BuiltInTask, said: string, next: string[]): Promise<void> {
+    const say = (text: string) => this.pushMessage(session, { role: 'agent', kind: 'text', text });
+    const site = getPlatformAdapter(session.platform).name;
+    const page = session.page!;
+    let goOn = true;
+    session.status = 'working';
+    this.emitState(session);
+    try {
+      if (task.kind === 'ask_page') {
+        const found = answerFromPage(task.question, await this.readPageText(page));
+        say(
+          found.length > 0
+            ? `The page says: ${found.map((line) => `"${line}"`).join(' · ')}`
+            : 'I could not find the answer on the open page. I can only read what is on the page. Open the right page, or ask with words that stand on it.',
+        );
+      } else if (task.kind === 'open_place') {
+        const wanted = task.place.replace(/s$/, '');
+        const target = (await this.inspectControls(page)).find(
+          (c) => (c.tag === 'a' || c.tag === 'button' || c.role === 'link') && (c.text || c.label).length < 40 && (c.text || c.label).toLowerCase().includes(wanted),
+        );
+        const url = task.place === 'profile' ? getPlatformAdapter(session.platform).profileUrl : undefined;
+        if (target) {
+          await this.cursorClickControl(session, target, `Opening ${task.place}`);
+          await this.waitForSpaFormReady(page, 2500);
+        } else if (url) await this.navigate(session.user, session.platform, url);
+        if (target || url) {
+          await this.captureFallbackFrame(session);
+          goOn = !(await this.evaluateGateAfterAction(session));
+          if (goOn) say(`I opened "${(await this.identifyPage(page)).heading.slice(0, 80) || page.url()}".`);
+        } else say(`I found no link to your ${task.place} on this page.`);
+      } else {
+        const host = await this.createSiteProfileHost(session);
+        if (task.kind === 'profile_fill') this.showProfileSteps(session);
+        if (task.kind === 'save') {
+          const saved = await pressSave(host, await host.controls());
+          say(
+            saved.result === 'saved'
+              ? 'Saved.'
+              : saved.result === 'refused'
+                ? `The site did not save it: ${saved.detail}`
+                : saved.result === 'unclear'
+                  ? 'I pressed Save, but the site did not confirm it. Please look on the left.'
+                  : 'I see no Save button for your profile on this page. To keep your sign-in, say "save session".',
+          );
+        } else if (task.kind === 'set_value') {
+          const result = await setSiteValue(host, { ...task, save: task.save || /^(?:please\s+)?(?:update|change|edit|replace)\b/i.test(said.trim()) }, said);
+          if (result.kind === 'said') say(result.text);
+          else goOn = false;
+          if (result.kind === 'gated') this.waitForGate(session, task, said, next);
+        } else {
+          goOn = await this.showProfileChanges(session, host, task, said, next);
+        }
+        await this.captureFallbackFrame(session);
+      }
+    } catch (err) {
+      goOn = false;
+      if (!session.abortWork) say(`This did not work: ${err instanceof Error ? err.message.split('\n')[0]!.slice(0, 160) : 'the page did not answer'}. Please try again.`);
+    } finally {
+      if (!session.pauseReason) {
+        session.status = 'ready';
+        if (task.kind === 'profile_fill') {
+          this.updatePlanStep(session, 'fill', goOn ? 'done' : 'pending', goOn ? `Done on ${site}` : undefined);
+          if (goOn) this.updatePlanStep(session, PROFILE_SAVE_STEP, 'done', 'Nothing to save');
+        }
+        this.clearCursor(session);
       }
     }
+    if (goOn) await this.runNextSteps(session, next);
+  }
+
+  private waitForGate(session: ManagedSession, task: Extract<BuiltInTask, { kind: 'profile_fill' | 'set_value' }>, said: string, next: string[]): void {
+    session.builtIn = { waiting: 'gate', task, said, next };
     this.pushMessage(session, {
       role: 'agent',
       kind: 'text',
-      text: `Ready on ${adapter.name}. ${hint} The built-in agent follows fixed rules and cannot think about a request. For an agent that plans, reads and checks its work, choose Claude in "AI engine".`,
+      text: 'When you are finished on the left, press "Done, continue" and I go on from there.',
     });
-    return this.toSnapshot(session, false);
+  }
+
+  /** Reads the profile on the site and shows what would change. Returns true when there is nothing to wait for. */
+  private async showProfileChanges(
+    session: ManagedSession,
+    host: SiteProfileHost,
+    task: Extract<BuiltInTask, { kind: 'profile_fill' }>,
+    said: string,
+    next: string[],
+  ): Promise<boolean> {
+    const site = getPlatformAdapter(session.platform).name;
+    const say = (text: string) => this.pushMessage(session, { role: 'agent', kind: 'text', text });
+    say(`I open your profile on ${site} and compare it with your ApplyPilot details. I save nothing before you say yes.`);
+    const reached = await reachSiteProfile(host);
+    if (reached.kind === 'gated') {
+      this.waitForGate(session, task, said, next);
+      return false;
+    }
+    if (reached.kind === 'stopped') return false;
+    if (reached.kind === 'not_found') {
+      say(`I could not find your profile page on ${site}. Open the page where you edit your profile on the left, then say "Complete my profile" again.`);
+      return false;
+    }
+    const plan = await planSiteProfile(host, reached);
+    if (session.abortWork) return false;
+    const line = (c: ProfilePlan['changes'][number]) => `• ${c.label}: ${c.from ? `"${c.from.slice(0, 60)}"` : 'empty'} → "${c.to.slice(0, 90)}"`;
+    const notes = [
+      plan.different.length > 0
+        ? `These have another value on the site. I leave them, unless you say "update all":\n${plan.different.map(line).join('\n')}`
+        : '',
+      plan.needs.length > 0 ? `The site also needs these from you, they are not in your ApplyPilot profile: ${[...new Set(plan.needs)].slice(0, 8).join(', ')}.` : '',
+    ].filter(Boolean);
+    if (plan.changes.length === 0 && plan.different.length === 0) {
+      say(['Your profile on this site already has everything that I know about you.', ...notes].join('\n\n'));
+      return true;
+    }
+    const start =
+      plan.changes.length > 0 ? `I would fill these:\n${plan.changes.map(line).join('\n')}` : 'Nothing is empty.';
+    this.pushMessage(session, {
+      role: 'agent',
+      kind: 'text',
+      text: [start, ...notes, plan.changes.length > 0 || task.updateAll ? 'Shall I save this?' : 'Say "update all" to change them.'].join('\n\n'),
+    });
+    session.builtIn = { waiting: 'yes', task, said, plan, updateAll: task.updateAll, next };
+    session.filledReview = [...plan.changes, ...(task.updateAll ? plan.different : [])].map((c) => ({
+      label: c.label,
+      value: c.to.slice(0, 120),
+      source: c.isResume ? ('resume' as const) : ('profile' as const),
+      exact: true,
+    }));
+    session.pendingQuestions = [];
+    session.status = 'waiting_review';
+    session.pauseReason = 'review';
+    session.pauseMessage = `Nothing is saved on ${site} yet.`;
+    this.updatePlanStep(session, 'fill', 'done', 'Compared');
+    this.updatePlanStep(session, PROFILE_SAVE_STEP, 'paused', 'Waiting for your yes');
+    return false;
+  }
+
+  private async saveApprovedProfile(session: ManagedSession, updateAll: boolean): Promise<void> {
+    const waiting = session.builtIn;
+    if (!waiting?.plan || !session.page || session.page.isClosed()) return;
+    session.builtIn = undefined;
+    session.pauseReason = null;
+    session.pauseMessage = null;
+    session.filledReview = undefined;
+    session.abortWork = false;
+    session.status = 'working';
+    this.updatePlanStep(session, PROFILE_SAVE_STEP, 'in_progress', 'You said yes');
+    let report: string[] = [];
+    try {
+      report = await applySiteProfile(await this.createSiteProfileHost(session), waiting.plan, updateAll);
+    } catch (err) {
+      report.push(`I had to stop: ${err instanceof Error ? err.message.split('\n')[0]!.slice(0, 160) : 'the page did not answer'}.`);
+    }
+    if (!session.pauseReason) {
+      session.status = 'ready';
+      this.updatePlanStep(session, PROFILE_SAVE_STEP, 'done', 'Profile done');
+      this.clearCursor(session);
+    }
+    await this.captureFallbackFrame(session);
+    this.pushMessage(session, {
+      role: 'agent',
+      kind: 'text',
+      text: report.join('\n') || (session.abortWork ? 'I stopped. Nothing more is saved.' : 'There was nothing to save.'),
+    });
+    await this.runNextSteps(session, waiting.next);
   }
 
   private usesClaude(cfg: AgentProviderConfig): boolean {
@@ -4610,6 +5109,7 @@ export class BrowserAgentService {
     // On a job page without a form, "Apply now" only opens the application.
     const opensForm = /\bapply\b/i.test(text) && !/\b(?:submit|send|finish|complete|confirm)\b/i.test(text);
     if (opensForm && !hasRealApplicationForm(controls)) return false;
+    if (isProfileSave(control, await this.identifyPage(session.page))) return false;
     if (isFinalSubmitControl(control)) return true;
     const isButton = control.tag === 'button' || control.type === 'submit' || control.role === 'button';
     if (!isButton || control.inSearchOrNavChrome || /\b(?:back|previous|edit|cancel|close|save\s+draft)\b/i.test(text)) {
@@ -5098,6 +5598,7 @@ export class BrowserAgentService {
   private resetPlanForJobRun(session: ManagedSession): void {
     session.filledReview = [];
     session.lastRunHadInexactAnswer = false;
+    this.showJobSteps(session);
     this.updatePlanStep(session, 'fill', 'pending', 'Scanning job page & form');
     this.updatePlanStep(session, 'review', 'pending', 'Human review / verification');
   }
@@ -5526,6 +6027,13 @@ export class BrowserAgentService {
                   const sel = `label[for="${CSS.escape(input.id)}"]`;
                   const forLabel = rootNode?.querySelector?.(sel) || document.querySelector(sel);
                   if (forLabel) label = forLabel.textContent?.trim() || '';
+                }
+                const ownLabel = el.closest('label');
+                if (!label && ownLabel && type !== 'file' && !/^(radio|checkbox)$/.test(type)) {
+                  // <label>Resume headline <input></label>: these words name the box, a heading nearby does not.
+                  const words = ownLabel.cloneNode(true) as HTMLElement;
+                  words.querySelectorAll('input, select, textarea, option, button, [role="listbox"]').forEach((n) => n.remove());
+                  label = (words.textContent || '').replace(/\s+/g, ' ').trim().slice(0, 110);
                 }
                 if (!label) {
                   const parentField = el.closest('label, fieldset, .form-group, .field, [class*="field" i], [data-testid*="question" i]');
@@ -6524,6 +7032,7 @@ export class BrowserAgentService {
     }
 
     session.status = 'working';
+    this.showJobSteps(session);
     this.updatePlanStep(session, 'fill', 'in_progress', 'Filling all fields with live cursor');
     this.emitState(session);
 
@@ -6829,6 +7338,7 @@ export class BrowserAgentService {
                 'GitHub / Code URL',
                 'Portfolio URL',
                 'Achievements',
+                'Skills',
               ].includes(deterministicMatch.fieldLabel)),
         );
         const match: {
@@ -8792,6 +9302,7 @@ export class BrowserAgentService {
     if (!session) return;
     this.clearIdleTimer(session);
     session.abortWork = true;
+    session.builtIn = undefined;
     session.queueRunEpoch += 1;
     this.stopClaude(session);
     if (session.parallelWorkers) {

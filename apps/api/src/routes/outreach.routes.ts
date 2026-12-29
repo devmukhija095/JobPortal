@@ -247,7 +247,9 @@ export function registerOutreachRoutes(
 
     const scanResult = await agent.scanOutreachEmails(req.authUser!, parsed.data.platform, {
       mode: parsed.data.mode,
-      query: parsed.data.query,
+      query:
+        parsed.data.query?.trim() ||
+        `hiring ${profile.preferredRoles[0] || profile.headline || 'software engineer'} email`,
       maxScrolls: parsed.data.maxScrolls,
       excludeEmails: [req.authUser!.email, profile.email, settings.fromEmail],
     });
@@ -261,6 +263,7 @@ export function registerOutreachRoutes(
         addedCount: 0,
         added: [],
         skippedDuplicates: [],
+        skippedNotFit: [],
         phoneLeadsFoundCount: 0,
         phoneLeadsAddedCount: 0,
         phoneLeadsAdded: [],
@@ -268,12 +271,13 @@ export function registerOutreachRoutes(
       };
     }
 
-    const [{ added, skippedDuplicates }, phoneResult] = await Promise.all([
+    const [{ added, skippedDuplicates, skippedNotFit }, phoneResult] = await Promise.all([
       draftAndStoreLeads({
         store,
         user: req.authUser!,
         leads: scanResult.leads,
         useLlm: parsed.data.useLlm,
+        checkFit: true,
       }),
       scanResult.phoneLeads.length > 0
         ? store.createPhoneOutreachLeads(req.authUser!.id, scanResult.phoneLeads)
@@ -301,6 +305,8 @@ export function registerOutreachRoutes(
       addedCount: added.length,
       added,
       skippedDuplicates,
+      skippedNotFit,
+      jobSeekersSkipped: scanResult.jobSeekerEmails?.length ?? 0,
       phoneLeadsFoundCount: scanResult.phoneLeads.length,
       phoneLeadsAddedCount: phoneResult.added.length,
       phoneLeadsAdded: phoneResult.added,

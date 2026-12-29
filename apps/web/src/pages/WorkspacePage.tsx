@@ -573,7 +573,9 @@ export function WorkspacePage({
                       ? 'Sign in required in browser'
                       : activeRun.awaitingAnswer || /required field|need your input|answer \(/i.test(activeRun.pauseMessage || '')
                         ? 'Answer these'
-                        : 'Check it before it goes'}
+                        : activeRun.awaitingSave
+                          ? 'Save changes to your profile?'
+                          : 'Check it before it goes'}
                 </h2>
                 <p className="mt-0.5 text-xs text-nav">{activeRun.pauseMessage}</p>
                 {activeRun.batchQueue?.activeJobTitle && (
@@ -590,23 +592,34 @@ export function WorkspacePage({
             </div>
 
             <div className="flex flex-wrap items-center gap-2">
-              <button
-                type="button"
-                disabled={controlBusy}
-                onClick={() => void runAgentControl('continue')}
-                className="ap-btn ap-btn-primary"
-              >
-                <CheckCircle2 className="h-3.5 w-3.5" />
-                <span>
-                  {activeRun.pauseReason === 'captcha'
-                    ? 'I solved it — continue'
-                    : activeRun.pauseReason === 'login'
-                      ? 'I signed in — continue'
-                      : activeRun.awaitingAnswer || /required field|need your input|answer \(/i.test(activeRun.pauseMessage || '')
-                        ? 'Continue'
-                        : 'I submitted it'}
-                </span>
-              </button>
+              {activeRun.awaitingSave && (
+                <button
+                  type="button"
+                  onClick={() => navigate(`/platform/${activeRun.platform}`)}
+                  className="ap-btn ap-btn-primary"
+                >
+                  Look at them
+                </button>
+              )}
+              {!activeRun.awaitingSave && (
+                <button
+                  type="button"
+                  disabled={controlBusy}
+                  onClick={() => void runAgentControl('continue')}
+                  className="ap-btn ap-btn-primary"
+                >
+                  <CheckCircle2 className="h-3.5 w-3.5" />
+                  <span>
+                    {activeRun.pauseReason === 'captcha'
+                      ? 'I solved it — continue'
+                      : activeRun.pauseReason === 'login'
+                        ? 'I signed in — continue'
+                        : activeRun.awaitingAnswer || /required field|need your input|answer \(/i.test(activeRun.pauseMessage || '')
+                          ? 'Continue'
+                          : 'I submitted it'}
+                  </span>
+                </button>
+              )}
               {activeRun.batchQueue && (
                 <button
                   type="button"

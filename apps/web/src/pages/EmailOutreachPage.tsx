@@ -37,6 +37,7 @@ import type {
   EmailSendMode,
   PhoneOutreachLead,
   PlatformName,
+  SkippedLead,
   PlatformSummary,
   SmtpPreset,
 } from '../types';
@@ -112,6 +113,7 @@ export function EmailOutreachPage({
   );
 
   const [loading, setLoading] = useState(true);
+  const [skippedLeads, setSkippedLeads] = useState<SkippedLead[]>([]);
   const [notice, setNotice] = useState<{ kind: 'success' | 'warning' | 'error'; text: string } | null>(null);
 
   const [, setPresets] = useState<SmtpPreset[]>([]);
@@ -211,9 +213,33 @@ export function EmailOutreachPage({
     [items],
   );
 
+  /** The person wants an email for a job that the app left out. */
+  const handleWriteAnyway = async (lead: SkippedLead) => {
+    setImporting(true);
+    try {
+      const res = await api.outreachAddManual({
+        recipientEmail: lead.recipientEmail,
+        company: lead.company,
+        role: lead.role,
+        location: lead.location,
+        platform: /linkedin\.com/i.test(lead.sourceUrl) ? 'linkedin' : scanPlatform,
+        sourceUrl: lead.sourceUrl,
+        sourceSnippet: lead.sourceSnippet,
+      });
+      setItems((prev) => [res.item, ...prev]);
+      setSkippedLeads((prev) => prev.filter((l) => l !== lead));
+      setNotice({ kind: 'success', text: `Draft created for ${lead.recipientEmail}. It is not sent before you approve it.` });
+    } catch (err) {
+      setNotice({ kind: 'error', text: err instanceof Error ? err.message : 'The draft could not be created.' });
+    } finally {
+      setImporting(false);
+    }
+  };
+
   const handleScan = async (mode: 'current_page' | 'linkedin_posts') => {
     setScanning(true);
     setNotice(null);
+    setSkippedLeads([]);
     try {
       const platform: PlatformName = mode === 'linkedin_posts' ? 'linkedin' : scanPlatform;
       const res = await api.outreachScan({
@@ -238,6 +264,11 @@ export function EmailOutreachPage({
         setItems(listRes.items);
         setSentToday(listRes.sentToday);
       }
+      const notFit = res.skippedNotFit ?? [];
+      setSkippedLeads(notFit);
+      const fitMsg = notFit.length > 0 ? ` ${notFit.length} did not fit you and got no email.` : '';
+      const seekerMsg =
+        (res.jobSeekersSkipped ?? 0) > 0 ? ` ${res.jobSeekersSkipped} came from people who look for a job themselves.` : '';
       const dupMsg =
         res.skippedDuplicates.length > 0 ? ` (${res.skippedDuplicates.length} duplicate(s) skipped)` : '';
       const phoneMsg =
@@ -247,7 +278,7 @@ export function EmailOutreachPage({
         : '';
       setNotice({
         kind: res.addedCount > 0 || (res.phoneLeadsAddedCount ?? 0) > 0 ? 'success' : 'warning',
-        text: `Found ${res.foundCount} email(s), added ${res.addedCount} draft(s)${dupMsg}.${phoneMsg}${autoMsg}`,
+        text: `Found ${res.foundCount} email(s), added ${res.addedCount} draft(s)${dupMsg}.${fitMsg}${seekerMsg}${phoneMsg}${autoMsg}`,
       });
       if (res.addedCount > 0) setActiveTab('queue');
     } catch (err) {
@@ -562,6 +593,32 @@ export function EmailOutreachPage({
             Dismiss
           </button>
         </div>
+      )}
+
+      {skippedLeads.length > 0 && (
+        <section className="ap-card p-4 sm:p-5" aria-label="Posts without an email">
+          <h2 className="text-sm font-semibold text-ink">No email for these {skippedLeads.length}</h2>
+          <ul className="mt-1 divide-y divide-line">
+            {skippedLeads.map((lead) => (
+              <li key={lead.recipientEmail} className="flex flex-wrap items-center justify-between gap-2 py-2.5">
+                <div className="min-w-0 text-xs">
+                  <p className="break-words font-semibold text-ink">
+                    {[lead.role || 'Job', lead.company].filter(Boolean).join(' at ')}
+                  </p>
+                  <p className="break-words text-muted">{lead.reason}</p>
+                </div>
+                <button
+                  type="button"
+                  disabled={importing}
+                  onClick={() => void handleWriteAnyway(lead)}
+                  className="ap-btn ap-btn-sm ap-btn-secondary"
+                >
+                  Write anyway
+                </button>
+              </li>
+            ))}
+          </ul>
+        </section>
       )}
 
       {/* VIEW 1: 3-COLUMN SPLIT DISCOVERY & LIVE PREVIEW STUDIO */}
@@ -1046,6 +1103,11 @@ export function EmailOutreachPage({
                             <span className="rounded-full bg-peach px-2 py-0.5 text-xs font-semibold text-link">
                               {SOURCE_LABEL[item.sourceType]}
                             </span>
+                            {item.matchReasons?.[0]?.startsWith('Check first') && (
+                              <span className="rounded-full bg-need px-2 py-0.5 text-xs font-semibold text-need-ink">
+                                {item.matchReasons[0]}
+                              </span>
+                            )}
                             {item.matchScore > 0 && (
                               <span
                                 title={item.matchReasons?.join(' · ') || 'Profile match score'}

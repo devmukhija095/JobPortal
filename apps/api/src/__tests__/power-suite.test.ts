@@ -191,6 +191,7 @@ test('Reply classifier categorizes interviews, assessments, questions, rejection
     snippet: 'Let us meet on 2026-12-28 14:30 via https://meet.google.com/abc-defg-hij',
     item: { company: 'Acme', role: 'Senior Engineer', recipientName: 'Priya Sharma' },
     profile,
+    referenceDate: new Date('2026-12-01T00:00:00.000Z'),
   });
   assert.equal(interview.category, 'interview_invite');
   assert.equal(interview.meetingUrl, 'https://meet.google.com/abc-defg-hij');

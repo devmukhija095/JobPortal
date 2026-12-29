@@ -313,6 +313,14 @@ test('end-to-end upgrades: minMatchScore filter, IMAP reply/bounce sync, and lea
     });
     assert.equal(scanRes.statusCode, 200);
     assert.equal(sentMessages.length, 0);
+    const userId = signup.json().user.id as string;
+    const drafted = await store.listEmailOutreachItems(userId);
+    assert.deepEqual(drafted.map((i) => i.recipientEmail), ['hiring@reactshop.io'], 'no email is written for a sales job');
+
+    // A draft with a low score from an older search is still held back by the match filter.
+    await store.createEmailOutreachItems(userId, [
+      { ...drafted[0]!, recipientEmail: 'sales@coldcall.io', company: 'ColdCall', role: 'Field Sales Executive', matchScore: 10 },
+    ]);
 
     // Apply drafts -> should send ReactShop and skip ColdCall (low_match)
     const runRes = await app.inject({

@@ -1209,7 +1209,9 @@ export function PlatformAgentStudioPage({
                 (Boolean(snapshot.awaitingAnswer) ||
                   /required field|need your input|answer \(/i.test(snapshot.pauseMessage || ''));
               const gateHeading =
-                needsMissingAnswers
+                snapshot.awaitingSave
+                  ? 'Save these changes?'
+                  : needsMissingAnswers
                   ? 'Answer these'
                   : snapshot.status === 'waiting_review'
                     ? 'Check it before it goes'
@@ -1232,7 +1234,7 @@ export function PlatformAgentStudioPage({
                   {snapshot.filledReview && snapshot.filledReview.length > 0 && (
                     <div className="mt-3 rounded-[14px] border border-line bg-white/80 p-3 text-xs">
                       <div className="mb-1.5 font-semibold text-ink">
-                        Answers filled on this page ({snapshot.filledReview.length})
+                        {snapshot.awaitingSave ? 'I would fill in' : 'Answers filled on this page'} ({snapshot.filledReview.length})
                       </div>
                       <ul className="ap-scroll max-h-40 space-y-1.5 overflow-y-auto pr-1">
                         {snapshot.filledReview.map((item, idx) => (
@@ -1292,17 +1294,39 @@ export function PlatformAgentStudioPage({
                       Skip job
                     </button>
                   )}
-                  <button
-                    type="button"
-                    onClick={handleContinue}
-                    className="ap-btn ap-btn-sm ap-btn-primary"
-                  >
-                    {snapshot.status === 'waiting_review' && !needsMissingAnswers
-                      ? 'I submitted it'
-                      : needsMissingAnswers
-                        ? 'Continue'
-                        : 'Done, continue'}
-                  </button>
+                  {snapshot.awaitingSave && (
+                    <>
+                      <button
+                        type="button"
+                        disabled={sendingChat}
+                        onClick={() => void handleChatSend('no')}
+                        className="ap-btn ap-btn-sm ap-btn-secondary"
+                      >
+                        No
+                      </button>
+                      <button
+                        type="button"
+                        disabled={sendingChat}
+                        onClick={() => void handleChatSend('yes')}
+                        className="ap-btn ap-btn-sm ap-btn-primary"
+                      >
+                        Save these
+                      </button>
+                    </>
+                  )}
+                  {!snapshot.awaitingSave && (
+                    <button
+                      type="button"
+                      onClick={handleContinue}
+                      className="ap-btn ap-btn-sm ap-btn-primary"
+                    >
+                      {snapshot.status === 'waiting_review' && !needsMissingAnswers
+                        ? 'I submitted it'
+                        : needsMissingAnswers
+                          ? 'Continue'
+                          : 'Done, continue'}
+                    </button>
+                  )}
                 </div>
               </section>
               );
@@ -1435,7 +1459,7 @@ export function PlatformAgentStudioPage({
                 messages={snapshot?.messages ?? NO_MESSAGES}
                 hasQueue={Boolean(snapshot?.batchQueue)}
                 reviewingJob={
-                  Boolean(snapshot?.batchQueue) && snapshot?.status === 'waiting_review' && !snapshot.awaitingAnswer
+                  Boolean(snapshot?.batchQueue) && snapshot?.status === 'waiting_review' && !snapshot.awaitingAnswer && !snapshot.awaitingSave
                 }
                 onContinue={chatActions.continue}
                 onSkip={chatActions.skip}
@@ -1454,6 +1478,7 @@ export function PlatformAgentStudioPage({
               <div className="mb-2.5 flex flex-wrap gap-1.5">
                 {[
                   { label: 'Help me sign in', cmd: 'open login page' },
+                  { label: 'Fill my profile', cmd: 'complete my profile on this site' },
                   {
                     label: 'Find and apply',
                     cmd: `find ${reqs.targetRole} jobs in ${reqs.location} related to my profile and apply`,
@@ -1491,7 +1516,7 @@ export function PlatformAgentStudioPage({
                       ? 'Type your answer'
                       : snapshot?.status === 'working'
                         ? 'Tell the agent something while it works'
-                        : 'Ask the agent to find or fill something'
+                        : 'Say what to do: "update my headline to …"'
                   }
                   className="min-w-0 flex-1 bg-transparent text-xs text-ink placeholder:text-off outline-none"
                 />

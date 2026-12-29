@@ -93,6 +93,24 @@ const SOFTWARE_TITLE_RE =
   /\b(?:software|sde|swe|programmer|developer|full[\s-]?stack|front[\s-]?end|back[\s-]?end|web|mobile|application|react|angular|vue|node(?:\.?js)?|javascript|typescript|python|java|golang|php|android|ios|flutter)\b/i;
 const NOT_SOFTWARE_RE = /\b(?:business|sales|land|real\s+estate|curriculum|content|partner(?:ship)?)\s+develop(?:er|ment)\b|\bdeveloper\s+(?:advocate|evangelist|relations|marketing)\b/i;
 
+/** Tools that name a kind of work: a "React Developer" is a frontend developer. */
+const AREA_TOOLS: Array<{ target: RegExp; tools: RegExp[] }> = [
+  {
+    target: /\b(?:front[\s-]?end|full[\s-]?stack|ui|web)\b/i,
+    tools: [/\breact(?:\.?js)?\b(?![\s-]*native)/i, /\bnext\.?js\b/i, /\bangular(?:\.?js)?\b/i, /\bvue(?:\.?js)?\b/i, /\bsvelte\b/i, /\bjavascript\b/i, /\btypescript\b/i],
+  },
+  {
+    target: /\b(?:back[\s-]?end|full[\s-]?stack)\b/i,
+    tools: [/\bnode(?:\.?js)?\b/i, /\bjava\b(?!\s*script)/i, /\bspring\b/i, /\bpython\b/i, /\bdjango\b/i, /\bphp\b/i, /\blaravel\b/i, /\.net\b/i, /\bgolang\b/i, /\bruby\b/i],
+  },
+];
+
+/** The title names a tool of the person's own field, and the person knows that tool. */
+function namesOwnTool(target: string, skills: string, title: string): boolean {
+  if (!SOFTWARE_TITLE_RE.test(title) || NOT_SOFTWARE_RE.test(title)) return false;
+  return AREA_TOOLS.some((area) => area.target.test(target) && area.tools.some((tool) => tool.test(title) && tool.test(skills)));
+}
+
 /**
  * Is this title the kind of work the person wants? The title decides. The job text is only
  * used when the title itself names no speciality ("Developer").
@@ -106,6 +124,7 @@ export function roleFits(targetRoles: string[], skills: string[], title: string,
     // The title names the person's own speciality or their whole job title.
     if (byTitle >= 4) return true;
     if (otherSpecialty) continue;
+    if (namesOwnTool(target, skills.join(' | '), title)) return true;
 
     const isBroadSoftwareRole =
       SOFTWARE_TARGET_RE.test(target) &&

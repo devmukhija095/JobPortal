@@ -94,6 +94,30 @@ export interface PlatformMeta {
   supportsLogin: boolean;
 }
 
+/** A hiring post that got no email because the job does not fit the person. */
+export interface SkippedLead {
+  recipientEmail: string;
+  company: string;
+  role: string;
+  location: string;
+  reason: string;
+  sourceUrl: string;
+  sourceSnippet: string;
+}
+
+/** What was read from an uploaded resume. */
+export interface ResumeReadResult {
+  profile: CandidateProfile;
+  extractedFields?: string[];
+  usedAiProvider?: string;
+  /** The resume says something else than what the person typed. The typed value was kept. */
+  kept?: Array<{ field: keyof CandidateProfile; label: string; yours: string; resume: string }>;
+  /** Filled details that may be wrong. */
+  pleaseCheck?: string[];
+  /** The file is a photo or scan without text. */
+  noText?: boolean;
+}
+
 export interface SiteBackoffEntry {
   platform: PlatformName;
   reason: 'captcha' | 'blocked';
@@ -285,6 +309,8 @@ export interface AgentSessionSnapshot {
   pauseMessage: string | null;
   /** The agent asks something that can be answered in the chat. */
   awaitingAnswer?: boolean;
+  /** The agent shows changes to a site profile and saves them only after a yes. */
+  awaitingSave?: boolean;
   cursor: AgentCursorState;
   requirements: AgentRequirements;
   plan: AgentPlanStep[];

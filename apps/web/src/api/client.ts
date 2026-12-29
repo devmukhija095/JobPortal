@@ -8,6 +8,8 @@ import type {
   AuthSession,
   AutomationRunReport,
   CandidateProfile,
+  ResumeReadResult,
+  SkippedLead,
   CandidateProject,
   DashboardAutomationState,
   DashboardSummaryResponse,
@@ -142,22 +144,14 @@ export const api = {
   uploadResume: (file: File) => {
     const form = new FormData();
     form.append('file', file);
-    return request<{
-      profile: CandidateProfile;
-      extractedFields?: string[];
-      usedAiProvider?: string;
-    }>('/api/profile/resume', {
+    return request<ResumeReadResult>('/api/profile/resume', {
       method: 'POST',
       body: form,
     });
   },
 
   analyzeResume: () =>
-    request<{
-      profile: CandidateProfile;
-      extractedFields?: string[];
-      usedAiProvider?: string;
-    }>('/api/profile/resume/analyze', {
+    request<ResumeReadResult>('/api/profile/resume/analyze', {
       method: 'POST',
     }),
 
@@ -579,6 +573,8 @@ export const api = {
       addedCount: number;
       added: EmailOutreachItem[];
       skippedDuplicates: string[];
+      skippedNotFit?: SkippedLead[];
+      jobSeekersSkipped?: number;
       phoneLeadsFoundCount?: number;
       phoneLeadsAddedCount?: number;
       phoneLeadsAdded?: PhoneOutreachLead[];

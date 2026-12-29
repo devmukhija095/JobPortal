@@ -33,7 +33,7 @@ import { api } from '../api/client';
 import { ProfileLibrarySection } from '../components/ProfileLibrarySection';
 import { springs } from '../lib/motion-tokens';
 import { normalizeSkillList, splitDelimitedOutsideParens } from '../lib/ui-format';
-import type { CandidateProfile, CandidateProject } from '../types';
+import type { CandidateProfile, ResumeReadResult, CandidateProject } from '../types';
 
 interface ProfilePageProps {
   profile: CandidateProfile;
@@ -182,6 +182,8 @@ export function ProfilePage({
   const [dragActive, setDragActive] = useState(false);
   const [message, setMessage] = useState('');
   const [extractedSummary, setExtractedSummary] = useState<string[]>([]);
+  const [keptValues, setKeptValues] = useState<NonNullable<ResumeReadResult['kept']>>([]);
+  const [pleaseCheck, setPleaseCheck] = useState<string[]>([]);
   const [error, setError] = useState('');
   const [drawerOpen, setDrawerOpen] = useState(false);
   const [drawerTab, setDrawerTab] = useState<DrawerTab>('identity');
@@ -284,53 +286,75 @@ export function ProfilePage({
     setDrawerOpen(false);
   }
 
-  async function processResumeFile(file: File) {
-    setError('');
-    setMessage('');
-    setExtractedSummary([]);
-    setUploading(true);
-    try {
-      const res = await api.uploadResume(file);
-      setForm({ ...res.profile, skills: normalizeSkillList(res.profile.skills) });
-      onProfileUpdated(res.profile);
-      const count = res.extractedFields?.length ?? 0;
-      if (count > 0 && res.extractedFields) {
-        setExtractedSummary(res.extractedFields);
-        setMessage(
-          `Uploaded "${res.profile.resumeFilename}" and auto-filled ${count} profile section(s)${
-            res.usedAiProvider ? ` using ${res.usedAiProvider}` : ''
-          }.`,
-        );
-      } else {
-        setMessage(`Resume "${res.profile.resumeFilename}" uploaded.`);
-      }
-    } catch (err) {
-      setError(err instanceof Error ? err.message : 'Resume upload failed');
-    } finally {
-      setUploading(false);
+  /** The save route blanks every detail that is not sent, so the whole form is always sent. */
+  const saveWholeForm = (changes: Partial<CandidateProfile> = {}) =>
+    api.updateProfile({
+      ...form,
+      skills: normalizeSkillList(form.skills),
+      yearsExperience: Number(form.yearsExperience) || 0,
+      ...changes,
+    });
+
+  /** Reading a resume must not lose what was typed but not saved yet. */
+  async function saveTypedChanges() {
+    const saved: CandidateProfile = { ...profile, skills: normalizeSkillList(profile.skills) };
+    const changed = (Object.keys(saved) as Array<keyof CandidateProfile>).some(
+      (key) => JSON.stringify(form[key]) !== JSON.stringify(saved[key]),
+    );
+    if (changed) await saveWholeForm();
+  }
+
+  function showResumeResult(res: ResumeReadResult) {
+    setForm({ ...res.profile, skills: normalizeSkillList(res.profile.skills) });
+    onProfileUpdated(res.profile);
+    const found = res.extractedFields ?? [];
+    setExtractedSummary(found);
+    setKeptValues(res.kept ?? []);
+    setPleaseCheck(res.pleaseCheck ?? []);
+    if (res.noText) {
+      setMessage('');
+      setError(
+        'Your resume is saved, but it is a photo or scan, so there is no text to read. Type your details below, or upload the original PDF or Word file.',
+      );
+    } else if (found.length === 0) {
+      setMessage(`"${res.profile.resumeFilename}" is saved, but no details could be read from it. Please type them below.`);
+    } else {
+      setMessage(`Read "${res.profile.resumeFilename}". ${found.length} details are filled in. Please look at them once.`);
     }
   }
 
-  async function handleAnalyzeExistingResume() {
+  async function readResume(read: () => Promise<ResumeReadResult>, setBusy: (busy: boolean) => void) {
     setError('');
     setMessage('');
     setExtractedSummary([]);
-    setAnalyzing(true);
+    setKeptValues([]);
+    setPleaseCheck([]);
+    setBusy(true);
     try {
-      const res = await api.analyzeResume();
-      setForm({ ...res.profile, skills: normalizeSkillList(res.profile.skills) });
-      onProfileUpdated(res.profile);
-      const count = res.extractedFields?.length ?? 0;
-      if (count > 0 && res.extractedFields) {
-        setExtractedSummary(res.extractedFields);
-        setMessage(`Re-analyzed "${res.profile.resumeFilename}" and populated ${count} profile field(s).`);
-      } else {
-        setMessage(`No additional structured fields could be read from "${res.profile.resumeFilename}".`);
-      }
+      await saveTypedChanges();
+      showResumeResult(await read());
     } catch (err) {
-      setError(err instanceof Error ? err.message : 'Resume analysis failed');
+      setError(err instanceof Error ? err.message : 'The resume could not be read');
     } finally {
-      setAnalyzing(false);
+      setBusy(false);
+    }
+  }
+
+  const processResumeFile = (file: File) => readResume(() => api.uploadResume(file), setUploading);
+  const handleAnalyzeExistingResume = () => readResume(() => api.analyzeResume(), setAnalyzing);
+
+  async function takeFromResume(items: NonNullable<ResumeReadResult['kept']>) {
+    setError('');
+    try {
+      const res = await saveWholeForm(
+        Object.fromEntries(
+          items.map((k) => [k.field, k.field === 'yearsExperience' ? Number(k.resume) : k.resume]),
+        ),
+      );
+      onProfileUpdated(res.profile);
+      setKeptValues((prev) => prev.filter((k) => !items.includes(k)));
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'The change could not be saved');
     }
   }
 
@@ -448,12 +472,54 @@ export function ProfilePage({
             {extractedSummary.length > 0 && (
               <div className="mt-2.5 flex flex-wrap gap-1.5">
                 {extractedSummary.map((item) => (
-                  <span key={item} className="rounded-full bg-peach px-2.5 py-0.5 text-xs font-semibold text-link">
-                    ✓ {item}
+                  <span
+                    key={item}
+                    className={`rounded-full px-2.5 py-0.5 text-xs font-semibold ${
+                      pleaseCheck.includes(item) ? 'bg-need text-need-ink' : 'bg-peach text-link'
+                    }`}
+                  >
+                    {pleaseCheck.includes(item) ? `${item}: please check` : `✓ ${item}`}
                   </span>
                 ))}
               </div>
             )}
+          </div>
+        )}
+
+        {keptValues.length > 0 && (
+          <div className="ap-card p-4 sm:p-5">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <h2 className="text-sm font-semibold text-ink">Your resume says something different</h2>
+              {keptValues.length > 1 && (
+                <button
+                  type="button"
+                  onClick={() => void takeFromResume(keptValues)}
+                  className="ap-btn ap-btn-sm ap-btn-secondary"
+                >
+                  Use all from resume
+                </button>
+              )}
+            </div>
+            <p className="mt-1 text-xs text-muted">What you typed is kept. Change only what is out of date.</p>
+            <ul className="mt-2 divide-y divide-line">
+              {keptValues.map((k) => (
+                <li key={k.field} className="flex flex-wrap items-center justify-between gap-2 py-2.5">
+                  <div className="min-w-0 text-xs">
+                    <p className="font-semibold text-ink">{k.label}</p>
+                    <p className="break-words text-muted">
+                      Yours: {k.yours} · Resume: {k.resume}
+                    </p>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => void takeFromResume([k])}
+                    className="ap-btn ap-btn-sm ap-btn-secondary"
+                  >
+                    Use resume
+                  </button>
+                </li>
+              ))}
+            </ul>
           </div>
         )}
 

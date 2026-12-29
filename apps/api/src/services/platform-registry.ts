@@ -25,6 +25,8 @@ export interface PlatformAdapter {
   outreachNote: string;
   baseUrl: string;
   loginUrl: string;
+  /** Where a signed-in user edits their profile, for the sites where this address is known. */
+  profileUrl?: string;
   sampleJobUrl: string;
   supportsSearch: boolean;
   supportsLogin: boolean;
@@ -73,6 +75,7 @@ export const PLATFORM_REGISTRY: Record<PlatformName, PlatformAdapter> = {
     outreachNote: 'Shows hiring managers & employees who posted the role so you can connect directly.',
     baseUrl: 'https://www.linkedin.com/jobs',
     loginUrl: 'https://www.linkedin.com/login',
+    profileUrl: 'https://www.linkedin.com/in/me/',
     sampleJobUrl: 'https://www.linkedin.com/jobs/view/example',
     supportsSearch: true,
     supportsLogin: true,
@@ -274,6 +277,7 @@ export const PLATFORM_REGISTRY: Record<PlatformName, PlatformAdapter> = {
     outreachNote: 'Verified corporate HR teams & placement recruiters actively message matching profiles.',
     baseUrl: 'https://www.naukri.com',
     loginUrl: 'https://www.naukri.com/nlogin/login',
+    profileUrl: 'https://www.naukri.com/mnjuser/profile',
     sampleJobUrl: 'https://www.naukri.com/job-listings-example',
     supportsSearch: true,
     supportsLogin: true,
@@ -309,6 +313,7 @@ export const PLATFORM_REGISTRY: Record<PlatformName, PlatformAdapter> = {
     outreachNote: 'Employers review applications directly inside Indeed Employer Dashboard and message candidates.',
     baseUrl: 'https://in.indeed.com',
     loginUrl: 'https://secure.indeed.com/auth',
+    profileUrl: 'https://profile.indeed.com/',
     sampleJobUrl: 'https://in.indeed.com/viewjob?jk=example',
     supportsSearch: true,
     supportsLogin: true,
@@ -369,7 +374,7 @@ export const PLATFORM_REGISTRY: Record<PlatformName, PlatformAdapter> = {
     tagline: 'Formerly Monster India — verified employer jobs & recruiter outreach.',
     outreachNote: 'Established enterprise HR teams actively search candidate resumes and send interview invites.',
     baseUrl: 'https://www.foundit.in',
-    loginUrl: 'https://www.foundit.in/seeker/login',
+    loginUrl: 'https://www.foundit.in/rio/login',
     sampleJobUrl: 'https://www.foundit.in/job/example',
     supportsSearch: true,
     supportsLogin: true,

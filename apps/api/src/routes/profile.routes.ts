@@ -64,6 +64,9 @@ export function registerProfileRoutes(app: FastifyInstance, store: DataStoreServ
       extractedFields: analyzed.extractedFields,
       usedAiProvider: analyzed.usedAiProvider,
       extractionConfidence: analyzed.extractionConfidence,
+      kept: analyzed.kept,
+      pleaseCheck: analyzed.pleaseCheck,
+      noText: analyzed.noText,
     };
   });
 
@@ -84,6 +87,9 @@ export function registerProfileRoutes(app: FastifyInstance, store: DataStoreServ
       extractedFields: analyzed.extractedFields,
       usedAiProvider: analyzed.usedAiProvider,
       extractionConfidence: analyzed.extractionConfidence,
+      kept: analyzed.kept,
+      pleaseCheck: analyzed.pleaseCheck,
+      noText: analyzed.noText,
     };
   });
 

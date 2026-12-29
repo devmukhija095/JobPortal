@@ -32,6 +32,9 @@ Canonical project instructions for coding agents (Antigravity, Cursor, Claude Co
   - `answer-guard.ts` — refuses guessed facts, passwords/codes, honeypots and consent boxes before anything is typed. Safety rules belong here or in the action runner, never only in the prompt
   - `question-match.ts` — decides which profile detail a form question asks for; unclear questions stay unanswered and go to the user (used by both agents)
   - `prompt.ts` — frozen system prompt and the opening message
+- Built-in agent (no API key), used for every provider except `claude`:
+  - `agent/built-in-brain.ts` — fixed rules that turn a chat message into a task (fill the site profile, set one value, save, open a place, answer from the page); what it does not understand it says openly
+  - `agent/site-profile.ts` — finds, compares and fills the user's profile on a job site. Nothing is saved before the user says yes; "Continue" is not a yes
 - Core services (`services/`):
   - `data-store.service.ts`, `postgres-store.service.ts`, `data-store.helpers.ts`
   - `platform-registry.ts` (14 platform definitions: `linkedin`, `workatastartup`, `instahyre`, `wellfound`, `cutshort`, `weekday`, `naukri`, `indeed`, `iimjobs`, `internshala`, `foundit`, `hirist`, `glassdoor`, `company_ats`)
@@ -48,9 +51,10 @@ Canonical project instructions for coding agents (Antigravity, Cursor, Claude Co
   - `imap-sync.service.ts` (read-only `imapflow` reply & bounce sync with `ImapClientFactory` DI)
   - `outreach-runner.ts` (shared lead drafting with match scoring, capped/min-match/duplicate-guarded batch sending saving SMTP `messageId`, and run-report builder)
   - `automation-scheduler.service.ts` (per-account background scheduler enabled by toggle with DB-backed lease locks `automation_scheduler_locks`: scans in `scanStartHour`–`scanEndHour`, auto-applies after `scanEndHour`, sends optional digest/gate alerts, runs optional periodic IMAP reply sync; `buildApp` defaults `enableScheduler: false`, `server.ts` passes `enableScheduler: true`)
-  - `resume-parser.service.ts`
+  - `resume-parser.service.ts` (an upload fills only empty profile fields; other values come back as `kept` for the user to choose), `resume-facts.ts` (work years, job title, name, company, degree, place)
+  - Hiring posts: `scanOutreachEmails` + `outreach-runner.ts` with `checkFit` write no email for jobs that do not fit (`skippedNotFit`) or to people who look for a job themselves
   - Power automation suite services: `email-safety.service.ts` (typo/MX pre-flight, warm-up ramp, send window, salary guardrail), `whatsapp-projects.service.ts` (pre-filled `wa.me` links, dynamic GitHub/project proof picker), `cover-letter-pdf.service.ts` (zero-dep PDF 1.4 cover letters), `reply-intelligence.service.ts` (reply classifier, suggested replies, RFC-5545 `.ics`, 1-page prep sheet), `alert-notifier.service.ts` (Telegram/webhook/email push alerts), `qa-pitch.service.ts` (universal Q&A memory + project pitch), `referral.service.ts` (LinkedIn `Connections.csv` parser + DM drafts), `discovery.service.ts` (SSRF-safe Greenhouse/Lever/Ashby crawlers, HN/Arbeitnow/Remotive/RemoteOK feeds, public hiring email finder, ghost-job link check, job-alert email parser), `analytics.service.ts` (weekly conversion insights + 5-min daily action sheet)
-- Tests: `apps/api/src/__tests__/api.test.ts`, `apps/api/src/__tests__/email-outreach.test.ts`, `apps/api/src/__tests__/dashboard-automation.test.ts`, `apps/api/src/__tests__/upgrades.test.ts`, `apps/api/src/__tests__/power-suite.test.ts`, `apps/api/src/__tests__/claude-agent.test.ts` (fake Claude server + real browser), and the fix-plan tests `step1-question-match`, `step2-forms`, `step4-search`, `step5-fixes`, `step6-real-forms` (forms built like Greenhouse, Lever and Ashby) (Node built-in test runner via `tsx --test`).
+- Tests: `apps/api/src/__tests__/api.test.ts`, `apps/api/src/__tests__/email-outreach.test.ts`, `apps/api/src/__tests__/dashboard-automation.test.ts`, `apps/api/src/__tests__/upgrades.test.ts`, `apps/api/src/__tests__/power-suite.test.ts`, `apps/api/src/__tests__/claude-agent.test.ts` (fake Claude server + real browser), and the fix-plan tests `step1-question-match`, `step2-forms`, `step4-search`, `step5-fixes`, `step6-real-forms` (forms built like Greenhouse, Lever and Ashby), plus `resume-reading`, `built-in-agent` and `hiring-posts` (Node built-in test runner via `tsx --test`).
 
 ### Frontend (`apps/web/src/`)
 - Routes (`App.tsx`):

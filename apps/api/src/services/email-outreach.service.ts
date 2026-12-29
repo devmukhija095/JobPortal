@@ -1,3 +1,4 @@
+import { looksLikeJobTitle, TITLE_NOUNS } from './resume-facts.js';
 import nodemailer from 'nodemailer';
 import type {
   AgentProviderId,
@@ -316,18 +317,69 @@ function cleanCapturedPhrase(value: string, maxLen = 80): string {
     .slice(0, maxLen);
 }
 
+const CAPITAL_TITLE_NOUNS = TITLE_NOUNS.split('|')
+  .map((n) => (/^sde/.test(n) ? n.toUpperCase() : n.charAt(0).toUpperCase() + n.slice(1)))
+  .join('|');
+
+/** "React Developer fresher" and "job as frontend developer" name the same job as the plain title. */
+function cleanRole(value: string): string {
+  return cleanCapturedPhrase(
+    value
+      .replace(/^(?:(?:an?|the|some|experienced|talented|passionate|skilled|dynamic|immediate(?:ly)?|urgent(?:ly)?|multiple)\s+)+/i, '')
+      .replace(/^(?:job|role|position|opening|vacancy)\s+(?:as|of|for)\s+(?:an?\s+)?/i, '')
+      .replace(/\s+(?:freshers?|experienced|candidates?|position|role|job|opening|vacancy|urgent(?:ly)?|immediate(?:\s+joiners?)?)\s*$/i, ''),
+    75,
+  );
+}
+
+const HIRING_WORDS_RE =
+  /\b(?:(?:we(?:'re|\s+are)?|is|are|am|i'm|now|currently|urgently)\s+(?:\w+\s+)?hiring|urgent\s+(?:opening|requirement|hiring)|job\s+opening|vacanc(?:y|ies)|(?:share|send|drop|mail|email|forward)\s+(?:me\s+|us\s+)?(?:your|ur|the|updated)\s+(?:updated\s+)?(?:cv|resume|profile)|join\s+our\s+team|looking\s+for\s+(?:candidates|talent))\b/i;
+const SEEKING_WORDS_RE =
+  /\b(?:i\s+am|i'm|i’m|im)\s+(?:(?:currently|actively|also|now|urgently)\s+)*(?:looking|searching|seeking|open)\s+(?:for\s+|to\s+)?(?:(?!for\b|to\b|who\b|with\b|at\b|join\b)[\w/.'-]+\s+){0,5}?(?:jobs?|roles?|opportunit(?:y|ies)|positions?|internships?|work)\b|#?open\s*to\s*work\b|\bi\s+(?:was|got|have\s+been)\s+(?:recently\s+)?laid\s+off\b|\b(?:please|kindly)\s+(?:help|refer)\s+me\b|\bmy\s+(?:cv|resume)\s+(?:is\s+)?(?:attached|below)\b/i;
+
+/** Somebody who looks for a job writes an email address too. Writing to them would be a mistake. */
+export function isJobSeekerPost(text: string): boolean {
+  return SEEKING_WORDS_RE.test(text) && !HIRING_WORDS_RE.test(text);
+}
+
+/** For a page without any known structure: one piece of text for every email address. */
+export function splitTextAroundEmails(text: string): string[] {
+  const parts: string[] = [];
+  let current: string[] = [];
+  let hasEmail = false;
+  for (const line of text.split('\n')) {
+    const lineHasEmail = extractEmailsFromText(line).length > 0;
+    if (hasEmail && line.trim()) {
+      parts.push(current.join('\n'));
+      current = [];
+      hasEmail = false;
+    }
+    current.push(line);
+    if (lineHasEmail) hasEmail = true;
+  }
+  if (hasEmail) parts.push(current.join('\n'));
+  return parts.length > 1 ? parts.map((p) => p.trim()) : [text];
+}
+
 export function inferRoleFromText(text: string): string {
   const compact = text.replace(/\r/g, '\n');
   const patterns: RegExp[] = [
+    new RegExp(
+      `\\b(?:hiring|opening|openings|vacancy|requirement|looking\\s+for|need(?:ed)?)\\b[\\s!:|#–—-]*(?:for\\s+)?(?:an?\\s+|the\\s+)?((?:[A-Za-z0-9/&+.#-]+\\s+){0,5}?(?:${TITLE_NOUNS}))\\b`,
+      'i',
+    ),
     /(?:^|\n)\s*(?:role|position|job\s*title|opening)\s*[:\-]\s*([^\n,|.;]{3,70})/i,
     /\b(?:we\s*(?:'re|are)\s*)?hiring\s+(?:for\s+)?(?:a|an|the)?\s*([A-Za-z][A-Za-z0-9+/&.\- ]{2,55}?)(?=\s+(?:at|in|for|with|@|—|-|\||location|exp|experience|remote|hybrid|onsite|full[- ]?time)\b|[,.;!\n]|$)/i,
     /\blooking\s+for\s+(?:a|an|the)?\s*([A-Za-z][A-Za-z0-9+/&.\- ]{2,55}?)(?=\s+(?:at|in|for|with|who|to\s+join|@|remote|hybrid)\b|[,.;!\n]|$)/i,
     /\b((?:senior|sr\.?|junior|jr\.?|lead|staff|principal|associate)?\s*(?:full[- ]?stack|front[- ]?end|back[- ]?end|software|sde(?:\s*[123i]+)?|react(?:\.js)?|node(?:\.js)?|angular|typescript|javascript|python|java|data|devops|cloud|qa|product|ui\/ux|mobile|android|ios|flutter)\s*(?:engineer|developer|architect|analyst|designer|manager|intern))\b/i,
   ];
 
+  // Last: any job title written with capitals, "Store Manager".
+  patterns.push(new RegExp(`\\b(?!(?:HR|Talent|Hiring|Recruit)\\w*\\s)((?:[A-Z][A-Za-z/&+.-]*[ ]){1,4}(?:${CAPITAL_TITLE_NOUNS}))\\b`));
+
   for (const re of patterns) {
     const m = compact.match(re);
-    const cleaned = m?.[1] ? cleanCapturedPhrase(m[1], 75) : '';
+    const cleaned = m?.[1] ? cleanRole(m[1]) : '';
     if (cleaned.length >= 3 && !/^(email|resume|cv|dm|someone|talent|people|developers?)$/i.test(cleaned)) {
       return cleaned;
     }
@@ -340,6 +392,7 @@ export function inferCompanyFromText(text: string, email: string): string {
     /(?:^|\n)\s*company\s*[:\-]\s*([^\n,|.;]{2,60})/i,
     /\b(?:at|joining|with)\s+([A-Z][A-Za-z0-9&.'\- ]{1,40}?)(?=\s+(?:is|in|for|we|located|remote|hybrid|onsite|to)\b|[,.;!\n|@]|$)/,
     /\b([A-Z][A-Za-z0-9&.'\-]{1,30})\s+is\s+hiring\b/,
+    /\bfor\s+([A-Z][A-Za-z0-9&.'\-]*(?:[ ][A-Z][A-Za-z0-9&.'\-]*){0,4})(?=\s*(?:[,.;!\n|(@]|$))/,
   ];
 
   for (const re of patterns) {
@@ -347,6 +400,7 @@ export function inferCompanyFromText(text: string, email: string): string {
     const cleaned = m?.[1] ? cleanCapturedPhrase(m[1], 60) : '';
     if (
       cleaned.length >= 2 &&
+      !looksLikeJobTitle(cleaned) &&
       !/^(remote|hybrid|onsite|india|bangalore|bengaluru|delhi|noida|gurgaon|gurugram|mumbai|pune|hyderabad|chennai|our|the|this|a|an|my)$/i.test(
         cleaned,
       )
@@ -513,7 +567,7 @@ export function extractLeadsAndPhoneLeadsFromPosts(params: {
   defaultCompany?: string;
   defaultLocation?: string;
   excludeEmails?: Iterable<string>;
-}): { emailLeads: ExtractedOutreachLead[]; phoneLeads: ExtractedPhoneLead[] } {
+}): { emailLeads: ExtractedOutreachLead[]; phoneLeads: ExtractedPhoneLead[]; jobSeekerEmails: string[] } {
   const seenEmails = new Set<string>();
   const seenPhones = new Set<string>();
   const excluded = new Set(
@@ -523,6 +577,7 @@ export function extractLeadsAndPhoneLeadsFromPosts(params: {
   );
   const emailLeads: ExtractedOutreachLead[] = [];
   const phoneLeads: ExtractedPhoneLead[] = [];
+  const jobSeekerEmails: string[] = [];
 
   for (const post of params.posts) {
     const text = (post.text ?? '').trim();
@@ -535,6 +590,10 @@ export function extractLeadsAndPhoneLeadsFromPosts(params: {
       mailtoLinks: post.mailtoLinks,
       excludeEmails: excluded,
     });
+    if (['linkedin_post', 'page_scan'].includes(params.sourceType) && isJobSeekerPost(text)) {
+      jobSeekerEmails.push(...emails);
+      continue;
+    }
     const phones = extractPhoneNumbersFromText(text, { telLinks: post.telLinks });
     const recipientName =
       cleanCapturedPhrase(post.authorName ?? '', 80) || inferRecipientNameFromText(text);
@@ -586,7 +645,7 @@ export function extractLeadsAndPhoneLeadsFromPosts(params: {
     }
   }
 
-  return { emailLeads, phoneLeads };
+  return { emailLeads, phoneLeads, jobSeekerEmails };
 }
 
 function parseCsvLine(line: string): string[] {
@@ -717,7 +776,7 @@ export function renderOutreachTemplate(params: {
   });
   const orderedSkills = orderTailoredSkills(params.profile.skills, match.matchedSkills, 6);
   const skills =
-    orderedSkills.join(', ') || 'relevant software engineering technologies';
+    orderedSkills.join(', ') || 'the skills this role needs';
   const matchedSkills = match.matchedSkills.slice(0, 6).join(', ');
 
   const links: string[] = [];
@@ -766,6 +825,8 @@ export function renderOutreachTemplate(params: {
     280,
   );
   let body = apply(rawBodyTpl)
+    // Without years of experience the sentence would read "hands-on of experience".
+    .replace(/\bhands-on\s+of\s+(?:work\s+|professional\s+)?experience\b/gi, 'hands-on experience')
     .replace(/\n{3,}/g, '\n\n')
     .trim();
 
