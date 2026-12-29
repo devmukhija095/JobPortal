@@ -83,22 +83,20 @@ test('every page layout gives the same two emails; wrong jobs and job seekers ge
       fullName: 'Test Person', location: 'Pune', country: 'India', headline: 'Frontend Developer',
       preferredRoles: ['Frontend Developer'], skills: ['React', 'TypeScript'], yearsExperience: 0,
     });
-    const session = await (agent as unknown as { getActivePage: (u: unknown, p: string) => Promise<{ context: import('playwright').BrowserContext }> }).getActivePage(user, 'linkedin');
-    const open = session.context.newPage.bind(session.context);
+    const session = await (agent as unknown as { getActivePage: (u: unknown, p: string) => Promise<{ page: import('playwright').Page }> }).getActivePage(user, 'linkedin');
+    // Nobody watches the live view, so the scan uses the main tab. Every address there shows the practice posts.
+    const page = session.page;
     let html = '';
-    session.context.newPage = async () => {
-      const page = await open();
-      await page.route('**/*', (r) => r.fulfill({ contentType: 'text/html; charset=utf-8', body: `<!doctype html><body><nav><button>Home</button></nav><main>${html}</main></body>` }));
-      page.route = async () => undefined as never;
-      page.unroute = async () => undefined;
-      return page;
-    };
+    await page.unroute('**/*');
+    await page.route('**/*', (r) => r.fulfill({ contentType: 'text/html; charset=utf-8', body: `<!doctype html><body><nav><button>Home</button></nav><main>${html}</main></body>` }));
+    page.route = async () => undefined as never;
+    page.unroute = async () => undefined;
     for (const [name, body] of Object.entries(LAYOUTS)) {
       html = body;
       for (const old of await store.listEmailOutreachItems(user.id)) await store.deleteEmailOutreachItem(user.id, old.id);
       const res: import('fastify').LightMyRequestResponse = await app.inject({
         method: 'POST', url: '/api/outreach/scan', headers: { authorization: `Bearer ${user.accessToken}` },
-        payload: { platform: 'linkedin', mode: 'linkedin_posts', maxScrolls: 0 },
+        payload: { platform: 'linkedin', mode: 'linkedin_posts', maxScrolls: 0, query: `hiring frontend ${name}` },
       });
       const out: Record<string, never[]> & { jobSeekersSkipped: number } = res.json();
       assert.deepEqual(
