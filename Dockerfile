@@ -15,6 +15,11 @@ RUN rm -f package-lock.json \
 RUN ./node_modules/.bin/playwright install --with-deps chromium \
     && rm -rf /var/lib/apt/lists/*
 
+# Claude Code as Anthropic publishes it, for the engine "My Claude plan". It does nothing until the owner
+# sets CLAUDE_CODE_OAUTH_TOKEN and CLAUDE_PLAN_OWNER_EMAIL.
+RUN npm install -g @anthropic-ai/claude-code@2.1.358 --no-audit --no-fund \
+    && claude --version
+
 COPY apps apps
 
 RUN npm run build \

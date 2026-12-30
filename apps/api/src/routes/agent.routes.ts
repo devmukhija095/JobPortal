@@ -1,5 +1,5 @@
-import { claudeCodeStatus, NOT_INSTALLED, NOT_SIGNED_IN } from '../agent/claude-code-loop.js';
-import { claimClaudePlan, claudePlanOwner, isFromThisComputer, releaseClaudePlan } from '../agent/claude-plan-owner.js';
+import { claudeCodeStatus, NOT_INSTALLED, notSignedIn, tryClaudeCode } from '../agent/claude-code-loop.js';
+import { claimClaudePlan, claudePlanOwner, isFromThisComputer, mayUseClaudePlan, releaseClaudePlan, serverPlan } from '../agent/claude-plan-owner.js';
 import type { FastifyInstance, FastifyRequest } from 'fastify';
 import { z } from 'zod';
 import { createAuthGuard, extractBearerToken } from '../middleware/auth.middleware.js';
@@ -91,10 +91,13 @@ export function registerAgentRoutes(
     return { runs: agent.getActiveRuns(req.authUser!.id) };
   });
 
-  /** The Claude plan of this computer: offered only to its owner, and only in a browser on this computer. */
+  /** The Claude plan is offered only to its owner: on their own computer, or on their own server. */
   const claudePlanFor = async (req: FastifyRequest, fresh = false) => {
     const owner = await claudePlanOwner(store.dataDir);
-    if (!isFromThisComputer(req) || (owner && owner !== req.authUser!.id)) {
+    const mine = serverPlan().on
+      ? await mayUseClaudePlan(store.dataDir, req.authUser!)
+      : isFromThisComputer(req) && (!owner || owner === req.authUser!.id);
+    if (!mine) {
       return { available: false, installed: false, signedIn: false, usesKey: false };
     }
     return { available: true, ...(await claudeCodeStatus(fresh)) };
@@ -112,9 +115,12 @@ export function registerAgentRoutes(
     }
     const userId = req.authUser!.id;
     if (parsed.data.provider === 'claude_code') {
-      if (!isFromThisComputer(req) || !(await claimClaudePlan(store.dataDir, userId))) {
+      const allowed = serverPlan().on
+        ? await mayUseClaudePlan(store.dataDir, req.authUser!)
+        : isFromThisComputer(req) && (await claimClaudePlan(store.dataDir, userId));
+      if (!allowed) {
         return reply.code(403).send({
-          error: 'The Claude plan can only be used by its owner, in ApplyPilot on their own computer.',
+          error: 'The Claude plan can only be used by its owner.',
         });
       }
     } else {
@@ -155,17 +161,23 @@ export function registerAgentRoutes(
     }
     if (parsed.data.provider === 'claude_code') {
       const plan = await claudePlanFor(req, true);
-      const ok = plan.installed && plan.signedIn;
+      const model = parsed.data.model || 'opus';
+      const startedAt = Date.now();
+      const ready = plan.installed && plan.signedIn;
+      const problem = ready ? await tryClaudeCode(model) : null;
+      const ok = ready && !problem;
       const message = !plan.available
-        ? 'The Claude plan can only be used by its owner, in ApplyPilot on their own computer.'
+        ? 'The Claude plan can only be used by its owner.'
         : !plan.installed
           ? NOT_INSTALLED
           : !plan.signedIn
-            ? NOT_SIGNED_IN
-            : plan.usesKey
-              ? 'Claude Code is signed in with an API key. Every use costs money there. To use your plan, sign in with your Claude account instead.'
-              : 'Your Claude plan is signed in. Press "Save & activate", then write to the agent.';
-      return { ok, provider: 'claude_code', model: parsed.data.model || 'opus', latencyMs: 0, message };
+            ? notSignedIn()
+            : problem
+              ? problem
+              : plan.usesKey
+                ? 'Claude Code is signed in with an API key. Every use costs money there. To use your plan, sign in with your Claude account instead.'
+                : 'Claude answered. Press "Save & activate", then write to the agent.';
+      return { ok, provider: 'claude_code', model, latencyMs: Date.now() - startedAt, message };
     }
     const saved = await store.getDecryptedAgentConfig(req.authUser!.id);
     const effectiveKey = parsed.data.apiKey?.trim() || (parsed.data.provider === saved.provider ? saved.apiKey : '');

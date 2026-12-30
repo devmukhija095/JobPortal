@@ -31,7 +31,7 @@ import { classifyQuestion, cleanQuestionLabel, stripSelectOptionText } from '../
 import { createBrowserTools, type BrowserHost, type PageScan, type PlanStepInput } from '../agent/browser-tools.js';
 import { runClaudeLoop, type ClaudeConversation, type ClaudeLoopEnd } from '../agent/claude-loop.js';
 import { runClaudeCodeLoop } from '../agent/claude-code-loop.js';
-import { claudePlanOwner } from '../agent/claude-plan-owner.js';
+import { mayUseClaudePlan } from '../agent/claude-plan-owner.js';
 import { extractResumeTextAndLinks } from './resume-parser.service.js';
 import { clearSiteBackoff } from './site-backoff.service.js';
 import { buildOpening, CLAUDE_AGENT_SYSTEM } from '../agent/prompt.js';
@@ -359,8 +359,8 @@ interface ClaudeSessionState {
   delegated: boolean;
 }
 
-/** Browsers that may work for one chat at the same time, next to its own. */
-const MAX_OTHER_SITES = 2;
+/** Browsers that may work for one chat at the same time, next to its own. A server has less memory. */
+const MAX_OTHER_SITES = hasDesktopDisplay() ? 2 : 1;
 
 const SAVE_YES_RE = /^(?:yes|yeah|yep|ok(?:ay)?|sure|go\s*ahead|do\s+it|save|haan?)\b/i;
 const SAVE_NO_RE = /^(?:no|nope|cancel|stop|don'?t|leave|not\s+now|nahi)\b/i;
@@ -4762,8 +4762,8 @@ export class BrowserAgentService {
     };
     working('Reading the page…');
 
-    if (cfg.provider === 'claude_code' && (await claudePlanOwner(this.store.dataDir)) !== session.user.id) {
-      throw new Error('this account may not use the Claude plan of this computer. Open "AI engine" and choose another engine.');
+    if (cfg.provider === 'claude_code' && !(await mayUseClaudePlan(this.store.dataDir, session.user))) {
+      throw new Error('this account may not use the Claude plan. Open "AI engine" and choose another engine.');
     }
     const [profile, trainedRules, resumeText] = await Promise.all([
       this.store.getProfile(session.user),

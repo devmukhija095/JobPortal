@@ -138,7 +138,7 @@ const DESCRIPTIONS: Record<ToolName, string> = {
   read_resume: "Reads the text of the user's resume: work history, projects, education, skills.",
   list_sites: 'Lists the job sites of the user with their ids, and whether the user signed in there before.',
   start_on_site:
-    'Gives a task to a helper that works on another job site in its own browser. You go on at once. Two helpers can work at the same time.',
+    'Gives a task to a helper that works on another job site in its own browser. You go on at once. One or two helpers can work at the same time.',
   check_sites:
     'Says how the helpers on other sites are doing: working, waiting for the user, or ended with a result. It waits until one of them changes, or the time is over.',
   ask_user:

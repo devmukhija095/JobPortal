@@ -179,6 +179,46 @@ test('the Claude plan of a computer belongs to one account and works only from t
   }
 });
 
+test('on a server only the named owner can use the Claude plan, whoever signs up', async () => {
+  const old = { token: process.env.CLAUDE_CODE_OAUTH_TOKEN, email: process.env.CLAUDE_PLAN_OWNER_EMAIL };
+  process.env.CLAUDE_CODE_OAUTH_TOKEN = 'server-token-for-test';
+  delete process.env.CLAUDE_PLAN_OWNER_EMAIL;
+  const t = await startApp('server-plan-');
+  try {
+    const second = await t.signUp('second@example.com');
+    const owner = await t.signUp('boss@example.com');
+    const far = { remoteAddress: '100.64.0.3' };
+    const put = (headers: Record<string, string>) =>
+      t.app.inject({ method: 'PUT', url: '/api/agent/config', ...far, headers: { ...headers, 'x-forwarded-for': '8.8.8.8' }, payload: { provider: 'claude_code' } });
+    assert.equal((await put(owner)).statusCode, 403, 'without a named owner nobody can use it');
+    process.env.CLAUDE_PLAN_OWNER_EMAIL = 'Boss@example.com';
+    assert.equal((await put(second)).statusCode, 403);
+    assert.equal((await put(owner)).statusCode, 200);
+    const seen = await t.app.inject({ method: 'GET', url: '/api/agent/config', ...far, headers: second });
+    assert.equal(seen.json().claudePlan.available, false);
+    const test = await t.app.inject({ method: 'POST', url: '/api/agent/config/test', ...far, headers: owner, payload: { provider: 'claude_code' } });
+    assert.ok(!test.body.includes('server-token-for-test') && !seen.body.includes('server-token-for-test'));
+
+    // A copied setting is not enough: every task checks the owner again.
+    process.env.CLAUDE_PLAN_OWNER_EMAIL = 'someone-else@example.com';
+    const site = await profileSite();
+    try {
+      const call = (url: string, payload: object) => t.app.inject({ method: 'POST', url: `/api/agent/company_ats/${url}`, headers: owner, payload });
+      await call('start', { url: `${site.url}/profile` });
+      await call('chat', { message: 'Update my headline' });
+      await until(async () => (await call('start', {})).json().snapshot, (s) => s.messages.some((m: { text: string }) => /may not use the Claude plan/.test(m.text)), 'the refusal');
+    } finally {
+      await site.close();
+    }
+  } finally {
+    await t.close();
+    for (const [key, value] of [['CLAUDE_CODE_OAUTH_TOKEN', old.token], ['CLAUDE_PLAN_OWNER_EMAIL', old.email]] as const) {
+      if (value === undefined) delete process.env[key];
+      else process.env[key] = value;
+    }
+  }
+});
+
 test('when Claude fails in the queue, the job waits for the user instead of going on with simple rules', async () => {
   const site = await listen((_req, res) => {
     res.setHeader('content-type', 'text/html');
@@ -208,8 +248,10 @@ const program = await findClaudeCode();
 
 test('the agent works through the real Claude Code program without a key in ApplyPilot', { skip: program ? false : 'Claude Code is not installed here' }, async () => {
   const site = await profileSite();
+  let tokenWorks = true;
   const named = (name: string, input: unknown) => use(`mcp__applypilot__${name}`, input);
   const claude = await fakeClaude((request, i) => {
+    if (JSON.stringify(request.system).includes('connection check')) return tokenWorks ? { content: [say('ok')] } : { content: [], status: 401 };
     const seen = JSON.stringify(request.messages).replaceAll('\\\\n', '\n').replaceAll('\\n', '\n').replaceAll('\\\\\\"', '"').replaceAll('\\"', '"');
     const recent = seen.slice(seen.lastIndexOf('Kind of page'));
     switch (i) {
@@ -250,6 +292,15 @@ test('the agent works through the real Claude Code program without a key in Appl
     await t.call('POST', '/agent/company_ats/stop', {});
     await until(t.snapshot, (s) => s.status !== 'working', 'stopped');
     assert.ok(Date.now() - t0 < 4000);
+
+    const check = () => t.call('POST', '/agent/config/test', { provider: 'claude_code' });
+    assert.equal((await check()).ok, true);
+    tokenWorks = false;
+    const t1 = Date.now();
+    const refused = await check();
+    assert.ok(Date.now() - t1 < 25_000, 'a refused sign-in is not retried for minutes');
+    assert.equal(refused.ok, false, refused.message);
+    assert.match(refused.message, /not signed in/);
   } finally {
     await t.close();
     await claude.close();

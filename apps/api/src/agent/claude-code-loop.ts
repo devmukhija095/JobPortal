@@ -5,6 +5,7 @@ import http from 'node:http';
 import os from 'node:os';
 import path from 'node:path';
 import readline from 'node:readline';
+import { serverPlan } from './claude-plan-owner.js';
 import type { ClaudeLoopEnd, ClaudeLoopOptions, ClaudeToolBox, ToolOutcome } from './claude-loop.js';
 
 /**
@@ -94,14 +95,17 @@ export async function claudeCodeStatus(fresh = false): Promise<ClaudeCodeStatus>
 
 export const NOT_INSTALLED =
   'Claude Code is not installed on this computer yet. Do the two steps in "AI engine" to connect your Claude plan.';
-export const NOT_SIGNED_IN =
-  'Claude Code is not signed in on this computer. Do step 2 in "AI engine", then send your message again.';
+export function notSignedIn(): string {
+  return serverPlan().on
+    ? 'The Claude sign-in of this server does not work or has ended. Run "claude setup-token" on your computer and put the new token into the server setting CLAUDE_CODE_OAUTH_TOKEN.'
+    : 'Claude Code is not signed in on this computer. Do step 2 in "AI engine", then send your message again.';
+}
 
 function explain(kind: string, detail: string): string {
   switch (kind) {
     case 'authentication_failed':
     case 'oauth_org_not_allowed':
-      return NOT_SIGNED_IN;
+      return notSignedIn();
     case 'rate_limit':
       return 'Your Claude plan has reached its limit for now. Wait until it resets, then write "go on".';
     case 'billing_error':
@@ -113,7 +117,7 @@ function explain(kind: string, detail: string): string {
     case 'server_error':
       return 'Claude is busy right now. Wait a minute, then write "go on".';
     default: {
-      const text = detail.replace(/sk-ant-[\w-]+/g, '[key]').replace(/\s+/g, ' ').trim().slice(0, 220);
+      const text = detail.replace(/sk-ant-[\w-]+/g, '[key]').replaceAll(process.env.CLAUDE_CODE_OAUTH_TOKEN?.trim() || '\0', '[key]').replace(/\s+/g, ' ').trim().slice(0, 220);
       return text ? `Claude could not go on: ${text}` : 'Claude stopped without an answer. Send your message again.';
     }
   }
@@ -225,6 +229,7 @@ interface StreamLine {
   subtype?: string;
   session_id?: string;
   error?: string;
+  attempt?: number;
   is_error?: boolean;
   result?: string;
   message?: {
@@ -347,6 +352,8 @@ export async function runClaudeCodeLoop(options: ClaudeLoopOptions): Promise<Cla
   let lastResult: StreamLine | null = null;
   let errorKind = '';
   let errorText = '';
+  /** Why the program is trying again right now. */
+  let retrying = '';
   started.stderr.on('data', (chunk: Buffer) => {
     errorText = `${errorText}${chunk.toString('utf8')}`.slice(-1500);
   });
@@ -362,6 +369,7 @@ export async function runClaudeCodeLoop(options: ClaudeLoopOptions): Promise<Cla
         errorKind = line.error;
         return;
       }
+      retrying = '';
       steps += 1;
       const usage = line.message.usage;
       if (usage) {
@@ -379,6 +387,13 @@ export async function runClaudeCodeLoop(options: ClaudeLoopOptions): Promise<Cla
       const late = stop || failure || signal.aborted ? [] : options.takeUserMessages();
       if (late.length > 0) say(late.join('\n\n'));
       else started.stdin.end();
+    } else if (line.type === 'system' && line.subtype === 'api_retry') {
+      retrying = line.error ?? '';
+      // A refused sign-in does not get better by waiting; the program would try for minutes.
+      if (/^(?:authentication_failed|oauth_org_not_allowed)$/.test(retrying) && (line.attempt ?? 0) >= 2 && !stop && !failure) {
+        failure = explain(retrying, '');
+        started.kill();
+      }
     } else if (line.type === 'system' && line.subtype === 'init' && line.session_id && !errorKind) {
       // Known from the start, so a stopped task can be continued.
       pendingSession = line.session_id;
@@ -400,7 +415,9 @@ export async function runClaudeCodeLoop(options: ClaudeLoopOptions): Promise<Cla
   };
   signal.addEventListener('abort', onAbort, { once: true });
   const deadline = setTimeout(() => {
-    failure = 'This task is taking very long, so I stopped to let you look. Write "go on" if I should continue.';
+    failure = retrying
+      ? explain(retrying, '')
+      : 'This task is taking very long, so I stopped to let you look. Write "go on" if I should continue.';
     started.kill();
   }, (options.maxMinutes ?? MAX_MINUTES) * 60_000);
 
@@ -428,4 +445,23 @@ export async function runClaudeCodeLoop(options: ClaudeLoopOptions): Promise<Cla
   const tooLong = setTimeout(() => started.kill(), SETTLE_MS);
   conversation.settling = finished.then(() => clearTimeout(tooLong));
   return end;
+}
+
+/** Asks Claude one tiny question. The program calls itself signed in even with a token that no longer works. */
+export async function tryClaudeCode(model: string): Promise<string | null> {
+  const end = await runClaudeCodeLoop({
+    apiKey: '',
+    baseUrl: '',
+    system: 'This is a connection check. Reply with: ok',
+    conversation: { model, messages: [{ role: 'user', content: 'ok?' }], contextTokens: 0 },
+    tools: { definitions: [], run: async () => ({ content: 'There are no tools.', isError: true }) },
+    signal: new AbortController().signal,
+    takeUserMessages: () => [],
+    onThinking: () => undefined,
+    onText: () => undefined,
+    onWaiting: () => undefined,
+    maxSteps: 1,
+    maxMinutes: 0.75,
+  });
+  return end.kind === 'failed' ? end.message : null;
 }
