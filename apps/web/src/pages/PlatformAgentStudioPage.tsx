@@ -840,9 +840,11 @@ export function PlatformAgentStudioPage({
             <NavLink to={`/platform/${platform}/queue`} className="ap-tab">
               Job queue
             </NavLink>
+            {/* Temporarily commented out (Outreach / Gmail sending disabled)
             <NavLink to={`/outreach?platform=${platform}`} className="ap-tab">
               Email outreach
             </NavLink>
+            */}
           </nav>
           <div className="flex flex-wrap items-center gap-2">
             <button type="button" onClick={() => setAgentModalOpen(true)} className="ap-btn ap-btn-sm ap-btn-secondary">

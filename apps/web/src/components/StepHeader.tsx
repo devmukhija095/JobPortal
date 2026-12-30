@@ -1,4 +1,4 @@
-import { Bell, Compass, Home, ListChecks, LogOut, Mail, MoreHorizontal, Navigation, Settings2, UserRound } from 'lucide-react';
+import { Bell, Compass, Home, ListChecks, LogOut, /* Mail, */ MoreHorizontal, Navigation, /* Settings2, */ UserRound } from 'lucide-react';
 import { useState, type ReactNode } from 'react';
 import { Link, NavLink } from 'react-router-dom';
 import type { PlatformName } from '../types';
@@ -38,7 +38,7 @@ interface NavItem {
 }
 
 /** Items that stay in the bar at the bottom on a phone. The rest sit under More. */
-const PHONE_BAR: AppStep[] = ['dashboard', 'agent', 'queue', 'outreach'];
+const PHONE_BAR: AppStep[] = ['dashboard', 'agent', 'queue' /* , 'outreach' */];
 
 export function StepHeader({
   email,
@@ -46,7 +46,7 @@ export function StepHeader({
   activeStep,
   profileReady,
   waitingCount = 0,
-  draftsCount = 0,
+  // draftsCount = 0,
   onLogout,
   children,
 }: AppShellProps) {
@@ -56,10 +56,11 @@ export function StepHeader({
     { id: 'dashboard', to: '/dashboard', label: 'Dashboard', short: 'Home', icon: Home },
     { id: 'agent', to: '/agent', label: 'Agent', badge: waitingCount || undefined, icon: Navigation },
     { id: 'queue', to: '/queue', label: 'Job queue', short: 'Queue', icon: ListChecks },
-    { id: 'outreach', to: '/outreach', label: 'Outreach', badge: draftsCount || undefined, icon: Mail },
+    // Temporarily commented out (Outreach / Gmail sending & Settings disabled)
+    // { id: 'outreach', to: '/outreach', label: 'Outreach', badge: draftsCount || undefined, icon: Mail },
     { id: 'platforms', to: '/platforms', label: 'Job sites', icon: Compass },
     { id: 'profile', to: '/profile', label: 'Profile', icon: UserRound },
-    { id: 'settings', to: '/settings', label: 'Settings', icon: Settings2 },
+    // { id: 'settings', to: '/settings', label: 'Settings', icon: Settings2 },
   ];
   const isActive = (id: AppStep) => activeStep === id || (id === 'agent' && activeStep === 'workspace');
   const moreItems = items.filter((item) => !PHONE_BAR.includes(item.id));

@@ -6,7 +6,7 @@ import {
   CheckCircle2,
   Download,
   FileText,
-  Globe,
+  // Globe,
   GraduationCap,
   Linkedin,
   MapPin,
@@ -19,21 +19,14 @@ import {
   X,
 } from 'lucide-react';
 import { motion } from 'motion/react';
-import {
-  useEffect,
-  useMemo,
-  useState,
-  type ChangeEvent,
-  type DragEvent,
-  type FormEvent,
-  type KeyboardEvent,
-} from 'react';
-import { Link } from 'react-router-dom';
+import { useEffect, useMemo, useState, type ChangeEvent, type DragEvent, type FormEvent, type KeyboardEvent } from 'react';
+// Temporarily commented out (Settings, Resume Variants, Projects & GitHub links disabled)
+// import { Link } from 'react-router-dom';
 import { api } from '../api/client';
-import { ProfileLibrarySection } from '../components/ProfileLibrarySection';
+// import { ProfileLibrarySection } from '../components/ProfileLibrarySection';
 import { springs } from '../lib/motion-tokens';
 import { normalizeSkillList, splitDelimitedOutsideParens } from '../lib/ui-format';
-import type { CandidateProfile, ResumeReadResult, CandidateProject } from '../types';
+import type { CandidateProfile, ResumeReadResult /* , CandidateProject */ } from '../types';
 
 interface ProfilePageProps {
   profile: CandidateProfile;
@@ -188,9 +181,10 @@ export function ProfilePage({
   const [drawerOpen, setDrawerOpen] = useState(false);
   const [drawerTab, setDrawerTab] = useState<DrawerTab>('identity');
 
-  const [variantCount, setVariantCount] = useState(0);
-  const [projects, setProjects] = useState<CandidateProject[]>([]);
-  const [emailConnected, setEmailConnected] = useState<boolean | null>(null);
+  // Temporarily commented out (Resume Variants, Projects/GitHub & Email status disabled)
+  // const [variantCount, setVariantCount] = useState(0);
+  // const [projects, setProjects] = useState<CandidateProject[]>([]);
+  // const [emailConnected, setEmailConnected] = useState<boolean | null>(null);
 
   useEffect(() => {
     setForm({
@@ -199,6 +193,7 @@ export function ProfilePage({
     });
   }, [profile]);
 
+  /*
   useEffect(() => {
     let active = true;
     Promise.all([
@@ -215,6 +210,7 @@ export function ProfilePage({
       active = false;
     };
   }, []);
+  */
 
   useEffect(() => {
     if (!drawerOpen) return;
@@ -422,11 +418,13 @@ export function ProfilePage({
           </div>
 
           <div className="flex flex-wrap items-center gap-2">
+            {/* Temporarily commented out (Settings / Email status disabled)
             {emailConnected !== null && (
               <span className={`ap-chip ${emailConnected ? 'bg-ok text-ok-ink' : 'bg-need text-need-ink'}`}>
               {emailConnected ? 'Email connected' : 'Email not connected'}
             </span>
             )}
+            */}
             <button
               type="button"
               onClick={() => openEditor('identity')}
@@ -565,15 +563,17 @@ export function ProfilePage({
                     <span className="truncate text-sm font-semibold text-ink">
                       {profile.resumeFilename} · Active Resume · {Math.max(1, Math.round(profile.resumeSize / 1024))} KB
                     </span>
+                    {/* Temporarily commented out (Resume Variants disabled)
                     <Link
                       to="/settings?tab=resumes"
                       className="rounded-full bg-peach px-2.5 py-0.5 text-xs font-semibold text-link hover:bg-peach"
                     >
                       {variantCount > 0 ? `${variantCount} role-tailored variant${variantCount === 1 ? '' : 's'}` : 'Manage variants'}
                     </Link>
+                    */}
                   </div>
                   <p className="mt-0.5 text-xs text-nav tabular-nums">
-                    Parsed highlights: {form.skills.length} skills · {projects.length} projects · {form.preferredRoles.length} target role(s)
+                    Parsed highlights: {form.skills.length} skills · {form.preferredRoles.length} target role(s)
                   </p>
                 </div>
               </div>
@@ -708,7 +708,7 @@ export function ProfilePage({
                 )}
               </div>
 
-              {/* Portfolio Projects Strip */}
+              {/* Temporarily commented out (Portfolio Projects & GitHub outreach links disabled)
               <div className="space-y-2">
                 <div className="flex items-center justify-between text-xs font-semibold text-muted">
                   <span>Portfolio Projects</span>
@@ -739,6 +739,7 @@ export function ProfilePage({
                   </Link>
                 )}
               </div>
+              */}
             </div>
 
             <div className="mt-5 flex flex-wrap items-center gap-2 border-t border-line pt-4 text-xs">
@@ -752,6 +753,7 @@ export function ProfilePage({
                   <Linkedin className="h-3.5 w-3.5" /> LinkedIn
                 </a>
               )}
+              {/* Temporarily commented out (GitHub link disabled)
               {form.githubUrl && (
                 <a
                   href={form.githubUrl}
@@ -762,6 +764,7 @@ export function ProfilePage({
                   <Globe className="h-3.5 w-3.5" /> GitHub
                 </a>
               )}
+              */}
               {form.achievements.length > 0 && (
                 <span className="inline-flex items-center gap-1 rounded-full bg-soft px-3 py-1 font-medium text-muted">
                   <Award className="h-3.5 w-3.5" /> {form.achievements.length} award(s)
@@ -872,8 +875,9 @@ export function ProfilePage({
         </div>
       </div>
 
-      {/* Multi-Resume Variants & Projects Library (moved from Settings) */}
+      {/* Temporarily commented out (Resume Variants & Projects / GitHub Links disabled)
       <ProfileLibrarySection />
+      */}
 
       {/* Slide-Over Full Profile Editor Drawer */}
       <div
@@ -1089,15 +1093,17 @@ export function ProfilePage({
             </div>
 
             <div className={drawerTab === 'links' ? 'space-y-4' : 'hidden'}>
-              <div className="grid gap-3 sm:grid-cols-3">
+              <div className="grid gap-3 sm:grid-cols-2">
                 <div>
                   <label className="mb-1 block text-xs font-medium text-nav">LinkedIn</label>
                   <input type="url" value={form.linkedinUrl} onChange={(e) => setForm({ ...form, linkedinUrl: e.target.value })} className="ap-field" />
                 </div>
+                {/* Temporarily commented out (GitHub link disabled)
                 <div>
                   <label className="mb-1 block text-xs font-medium text-nav">GitHub</label>
                   <input type="url" value={form.githubUrl} onChange={(e) => setForm({ ...form, githubUrl: e.target.value })} className="ap-field" />
                 </div>
+                */}
                 <div>
                   <label className="mb-1 block text-xs font-medium text-nav">Portfolio</label>
                   <input type="url" value={form.portfolioUrl} onChange={(e) => setForm({ ...form, portfolioUrl: e.target.value })} className="ap-field" />

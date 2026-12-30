@@ -1,4 +1,4 @@
-import { Check, FileText, Mail, ShieldCheck } from 'lucide-react';
+import { Check, FileText, /* Mail, */ ShieldCheck } from 'lucide-react';
 
 interface SetupChecklistBannerProps {
   hasResume: boolean;
@@ -13,10 +13,10 @@ interface SetupChecklistBannerProps {
 export function SetupChecklistBanner({
   hasResume,
   resumeFilename,
-  smtpConfigured,
+  // smtpConfigured,
   linkedInSessionSaved,
   onGoResume,
-  onGoEmailSettings,
+  // onGoEmailSettings,
   onGoLinkedIn,
 }: SetupChecklistBannerProps) {
   const steps = [
@@ -29,6 +29,7 @@ export function SetupChecklistBanner({
       icon: FileText,
       onClick: onGoResume,
     },
+    /* Temporarily commented out (Gmail / email settings disabled)
     {
       id: 'email',
       label: 'Connect email',
@@ -38,6 +39,7 @@ export function SetupChecklistBanner({
       icon: Mail,
       onClick: onGoEmailSettings,
     },
+    */
     {
       id: 'linkedin',
       label: 'Sign in to LinkedIn',
@@ -72,12 +74,12 @@ export function SetupChecklistBanner({
             </div>
           </div>
           <p className="mt-0.5 text-xs text-muted">
-            Complete these 3 steps once to run job scanning, email outreach, and reply tracking.
+            Complete these steps once to run job scanning and applying.
           </p>
         </div>
       </div>
 
-      <div className="mt-3 grid gap-2.5 xl:grid-cols-3">
+      <div className="mt-3 grid gap-2.5 xl:grid-cols-2">
         {steps.map((step, idx) => {
           const Icon = step.icon;
           return (

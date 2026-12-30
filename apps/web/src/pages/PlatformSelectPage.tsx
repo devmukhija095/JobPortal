@@ -2,13 +2,13 @@ import {
   ArrowRight,
   ExternalLink,
   KeyRound,
-  Plus,
+  // Plus,
   Save,
   Search,
   ShieldCheck,
 } from 'lucide-react';
 import { useEffect, useMemo, useState } from 'react';
-import { useNavigate } from 'react-router-dom';
+// import { useNavigate } from 'react-router-dom';
 import { api } from '../api/client';
 import { AgentConfigModal } from '../components/AgentConfigModal';
 import { PlatformBadge } from '../components/PlatformBadge';
@@ -30,7 +30,7 @@ export function PlatformSelectPage({
   onPlatformsUpdated,
   onPlatformChosen,
 }: PlatformSelectPageProps) {
-  const navigate = useNavigate();
+  // const navigate = useNavigate();
   const [categoryFilter, setCategoryFilter] = useState<'all' | PlatformCategory>('all');
   const [searchQuery, setSearchQuery] = useState('');
   const [onlyConnected, setOnlyConnected] = useState(false);
@@ -41,11 +41,11 @@ export function PlatformSelectPage({
   const [error, setError] = useState('');
   const [agentModalOpen, setAgentModalOpen] = useState(false);
   const [agentConfig, setAgentConfig] = useState<AgentConfigView | null>(null);
-  const [emailConnected, setEmailConnected] = useState<boolean | null>(null);
+  // const [emailConnected, setEmailConnected] = useState<boolean | null>(null);
 
   useEffect(() => {
     api.agentGetConfig().then((res) => setAgentConfig(res.config)).catch(() => undefined);
-    api.outreachGetSettings().then((res) => setEmailConnected(res.settings.isConfigured)).catch(() => undefined);
+    // api.outreachGetSettings().then((res) => setEmailConnected(res.settings.isConfigured)).catch(() => undefined);
   }, []);
 
   async function handleOpenLogin(platform: PlatformName) {
@@ -132,7 +132,7 @@ export function PlatformSelectPage({
 
   const hiddenCount = Math.max(0, platforms.length - visiblePlatforms.length);
 
-  const showCustomAtsCard = categoryFilter === 'all' && !onlyConnected && !searchQuery.trim();
+  // const showCustomAtsCard = categoryFilter === 'all' && !onlyConnected && !searchQuery.trim();
 
   return (
     <div className="gp-animate-fade-up space-y-3.5">
@@ -148,6 +148,7 @@ export function PlatformSelectPage({
         </div>
 
         <div className="flex flex-wrap items-center gap-2">
+          {/* Temporarily commented out (Settings / Email outreach disabled)
           {emailConnected !== null && (
             <StatusChip
               status={emailConnected ? 'completed' : 'paused'}
@@ -155,6 +156,7 @@ export function PlatformSelectPage({
               label={emailConnected ? 'Email connected' : 'Email setup needed'}
             />
           )}
+          */}
           <button
             type="button"
             onClick={() => setAgentModalOpen(true)}
@@ -429,6 +431,7 @@ export function PlatformSelectPage({
             );
           })}
 
+          {/* Temporarily commented out (Outreach route disabled)
           {showCustomAtsCard && (
             <button
               type="button"
@@ -444,6 +447,7 @@ export function PlatformSelectPage({
               </span>
             </button>
           )}
+          */}
         </div>
       )}
 

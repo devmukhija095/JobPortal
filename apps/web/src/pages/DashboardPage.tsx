@@ -6,19 +6,19 @@ import {
   Copy,
   ExternalLink,
   Loader2,
-  Mail,
+  // Mail,
   MessageCircle,
   Phone,
-  Play,
+  // Play,
   Plus,
   RefreshCw,
   Search,
-  Send,
+  // Send,
   Trash2,
   UserCheck,
 } from 'lucide-react';
 import { useCallback, useEffect, useMemo, useRef, useState, type FormEvent } from 'react';
-import { Link, useNavigate, useSearchParams } from 'react-router-dom';
+import { Link, /* useNavigate, */ useSearchParams } from 'react-router-dom';
 import { api } from '../api/client';
 import { ApplicationDetailDrawer } from '../components/ApplicationDetailDrawer';
 import { GlassIcon, type GlassIconHue, type GlassIconKind } from '../components/GlassIcon';
@@ -147,7 +147,7 @@ export function DashboardPage({
   onNavigateProfile,
   onNavigatePlatform,
 }: DashboardPageProps) {
-  const navigate = useNavigate();
+  // const navigate = useNavigate();
   const mountedRef = useRef(true);
   useEffect(() => {
     mountedRef.current = true;
@@ -175,10 +175,11 @@ export function DashboardPage({
   const [copiedKey, setCopiedKey] = useState<string | null>(null);
   const [notice, setNotice] = useState<{ kind: 'success' | 'warning' | 'error'; text: string } | null>(null);
   const [showMoreMenu, setShowMoreMenu] = useState(false);
-  const [confirmRunOpen, setConfirmRunOpen] = useState(false);
+  // Temporarily commented out (Outreach / Gmail sending disabled)
+  // const [confirmRunOpen, setConfirmRunOpen] = useState(false);
 
   const [runningAction, setRunningAction] = useState<'scan' | 'apply' | 'full' | null>(null);
-  const [syncingReplies, setSyncingReplies] = useState(false);
+  // const [syncingReplies, setSyncingReplies] = useState(false);
 
   // Phone leads state
   const [phoneFilter, setPhoneFilter] = useState<'all' | PhoneLeadStatus>('all');
@@ -296,7 +297,7 @@ export function DashboardPage({
 
   const handleRun = async (action: 'scan' | 'apply' | 'full') => {
     setShowMoreMenu(false);
-    setConfirmRunOpen(false);
+    // setConfirmRunOpen(false);
     setRunningAction(action);
     setNotice(null);
     try {
@@ -332,6 +333,7 @@ export function DashboardPage({
     }
   };
 
+  /* Temporarily commented out (Gmail / Outreach sending & reply sync disabled)
   const handleSyncReplies = async () => {
     setShowMoreMenu(false);
     setSyncingReplies(true);
@@ -361,6 +363,7 @@ export function DashboardPage({
       setNotice({ kind: 'error', text: err instanceof Error ? err.message : 'Follow-up run failed.' });
     }
   };
+  */
 
   const handleAddManualPhone = async (e: FormEvent) => {
     e.preventDefault();
@@ -601,6 +604,7 @@ export function DashboardPage({
         },
       });
     }
+    /* Temporarily commented out (Outreach disabled)
     const drafts = kpis?.emailQueued ?? 0;
     if (drafts > 0) {
       items.push({
@@ -611,6 +615,7 @@ export function DashboardPage({
         onClick: () => navigate('/outreach'),
       });
     }
+    */
     const latestGate = summary?.reports[0]?.gateNotes?.[0];
     if (latestGate && items.length < 4) {
       items.push({
@@ -622,7 +627,7 @@ export function DashboardPage({
       });
     }
     return items.slice(0, 4);
-  }, [waitingJobs, kpis?.emailQueued, summary?.automation.siteBackoffs, summary?.reports, navigate, onNavigatePlatform, setActiveTab, siteName]);
+  }, [waitingJobs, summary?.automation.siteBackoffs, summary?.reports, onNavigatePlatform, setActiveTab, siteName]);
 
   const interviews = useMemo(
     () => (summary?.byDate ?? []).flatMap((b) => b.applications).filter((a) => a.replyCategory === 'interview_invite'),
@@ -653,15 +658,16 @@ export function DashboardPage({
   }
 
   const linkedInSaved = auto?.savedSessionPlatforms.includes('linkedin') ?? false;
-  const dailyLimit = Math.max(1, kpis?.dailyLimit ?? 20);
+  // Temporarily commented out (Gmail sending disabled)
+  // const dailyLimit = Math.max(1, kpis?.dailyLimit ?? 20);
   const sentToday = kpis?.sentToday ?? 0;
   const totalApplied = kpis?.totalApplied ?? 0;
   const repliedCount = kpis?.repliedCount ?? 0;
   const replyRate = totalApplied > 0 ? Math.round((repliedCount / totalApplied) * 100) : 0;
-  const emailQueued = kpis?.emailQueued ?? 0;
-  const emailApproved = kpis?.emailApproved ?? 0;
-  const emailDraft = kpis?.emailDraft ?? Math.max(0, emailQueued - emailApproved);
-  const autoSendEmail = auto?.sendMode === 'auto';
+  // const emailQueued = kpis?.emailQueued ?? 0;
+  // const emailApproved = kpis?.emailApproved ?? 0;
+  // const emailDraft = kpis?.emailDraft ?? Math.max(0, emailQueued - emailApproved);
+  // const autoSendEmail = auto?.sendMode === 'auto';
   const runJob = runJobs.find((j) => j.id === runJobId) ?? runJobs[0] ?? null;
   const nextInterview = upcoming[0]?.interviewAt;
   const tiles: DashboardTile[] = [
@@ -710,6 +716,7 @@ export function DashboardPage({
       note: `${kpis?.phoneLeadsNew ?? 0} new`,
       onClick: () => setActiveTab('phones'),
     },
+    /* Temporarily commented out (Outreach / Gmail sending disabled)
     {
       icon: 'mail',
       hue: 'coral',
@@ -728,6 +735,7 @@ export function DashboardPage({
       note: `Of ${dailyLimit} allowed`,
       onClick: () => setActiveTab('dates'),
     },
+    */
   ];
   const waitingCount = waitingItems.length;
 
@@ -750,16 +758,17 @@ export function DashboardPage({
             type="button"
             disabled={runningAction !== null}
             onClick={() => void handleRun('scan')}
-            className="ap-btn ap-btn-secondary"
+            className="ap-btn ap-btn-primary"
           >
             {runningAction === 'scan' ? (
-              <Loader2 className="h-3.5 w-3.5 animate-spin text-nav" />
+              <Loader2 className="h-3.5 w-3.5 animate-spin" />
             ) : (
-              <Search className="h-3.5 w-3.5 text-nav" />
+              <Search className="h-3.5 w-3.5" />
             )}
             <span>{runningAction === 'scan' ? 'Scanning...' : 'Scan jobs'}</span>
           </button>
 
+          {/* Temporarily commented out (Gmail sending / Run and apply disabled)
           <button
             type="button"
             disabled={runningAction !== null}
@@ -773,6 +782,7 @@ export function DashboardPage({
             )}
             <span>{runningAction === 'full' ? 'Running...' : 'Run and apply'}</span>
           </button>
+          */}
 
           <div className="relative">
             <button
@@ -788,6 +798,7 @@ export function DashboardPage({
               <>
                 <div className="fixed inset-0 z-20" onClick={() => setShowMoreMenu(false)} />
                 <div className="ap-menu absolute right-0 top-[46px] z-30 w-[210px] max-[860px]:left-0 max-[860px]:right-auto">
+                  {/* Temporarily commented out (Gmail sending / reply sync / follow-ups disabled)
                   <button
                     type="button"
                     disabled={syncingReplies}
@@ -811,6 +822,7 @@ export function DashboardPage({
                   >
                     <Mail className="h-3.5 w-3.5 text-muted" /> Send follow-ups
                   </button>
+                  */}
                   <button
                     type="button"
                     onClick={() => {
@@ -828,7 +840,7 @@ export function DashboardPage({
         </div>
       </header>
 
-      {/* Run and apply confirmation */}
+      {/* Temporarily commented out (Gmail sending / Run and apply confirmation disabled)
       {confirmRunOpen && (
         <div className="fixed inset-0 z-50 flex items-center justify-center p-4">
           <div className="absolute inset-0 ap-veil" onClick={() => setConfirmRunOpen(false)} />
@@ -888,6 +900,7 @@ export function DashboardPage({
           </div>
         </div>
       )}
+      */}
 
       {notice && (
         <div
@@ -916,6 +929,7 @@ export function DashboardPage({
         </div>
       )}
 
+      {/* Temporarily commented out (Settings disabled)
       {auto && auto.minMatchScore === 0 && (
         <div
           role="status"
@@ -929,8 +943,9 @@ export function DashboardPage({
           </Link>
         </div>
       )}
+      */}
 
-      {/* Setup Checklist (hidden once all 3 steps are done) */}
+      {/* Setup Checklist (hidden once all active steps are done) */}
       {auto && (
         <SetupChecklistBanner
           hasResume={auto.hasResume}
@@ -938,7 +953,7 @@ export function DashboardPage({
           smtpConfigured={auto.smtpConfigured}
           linkedInSessionSaved={linkedInSaved}
           onGoResume={onNavigateProfile}
-          onGoEmailSettings={() => navigate('/settings?tab=email')}
+          onGoEmailSettings={() => undefined}
           onGoLinkedIn={() => onNavigatePlatform('linkedin')}
         />
       )}
@@ -1231,7 +1246,7 @@ export function DashboardPage({
               </div>
             ) : (
               <div className="p-6 text-center text-xs text-muted">
-                No applications yet. Click <strong>Scan jobs</strong> or open <strong>Outreach</strong>.
+                No applications yet. Click <strong>Scan jobs</strong> to get started.
               </div>
             )}
           </div>
