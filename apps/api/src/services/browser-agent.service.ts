@@ -1213,7 +1213,25 @@ export function classifyAgentIntent(message: string, changedKeys: string[] = [])
   const lower = message.trim().toLowerCase();
   if (!lower) return { kind: 'help_or_chat' };
 
-  if (/^(continue|resume|done|solved|i\s*solved|logged\s*in|verified|proceed|go\s*ahead)\b/i.test(lower)) {
+  const wantsSearch =
+    /\b(search|find(?:\s+out)?|discover|fetch|look\s+for|get\s+jobs|show\s+openings|related\s+to\s+(?:my\s+)?profile|matching\s+(?:my\s+)?(?:jobs|roles|profile)|based\s+on\s+(?:my\s+)?profile|for\s+my\s+profile|profile\s+se\s+related|mere\s+profile|profile\s+ke\s+(?:hisab|according|basis)|dhoondh|dhundh)\b/i.test(
+      lower,
+    );
+  const wantsApply =
+    /\b(apply|applied|aply|submit|start\s+agent|run\s+agent|auto[\s-]?apply|click\s+apply|apply\s*(?:karo|kar\s*do|krdo|kardo))\b/i.test(
+      lower,
+    );
+  const wantsFill = /\b(fill|autofill|auto-fill|populate|complete\s+(?:the\s+)?form|upload\s+resume|attach\s+resume)\b/i.test(
+    lower,
+  );
+  const countMatch = lower.match(/\b([1-9]|1[0-9]|20)\s+(?:matching\s+)?jobs?\b/);
+  const maxJobs = countMatch ? Number(countMatch[1]) : undefined;
+
+  // Treat "logged in, now apply for jobs related to my profile" as a real task instead of just "continue".
+  if (
+    /^(continue|resume|done|solved|i\s*solved|logged\s*in|verified|proceed|go\s*ahead)\b/i.test(lower) &&
+    !(wantsSearch || wantsApply || wantsFill)
+  ) {
     return { kind: 'continue' };
   }
   if (/\b(save\s+session|save\s+login|remember\s+login|keep\s+cookies)\b/i.test(lower)) {
@@ -1251,17 +1269,6 @@ export function classifyAgentIntent(message: string, changedKeys: string[] = [])
     return { kind: 'click_target', query: namedClickMatch[1].trim() };
   }
 
-  const wantsSearch =
-    /\b(search|find(?:\s+out)?|discover|fetch|look\s+for|get\s+jobs|show\s+openings|related\s+to\s+(?:my\s+)?profile|matching\s+(?:jobs|roles|profile))\b/i.test(
-      lower,
-    );
-  const wantsApply = /\b(apply|submit|start\s+agent|run\s+agent|auto[\s-]?apply|click\s+apply)\b/i.test(lower);
-  const wantsFill = /\b(fill|autofill|auto-fill|populate|complete\s+(?:the\s+)?form|upload\s+resume|attach\s+resume)\b/i.test(
-    lower,
-  );
-  const countMatch = lower.match(/\b([1-9]|1[0-9]|20)\s+jobs?\b/);
-  const maxJobs = countMatch ? Number(countMatch[1]) : undefined;
-
   if (wantsSearch && wantsApply) {
     return { kind: 'find_and_apply', maxJobs };
   }
@@ -1287,9 +1294,13 @@ export function classifyAgentIntent(message: string, changedKeys: string[] = [])
 }
 
 function buildDefaultRequirements(profile: CandidateProfile): AgentRequirements {
+  const cleanHeadline =
+    profile.headline && profile.headline.trim().length <= 42 && !/[|@]/.test(profile.headline)
+      ? profile.headline.trim()
+      : '';
   const derivedRole =
     profile.preferredRoles[0] ||
-    profile.headline ||
+    cleanHeadline ||
     (profile.skills.length > 0 ? `${profile.skills.slice(0, 2).join(' ')} Developer` : '') ||
     'Software Engineer';
   return {
@@ -3873,8 +3884,24 @@ export class BrowserAgentService {
     if (intent.kind === 'find_and_apply') {
       await this.syncProfileIntoSession(session);
       const foundJobs = await this.runSearchJobs(session);
-      if (!session.pauseReason && !session.abortWork && foundJobs.length > 0) {
-        await this.runApplyCurrentOrQueued(session);
+      if (!session.pauseReason && !session.abortWork) {
+        if (foundJobs.length > 0) {
+          const batchLimit = Math.min(intent.maxJobs ?? session.requirements.maxJobsPerBatch ?? 5, 10);
+          const selectedIds = foundJobs.slice(0, batchLimit).map((j) => j.id);
+          await this.applyQueueJobs(user, platform, {
+            jobIds: selectedIds,
+            pauseBeforeSubmit: session.requirements.pauseBeforeSubmit,
+          });
+        } else {
+          const savedJobs = await this.store.listJobs(user, { platform, status: 'saved' });
+          if (savedJobs.length > 0) {
+            this.pushMessage(session, {
+              role: 'agent',
+              kind: 'text',
+              text: `I found ${savedJobs.length} job(s), saved them for your review because I'm not sure they fit your profile yet. Check them in the Job queue to approve and apply.`,
+            });
+          }
+        }
       }
       return this.toSnapshot(session, true);
     }
