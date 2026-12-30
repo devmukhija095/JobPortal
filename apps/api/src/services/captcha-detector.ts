@@ -67,6 +67,11 @@ const LOGIN_URL_PATTERNS = [
   /cutshort\.io\/login/i,
   /foundit\.in\/seeker\/login/i,
   /glassdoor\.[^/]+\/profile\/login/i,
+  /shine\.com\/myshine\/login/i,
+  /timesjobs\.com\/candidate\/login/i,
+  /dice\.com\/dashboard\/login/i,
+  /builtin\.com\/auth\/login/i,
+  /ziprecruiter\.com\/authn\/login/i,
   /\/account\/login/i,
   /\/signin/i,
 ];

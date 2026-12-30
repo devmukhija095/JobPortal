@@ -650,6 +650,245 @@ export const PLATFORM_REGISTRY: Record<PlatformName, PlatformAdapter> = {
       'button:has-text("Apply")',
     ],
   },
+
+  simplyhired: {
+    id: 'simplyhired',
+    name: 'SimplyHired',
+    domain: 'simplyhired.co.in',
+    category: 'job_board',
+    categoryLabel: 'Verified Job Portal',
+    tagline: 'Wide job aggregator across India & global employers with fast direct/Quick Apply links.',
+    outreachNote: 'Aggregates company career pages and direct employer postings in one searchable feed.',
+    baseUrl: 'https://www.simplyhired.co.in',
+    loginUrl: 'https://www.simplyhired.co.in',
+    sampleJobUrl: 'https://www.simplyhired.co.in/job/example',
+    supportsSearch: true,
+    supportsLogin: true,
+    buildSearchUrl: (query, location) => {
+      const params = new URLSearchParams();
+      if (query.trim()) params.set('q', query.trim());
+      if (location.trim()) params.set('l', location.trim());
+      const qs = params.toString();
+      return qs ? `https://www.simplyhired.co.in/search?${qs}` : 'https://www.simplyhired.co.in/';
+    },
+    buildFallbackSearchUrls: (query, location) => {
+      const params = new URLSearchParams();
+      if (query.trim()) params.set('q', query.trim());
+      if (location.trim()) params.set('l', location.trim());
+      const qs = params.toString();
+      return [qs ? `https://www.simplyhired.com/search?${qs}` : 'https://www.simplyhired.com/'];
+    },
+    extraction: {
+      cardSelectors: ['[data-testid="searchSerpJob"]', 'li:has(a[data-testid="searchSerpJobTitle"])', 'article'],
+      linkSelectors: ['a[data-testid="searchSerpJobTitle"]', 'a[href*="/job/"]'],
+      titleSelectors: ['a[data-testid="searchSerpJobTitle"]', 'h2', 'h3'],
+      companySelectors: ['span[data-testid="companyName"]', '[data-testid="companyName"]'],
+      locationSelectors: ['span[data-testid="searchSerpJobLocation"]', '[data-testid="searchSerpJobLocation"]'],
+      salarySelectors: ['p[data-testid="searchSerpJobSalaryConfirmed"]', '[data-testid="searchSerpJobSalary"]'],
+      recruiterSelectors: [],
+      fallbackHrefPattern: '/job/',
+    },
+    applyButtonSelectors: [
+      'a[data-testid="viewJobApplyButton"]',
+      'button[data-testid="viewJobApplyButton"]',
+      'button:has-text("Quick Apply")',
+      'a:has-text("Apply Now")',
+      'button:has-text("Apply")',
+    ],
+  },
+
+  shine: {
+    id: 'shine',
+    name: 'Shine',
+    domain: 'shine.com',
+    category: 'job_board',
+    categoryLabel: 'Verified Job Portal',
+    tagline: 'Major Indian job portal covering IT, engineering, product, and corporate roles.',
+    outreachNote: 'Large Indian recruiter database with direct one-click apply once signed in.',
+    baseUrl: 'https://www.shine.com/job-search/',
+    loginUrl: 'https://www.shine.com/myshine/login/',
+    sampleJobUrl: 'https://www.shine.com/jobs/example/12345',
+    supportsSearch: true,
+    supportsLogin: true,
+    buildSearchUrl: (query, location) => {
+      const slug = slugify(stripRoleLevel(query));
+      const loc = slugify(location);
+      if (slug && loc) return `https://www.shine.com/job-search/${slug}-jobs-in-${loc}`;
+      if (slug) return `https://www.shine.com/job-search/${slug}-jobs`;
+      if (loc) return `https://www.shine.com/job-search/jobs-in-${loc}`;
+      return 'https://www.shine.com/job-search/';
+    },
+    extraction: {
+      cardSelectors: ['div.jobCard', '[itemtype*="JobPosting"]', '.jobCard_jobCard__jjUmu', 'article'],
+      linkSelectors: ['h2 a[href]', 'a[href*="/jobs/"]'],
+      titleSelectors: ['h2 a', 'h2', 'strong a'],
+      companySelectors: ['.jobCard_jobCard_cName__mYnow', '[class*="cName" i]', '.recruiter-name'],
+      locationSelectors: ['.jobCard_locationIcon__zrWt2', '[class*="location" i]'],
+      salarySelectors: ['[class*="salary" i]'],
+      recruiterSelectors: [],
+      fallbackHrefPattern: '/jobs/',
+    },
+    applyButtonSelectors: [
+      'button:has-text("Apply")',
+      'a:has-text("Apply")',
+    ],
+  },
+
+  timesjobs: {
+    id: 'timesjobs',
+    name: 'TimesJobs',
+    domain: 'timesjobs.com',
+    category: 'job_board',
+    categoryLabel: 'Verified Job Portal',
+    tagline: 'Established Indian job board with corporate, fintech, and software openings.',
+    outreachNote: 'Wide coverage of mid-size and enterprise Indian hiring teams.',
+    baseUrl: 'https://www.timesjobs.com/job-search',
+    loginUrl: 'https://www.timesjobs.com/candidate/login.html',
+    sampleJobUrl: 'https://www.timesjobs.com/job-detail/example',
+    supportsSearch: true,
+    supportsLogin: true,
+    buildSearchUrl: (query, location) => {
+      const params = new URLSearchParams({
+        searchType: 'personalizedSearch',
+        from: 'submit',
+        txtKeywords: query.trim(),
+        txtLocation: location.trim(),
+      });
+      return `https://www.timesjobs.com/job-search?${params.toString()}`;
+    },
+    extraction: {
+      cardSelectors: ['li.clearfix.job-bx', '.job-bx', 'article'],
+      linkSelectors: ['h2 a[href]', 'a[href*="/job-detail/"]'],
+      titleSelectors: ['h2 a', 'h2', 'h3'],
+      companySelectors: ['h3.joblist-comp-name', '.joblist-comp-name'],
+      locationSelectors: ['ul.top-jd-dtl li span', '.srp-loc'],
+      salarySelectors: ['.srp-sal'],
+      recruiterSelectors: [],
+      fallbackHrefPattern: '/job-detail/',
+    },
+    applyButtonSelectors: [
+      'button:has-text("Apply")',
+      'a:has-text("Apply")',
+    ],
+  },
+
+  dice: {
+    id: 'dice',
+    name: 'Dice',
+    domain: 'dice.com',
+    category: 'job_board',
+    categoryLabel: 'Verified Job Portal',
+    tagline: 'Dedicated software, cloud, and tech engineering board with Easy Apply roles.',
+    outreachNote: 'Focuses strictly on technology hiring with salary ranges and remote filters.',
+    baseUrl: 'https://www.dice.com/jobs',
+    loginUrl: 'https://www.dice.com/dashboard/login',
+    sampleJobUrl: 'https://www.dice.com/job-detail/example',
+    supportsSearch: true,
+    supportsLogin: true,
+    buildSearchUrl: (query, location) => {
+      const params = new URLSearchParams();
+      if (query.trim()) params.set('q', query.trim());
+      if (location.trim()) params.set('location', location.trim());
+      const qs = params.toString();
+      return qs ? `https://www.dice.com/jobs?${qs}` : 'https://www.dice.com/jobs';
+    },
+    extraction: {
+      cardSelectors: ['[data-testid="job-card"]', '[data-id]:has(a[href*="/job-detail/"])', 'article'],
+      linkSelectors: ['a[data-testid="job-search-job-card-link"]', 'a[data-testid="job-search-job-detail-link"]', 'a[href*="/job-detail/"]'],
+      titleSelectors: ['a[data-testid="job-search-job-detail-link"]', 'h3', 'h2'],
+      companySelectors: ['a[href*="/company-profile/"]', '[data-testid="company-name"]', '.company'],
+      locationSelectors: ['[data-testid="search-result-location"]', '[class*="location" i]'],
+      salarySelectors: ['[data-testid="salary"]', '[class*="salary" i]'],
+      recruiterSelectors: [],
+      fallbackHrefPattern: '/job-detail/',
+    },
+    applyButtonSelectors: [
+      'apply-button-wc',
+      'button:has-text("Easy Apply")',
+      'button:has-text("Apply Now")',
+      'a:has-text("Apply Now")',
+    ],
+  },
+
+  builtin: {
+    id: 'builtin',
+    name: 'Built In',
+    domain: 'builtin.com',
+    category: 'job_board',
+    categoryLabel: 'Verified Job Portal',
+    tagline: 'Curated tech startups and product companies with direct company apply links.',
+    outreachNote: 'Links directly to verified engineering teams across global & remote tech hubs.',
+    baseUrl: 'https://builtin.com/jobs',
+    loginUrl: 'https://builtin.com/auth/login',
+    sampleJobUrl: 'https://builtin.com/job/example/12345',
+    supportsSearch: true,
+    supportsLogin: true,
+    buildSearchUrl: (query, location) => {
+      const params = new URLSearchParams();
+      if (query.trim()) params.set('search', query.trim());
+      const loc = location.trim();
+      if (/^remote$/i.test(loc)) {
+        const qs = params.toString();
+        return qs ? `https://builtin.com/jobs/remote?${qs}` : 'https://builtin.com/jobs/remote';
+      }
+      if (loc) params.set('city', loc);
+      const qs = params.toString();
+      return qs ? `https://builtin.com/jobs?${qs}` : 'https://builtin.com/jobs';
+    },
+    extraction: {
+      cardSelectors: ['[data-id="job-card"]', '.job-bounded-responsive', 'article'],
+      linkSelectors: ['a[data-id="job-card-title"]', 'a[href*="/job/"]'],
+      titleSelectors: ['a[data-id="job-card-title"]', 'h2', 'h3'],
+      companySelectors: ['[data-id="company-title"]', 'a[href*="/company/"]'],
+      locationSelectors: ['.job-bounded-responsive span', '[class*="location" i]'],
+      salarySelectors: ['[class*="salary" i]', '[class*="compensation" i]'],
+      recruiterSelectors: [],
+      fallbackHrefPattern: '/job/',
+    },
+    applyButtonSelectors: [
+      'a:has-text("Apply Now")',
+      'button:has-text("Apply Now")',
+      'a:has-text("Apply")',
+    ],
+  },
+
+  ziprecruiter: {
+    id: 'ziprecruiter',
+    name: 'ZipRecruiter',
+    domain: 'ziprecruiter.com',
+    category: 'job_board',
+    categoryLabel: 'Verified Job Portal',
+    tagline: 'Large US & remote job board featuring 1-Click Apply listings.',
+    outreachNote: 'Matches active roles quickly with direct employer application flows.',
+    baseUrl: 'https://www.ziprecruiter.com/jobs-search',
+    loginUrl: 'https://www.ziprecruiter.com/authn/login',
+    sampleJobUrl: 'https://www.ziprecruiter.com/jobs/example',
+    supportsSearch: true,
+    supportsLogin: true,
+    buildSearchUrl: (query, location) => {
+      const params = new URLSearchParams();
+      if (query.trim()) params.set('search', query.trim());
+      if (location.trim()) params.set('location', location.trim());
+      const qs = params.toString();
+      return qs ? `https://www.ziprecruiter.com/jobs-search?${qs}` : 'https://www.ziprecruiter.com/jobs-search';
+    },
+    extraction: {
+      cardSelectors: ['article.job_result', '[data-testid="job-card"]', 'article'],
+      linkSelectors: ['a.job_link', 'a[data-testid="job-title-link"]', 'a[href*="/jobs/"]'],
+      titleSelectors: ['h2', 'a.job_link', 'a[data-testid="job-title-link"]'],
+      companySelectors: ['[data-testid="job-card-company"]', 'a.company_name'],
+      locationSelectors: ['[data-testid="job-card-location"]', 'a.company_location'],
+      salarySelectors: ['[data-testid="job-card-salary"]'],
+      recruiterSelectors: [],
+      fallbackHrefPattern: '/jobs/',
+    },
+    applyButtonSelectors: [
+      'button:has-text("1-Click Apply")',
+      'button:has-text("Quick Apply")',
+      'a:has-text("Apply Now")',
+      'button:has-text("Apply")',
+    ],
+  },
 };
 
 export const ALL_PLATFORM_ADAPTERS: PlatformAdapter[] = Object.values(PLATFORM_REGISTRY);

@@ -15,7 +15,7 @@ import { PlatformBadge } from '../components/PlatformBadge';
 import type { AgentConfigView, PlatformCategory, PlatformName, PlatformSummary } from '../types';
 import { StatusChip } from '../ui/StatusChip';
 
-const CORE_PLATFORMS = new Set<PlatformName>(['company_ats', 'linkedin', 'naukri', 'indeed']);
+const CORE_PLATFORMS = new Set<PlatformName>(['company_ats', 'linkedin', 'naukri', 'indeed', 'simplyhired']);
 
 interface PlatformSelectPageProps {
   platforms: PlatformSummary[];
