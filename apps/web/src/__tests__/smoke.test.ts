@@ -14,6 +14,12 @@ const SUPPORTED_PLATFORMS: PlatformName[] = [
   'weekday',
   'naukri',
   'indeed',
+  'simplyhired',
+  'shine',
+  'timesjobs',
+  'dice',
+  'builtin',
+  'ziprecruiter',
   'iimjobs',
   'internshala',
   'foundit',
@@ -24,7 +30,7 @@ const SUPPORTED_PLATFORMS: PlatformName[] = [
 const HUMAN_PAUSE_STATUSES: JobStatus[] = ['waiting_captcha', 'waiting_login', 'waiting_review'];
 
 test('supported platforms, human pause statuses, and ApplyPilot UI components exist', () => {
-  assert.equal(SUPPORTED_PLATFORMS.length, 14);
+  assert.equal(SUPPORTED_PLATFORMS.length, 20);
   assert.equal(HUMAN_PAUSE_STATUSES.includes('waiting_captcha'), true);
 
   const srcRoot = path.resolve(import.meta.dirname, '..');

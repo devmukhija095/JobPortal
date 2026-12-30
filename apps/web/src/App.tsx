@@ -13,12 +13,13 @@ import { api, ApiError, getStoredSession, setStoredSession } from './api/client'
 import { SplashScreen } from './components/SplashScreen';
 import { StepHeader, type AppStep } from './components/StepHeader';
 import { DashboardPage } from './pages/DashboardPage';
-import { EmailOutreachPage } from './pages/EmailOutreachPage';
+// Temporarily commented out (Settings & Outreach / Gmail sending disabled)
+// import { EmailOutreachPage } from './pages/EmailOutreachPage';
 import { LoginPage } from './pages/LoginPage';
 import { PlatformAgentStudioPage } from './pages/PlatformAgentStudioPage';
 import { PlatformSelectPage } from './pages/PlatformSelectPage';
 import { ProfilePage } from './pages/ProfilePage';
-import { SettingsPage } from './pages/SettingsPage';
+// import { SettingsPage } from './pages/SettingsPage';
 import { WorkspacePage } from './pages/WorkspacePage';
 import type {
   AgentSessionSnapshot,
@@ -38,6 +39,12 @@ const KNOWN_PLATFORMS: PlatformName[] = [
   'weekday',
   'naukri',
   'indeed',
+  'simplyhired',
+  'shine',
+  'timesjobs',
+  'dice',
+  'builtin',
+  'ziprecruiter',
   'iimjobs',
   'internshala',
   'foundit',
@@ -546,6 +553,7 @@ export function App() {
                   />
                 }
               />
+              {/* Temporarily commented out (Settings & Outreach / Gmail sending disabled)
               <Route
                 path="/settings"
                 element={<SettingsPage platforms={platforms} profile={profile} />}
@@ -560,6 +568,7 @@ export function App() {
                   />
                 }
               />
+              */}
               <Route path="*" element={<Navigate to={defaultSignedInRoute} replace />} />
             </Routes>
           )}
