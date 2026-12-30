@@ -36,6 +36,7 @@ import {
   DEFAULT_FOLLOW_UP_TEMPLATE,
   DEFAULT_OUTREACH_BODY,
   DEFAULT_OUTREACH_SUBJECT,
+  agentKeyFor,
   decryptSecret,
   defaultEmailOutreachSettingsView,
   defaultProfile,
@@ -1119,7 +1120,7 @@ export class PostgresStoreService {
       provider: normalizeAgentProvider(row.provider),
       model: String(row.model ?? ''),
       baseUrl: String(row.base_url ?? ''),
-      apiKey: decryptSecret(String(row.encrypted_api_key ?? '')),
+      apiKey: agentKeyFor(row.provider, String(row.encrypted_api_key ?? '')),
     };
   }
 

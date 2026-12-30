@@ -164,7 +164,9 @@ export function PlatformSelectPage({
             <span>
               AI engine:{' '}
               {agentConfig?.provider && agentConfig.provider !== 'builtin'
-                ? agentConfig.provider.toUpperCase()
+                ? agentConfig.provider === 'claude_code'
+                  ? 'My Claude plan'
+                  : agentConfig.provider.toUpperCase()
                 : 'Built-in'}
             </span>
           </button>

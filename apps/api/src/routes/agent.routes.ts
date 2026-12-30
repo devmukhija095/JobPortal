@@ -1,4 +1,6 @@
-import type { FastifyInstance } from 'fastify';
+import { claudeCodeStatus, NOT_INSTALLED, NOT_SIGNED_IN } from '../agent/claude-code-loop.js';
+import { claimClaudePlan, claudePlanOwner, isFromThisComputer, releaseClaudePlan } from '../agent/claude-plan-owner.js';
+import type { FastifyInstance, FastifyRequest } from 'fastify';
 import { z } from 'zod';
 import { createAuthGuard, extractBearerToken } from '../middleware/auth.middleware.js';
 import {
@@ -89,9 +91,18 @@ export function registerAgentRoutes(
     return { runs: agent.getActiveRuns(req.authUser!.id) };
   });
 
+  /** The Claude plan of this computer: offered only to its owner, and only in a browser on this computer. */
+  const claudePlanFor = async (req: FastifyRequest, fresh = false) => {
+    const owner = await claudePlanOwner(store.dataDir);
+    if (!isFromThisComputer(req) || (owner && owner !== req.authUser!.id)) {
+      return { available: false, installed: false, signedIn: false, usesKey: false };
+    }
+    return { available: true, ...(await claudeCodeStatus(fresh)) };
+  };
+
   app.get('/api/agent/config', { preHandler: [requireAuth] }, async (req) => {
-    const config = await store.getAgentConfigView(req.authUser!.id);
-    return { config, providers: AGENT_PROVIDER_CATALOG };
+    const [config, claudePlan] = await Promise.all([store.getAgentConfigView(req.authUser!.id), claudePlanFor(req)]);
+    return { config, providers: AGENT_PROVIDER_CATALOG, claudePlan };
   });
 
   app.put('/api/agent/config', { preHandler: [requireAuth] }, async (req, reply) => {
@@ -99,7 +110,17 @@ export function registerAgentRoutes(
     if (!parsed.success) {
       return reply.code(400).send({ error: 'Invalid agent provider configuration.' });
     }
-    const config = await store.saveAgentConfig(req.authUser!.id, parsed.data);
+    const userId = req.authUser!.id;
+    if (parsed.data.provider === 'claude_code') {
+      if (!isFromThisComputer(req) || !(await claimClaudePlan(store.dataDir, userId))) {
+        return reply.code(403).send({
+          error: 'The Claude plan can only be used by its owner, in ApplyPilot on their own computer.',
+        });
+      }
+    } else {
+      await releaseClaudePlan(store.dataDir, userId);
+    }
+    const config = await store.saveAgentConfig(userId, parsed.data);
     await agent.syncConfigForUser(req.authUser!.id);
     return { config, providers: AGENT_PROVIDER_CATALOG };
   });
@@ -131,6 +152,20 @@ export function registerAgentRoutes(
     const parsed = UpdateAgentConfigSchema.safeParse(req.body ?? {});
     if (!parsed.success) {
       return reply.code(400).send({ error: 'Invalid agent test configuration.' });
+    }
+    if (parsed.data.provider === 'claude_code') {
+      const plan = await claudePlanFor(req, true);
+      const ok = plan.installed && plan.signedIn;
+      const message = !plan.available
+        ? 'The Claude plan can only be used by its owner, in ApplyPilot on their own computer.'
+        : !plan.installed
+          ? NOT_INSTALLED
+          : !plan.signedIn
+            ? NOT_SIGNED_IN
+            : plan.usesKey
+              ? 'Claude Code is signed in with an API key. Every use costs money there. To use your plan, sign in with your Claude account instead.'
+              : 'Your Claude plan is signed in. Press "Save & activate", then write to the agent.';
+      return { ok, provider: 'claude_code', model: parsed.data.model || 'opus', latencyMs: 0, message };
     }
     const saved = await store.getDecryptedAgentConfig(req.authUser!.id);
     const effectiveKey = parsed.data.apiKey?.trim() || (parsed.data.provider === saved.provider ? saved.apiKey : '');

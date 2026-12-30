@@ -43,6 +43,7 @@ import {
   DEFAULT_FOLLOW_UP_TEMPLATE,
   DEFAULT_OUTREACH_BODY,
   DEFAULT_OUTREACH_SUBJECT,
+  agentKeyFor,
   decryptSecret,
   defaultEmailOutreachSettingsView,
   defaultProfile,
@@ -1225,7 +1226,7 @@ export class DataStoreService {
         provider: normalizeAgentProvider(data.provider),
         model: String(data.model ?? ''),
         baseUrl: String(data.base_url ?? ''),
-        apiKey: decryptSecret(String(data.encrypted_api_key ?? '')),
+        apiKey: agentKeyFor(data.provider, String(data.encrypted_api_key ?? '')),
       };
     }
 
@@ -1238,7 +1239,7 @@ export class DataStoreService {
       provider: found.provider,
       model: found.model,
       baseUrl: found.baseUrl,
-      apiKey: decryptSecret(found.encryptedApiKey),
+      apiKey: agentKeyFor(found.provider, found.encryptedApiKey),
     };
   }
 

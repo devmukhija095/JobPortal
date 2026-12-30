@@ -50,6 +50,11 @@ export interface BrowserHost<C extends PageControl = PageControl> {
   facts: (control: C) => AnswerFacts;
   /** Details that must never end up in a web address. */
   privateValues: string[];
+  /** The text of the user's resume. */
+  resumeText?: () => string;
+  listSites?: () => Promise<string>;
+  startOnSite?: (site: string, task: string) => Promise<string>;
+  checkSites?: (seconds: number) => Promise<string>;
   setPlan: (steps: PlanStepInput[]) => void;
   note: (text: string, detail?: string) => void;
   isPaused: () => boolean;
@@ -91,6 +96,13 @@ const SCHEMAS = {
   go_back: z.object({}),
   wait: z.object({ seconds: z.number().min(0.5).max(8) }),
   search_jobs: z.object({ role: z.string().max(120), location: z.string().max(120) }),
+  read_resume: z.object({}),
+  list_sites: z.object({}),
+  start_on_site: z.object({
+    site: z.string().max(40).describe('The id of the site from list_sites'),
+    task: z.string().max(1500).describe('The whole task in plain words, with every wish of the user that matters for it'),
+  }),
+  check_sites: z.object({ wait_seconds: z.number().min(0).max(45).optional() }),
   ask_user: z.object({
     question: z.string().max(600).describe('One message with everything you need, in plain words'),
     elements: z.array(z.number().int()).max(20).optional().describe('The fields on the page this is about'),
@@ -123,6 +135,12 @@ const DESCRIPTIONS: Record<ToolName, string> = {
   go_back: 'Goes back one page.',
   wait: 'Waits while the page is loading.',
   search_jobs: 'Searches this job site and saves the jobs it finds to the list of the user.',
+  read_resume: "Reads the text of the user's resume: work history, projects, education, skills.",
+  list_sites: 'Lists the job sites of the user with their ids, and whether the user signed in there before.',
+  start_on_site:
+    'Gives a task to a helper that works on another job site in its own browser. You go on at once. Two helpers can work at the same time.',
+  check_sites:
+    'Says how the helpers on other sites are doing: working, waiting for the user, or ended with a result. It waits until one of them changes, or the time is over.',
   ask_user:
     'Stops and asks the user. Use it for missing facts, signing in, codes, robot checks, and choices that are theirs. You continue when they answer.',
   finish: 'Ends the task with a short report. Call it once, when the task is done or cannot be done.',
@@ -401,6 +419,18 @@ export function createBrowserTools<C extends PageControl>(host: BrowserHost<C>):
       const found = list.length > 0 ? `<page_content>\n${clean(list.join('\n'), 6000)}\n</page_content>` : 'No jobs could be read from the results.';
       return after(`Saved ${jobs.length} jobs.\n${found}`);
     },
+
+    read_resume: async () => ({ content: host.resumeText?.() || 'There is no resume text. Ask the user to upload a resume in ApplyPilot.' }),
+
+    list_sites: async () => ({ content: (await host.listSites?.()) ?? 'Other sites cannot be used here.' }),
+
+    start_on_site: async ({ site, task }) => {
+      const content = (await host.startOnSite?.(site, task)) ?? 'Not started: other sites cannot be used here.';
+      if (content.startsWith('Started')) host.note(`Started on ${site}`, task);
+      return { content, isError: !content.startsWith('Started') };
+    },
+
+    check_sites: async ({ wait_seconds }) => ({ content: (await host.checkSites?.(wait_seconds ?? 30)) ?? 'Other sites cannot be used here.' }),
 
     ask_user: async ({ question, elements }) => {
       const page = await current();

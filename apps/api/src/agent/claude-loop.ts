@@ -9,6 +9,10 @@ export interface ClaudeConversation {
   messages: Message[];
   /** Size of the last request. A new conversation is started when this gets large. */
   contextTokens: number;
+  /** The saved conversation of the Claude Code program, when the agent runs through it. */
+  sessionId?: string;
+  /** Ends when that program has finished writing the previous turn. */
+  settling?: Promise<void>;
 }
 
 export interface ToolOutcome {

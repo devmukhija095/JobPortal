@@ -1,7 +1,12 @@
 import { CheckCircle2, Eye, EyeOff, KeyRound, ShieldCheck, Sparkles, Trash2, X } from 'lucide-react';
 import { useEffect, useState } from 'react';
 import { api } from '../api/client';
-import type { AgentConfigView, AgentProviderId, AgentProviderMeta } from '../types';
+import type { AgentConfigView, AgentProviderId, AgentProviderMeta, ClaudePlanStatus } from '../types';
+
+const PLAN_STEPS = [
+  { title: 'Install Claude Code', command: 'irm https://claude.ai/install.ps1 | iex', done: (p: ClaudePlanStatus) => p.installed },
+  { title: 'Sign in with your Claude account', command: '& "$HOME\\.local\\bin\\claude.exe" auth login --claudeai', done: (p: ClaudePlanStatus) => p.signedIn },
+];
 
 interface AgentConfigModalProps {
   open: boolean;
@@ -46,6 +51,7 @@ function normalizeProviderId(id: AgentProviderId): AgentProviderId {
 export function AgentConfigModal({ open, onClose, onSaved }: AgentConfigModalProps) {
   const [providers, setProviders] = useState<AgentProviderMeta[]>(DEFAULT_PROVIDERS);
   const [config, setConfig] = useState<AgentConfigView | null>(null);
+  const [plan, setPlan] = useState<ClaudePlanStatus | null>(null);
   const [provider, setProvider] = useState<AgentProviderId>('builtin');
   const [model, setModel] = useState('');
   const [baseUrl, setBaseUrl] = useState('');
@@ -66,7 +72,9 @@ export function AgentConfigModal({ open, onClose, onSaved }: AgentConfigModalPro
       .agentGetConfig()
       .then((res) => {
         const normalized = normalizeProviderId(res.config.provider);
-        setProviders(res.providers);
+        const own = res.claudePlan?.available ? res.claudePlan : null;
+        setPlan(own);
+        setProviders(res.providers.filter((p) => p.id !== 'claude_code' || own || normalized === 'claude_code'));
         setConfig(res.config);
         setProvider(normalized);
         setModel(res.config.model || res.providers.find((p) => p.id === normalized)?.defaultModel || '');
@@ -107,6 +115,7 @@ export function AgentConfigModal({ open, onClose, onSaved }: AgentConfigModalPro
         apiKey: apiKey.trim() || undefined,
       });
       setTestResult({ ok: res.ok, message: res.message });
+      if (provider === 'claude_code') setPlan((await api.agentGetConfig()).claudePlan ?? null);
     } catch (err) {
       setTestResult({
         ok: false,
@@ -160,9 +169,9 @@ export function AgentConfigModal({ open, onClose, onSaved }: AgentConfigModalPro
               <KeyRound className="h-4 w-4 text-link" />
             </span>
             <div>
-              <h2 className="text-base font-semibold">AI engine &amp; API key</h2>
+              <h2 className="text-base font-semibold">AI engine</h2>
               <p className="text-xs text-muted">
-                Use the built-in engine, Anthropic Claude, or any OpenAI-compatible endpoint.
+                Choose how the agent thinks: your own Claude plan, the built-in rules, or an API key.
               </p>
             </div>
           </div>
@@ -185,7 +194,7 @@ export function AgentConfigModal({ open, onClose, onSaved }: AgentConfigModalPro
 
           <div>
             <div className="mb-2 text-xs font-semibold text-nav">1. Select engine</div>
-            <div className="grid gap-2 sm:grid-cols-2 lg:grid-cols-3">
+            <div className="grid gap-2 sm:grid-cols-2">
               {providers.map((item) => {
                 const active = item.id === provider;
                 return (
@@ -224,6 +233,39 @@ export function AgentConfigModal({ open, onClose, onSaved }: AgentConfigModalPro
                 )}
               </div>
 
+              {provider === 'claude_code' && (
+                <div className="space-y-2.5 text-sm">
+                  {plan?.signedIn ? (
+                    <p className="rounded-[14px] bg-ok px-3 py-2 font-medium text-ok-ink">
+                      {plan.usesKey ? 'Signed in with an API key: every use costs money there.' : 'Signed in. No key and no extra bill.'}
+                    </p>
+                  ) : (
+                    <>
+                      <p className="text-nav">
+                        Do this once on this computer. Open PowerShell, run each line, then press Test connection.
+                      </p>
+                      <ol className="space-y-2">
+                        {PLAN_STEPS.map((step, i) => (
+                          <li key={step.command} className="rounded-[14px] border border-line bg-white p-2.5">
+                            <div className="flex items-center justify-between gap-2">
+                              <span className="font-semibold text-ink">
+                                {i + 1}. {step.title}
+                              </span>
+                              {plan && step.done(plan) && <CheckCircle2 aria-label="Done" className="h-4 w-4 shrink-0 text-ok-ink" />}
+                            </div>
+                            <code className="mt-1 block select-all break-all rounded-[10px] bg-well px-2 py-1.5">{step.command}</code>
+                          </li>
+                        ))}
+                      </ol>
+                    </>
+                  )}
+                  <p className="text-muted">
+                    Needs a paid Claude plan. The agent uses the limits of that plan, and only you can use it. Pages it works on
+                    and your profile are sent to Claude.
+                  </p>
+                </div>
+              )}
+
               <div className="grid gap-3 sm:grid-cols-2">
                 <div>
                   <label htmlFor="agent-cfg-model" className="mb-1 block text-xs font-semibold text-nav">
@@ -239,7 +281,7 @@ export function AgentConfigModal({ open, onClose, onSaved }: AgentConfigModalPro
                   />
                 </div>
 
-                <div>
+                {provider !== 'claude_code' && <div>
                   <label htmlFor="agent-cfg-url" className="mb-1 block text-xs font-semibold text-nav">
                     API base URL {selectedMeta.id === 'builtin' ? '(N/A)' : ''}
                   </label>
@@ -252,7 +294,7 @@ export function AgentConfigModal({ open, onClose, onSaved }: AgentConfigModalPro
                     placeholder={selectedMeta.defaultBaseUrl || 'Built-in'}
                     className="ap-field disabled:bg-soft disabled:text-muted"
                   />
-                </div>
+                </div>}
               </div>
 
               {selectedMeta.requiresKey && (
@@ -288,7 +330,9 @@ export function AgentConfigModal({ open, onClose, onSaved }: AgentConfigModalPro
               <div className="flex items-center gap-2 text-xs text-muted">
                 <ShieldCheck className="h-3.5 w-3.5 shrink-0 text-nav" />
                 <span>
-                  Keys are AES-256-GCM encrypted at rest and never returned in full. CAPTCHA and review pauses always stay active.
+                  {provider === 'claude_code'
+                    ? 'ApplyPilot never sees your Claude sign-in. Robot checks, saving and sending still wait for you.'
+                    : 'Keys are AES-256-GCM encrypted at rest and never returned in full. CAPTCHA and review pauses always stay active.'}
                 </span>
               </div>
             </div>

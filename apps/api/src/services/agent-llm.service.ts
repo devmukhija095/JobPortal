@@ -12,6 +12,15 @@ export const AGENT_PROVIDER_CATALOG: AgentProviderMeta[] = [
     description: 'Zero-latency deterministic DOM & profile automation engine built into ApplyPilot.',
   },
   {
+    id: 'claude_code',
+    name: 'My Claude plan (no key)',
+    defaultModel: 'opus',
+    defaultBaseUrl: '',
+    requiresKey: false,
+    keyHint: 'No API key required',
+    description: 'Thinks with your own Claude plan. Runs Claude Code on this computer.',
+  },
+  {
     id: 'claude',
     name: 'Anthropic Claude',
     defaultModel: 'claude-sonnet-5-6',

@@ -29,10 +29,13 @@ import {
 import { refuseAnswer, SECRET_FIELD_RE, type AnswerFacts } from '../agent/answer-guard.js';
 import { classifyQuestion, cleanQuestionLabel, stripSelectOptionText } from '../agent/question-match.js';
 import { createBrowserTools, type BrowserHost, type PageScan, type PlanStepInput } from '../agent/browser-tools.js';
-import { runClaudeLoop, type ClaudeConversation } from '../agent/claude-loop.js';
+import { runClaudeLoop, type ClaudeConversation, type ClaudeLoopEnd } from '../agent/claude-loop.js';
+import { runClaudeCodeLoop } from '../agent/claude-code-loop.js';
+import { claudePlanOwner } from '../agent/claude-plan-owner.js';
+import { extractResumeTextAndLinks } from './resume-parser.service.js';
 import { clearSiteBackoff } from './site-backoff.service.js';
 import { buildOpening, CLAUDE_AGENT_SYSTEM } from '../agent/prompt.js';
-import { answerFromPage, isProfilePage, isProfileSave, splitSteps, understandTask, type BuiltInTask, type PageIdentity } from '../agent/built-in-brain.js';
+import { answerFromPage, isProfilePage, isProfileSave, saysSave, splitSteps, understandTask, type BuiltInTask, type PageIdentity } from '../agent/built-in-brain.js';
 import {
   applySiteProfile,
   planSiteProfile,
@@ -350,7 +353,17 @@ interface ClaudeSessionState {
   replies: string[];
   /** The agent pressed the button that sends the application. */
   pressedSend: boolean;
+  /** Work the agent started on other job sites from this chat. */
+  sites: Map<PlatformName, string>;
+  /** This run was started from the chat of another site, so it starts no more of them. */
+  delegated: boolean;
 }
+
+/** Browsers that may work for one chat at the same time, next to its own. */
+const MAX_OTHER_SITES = 2;
+
+const SAVE_YES_RE = /^(?:yes|yeah|yep|ok(?:ay)?|sure|go\s*ahead|do\s+it|save|haan?)\b/i;
+const SAVE_NO_RE = /^(?:no|nope|cancel|stop|don'?t|leave|not\s+now|nahi)\b/i;
 
 interface ClaudeTaskResult {
   kind: 'finished' | 'answered' | 'paused' | 'stopped' | 'failed';
@@ -413,6 +426,10 @@ interface ManagedSession {
   parallelWorkers?: Map<string, ParallelWorkerRecord>;
   trace?: AgentTraceEntry[];
   claude?: ClaudeSessionState;
+  /** Changes on the site that wait for the user's yes. The yes counts once, and only for exactly these values. */
+  saveAsk?: { values: string; approved: boolean };
+  /** What fields showed when the agent first saw them, to show the user what would change. */
+  firstValues?: Map<string, string>;
   /** A task of the built-in agent that waits for the user, and the steps that come after it. */
   builtIn?: {
     waiting: 'yes' | 'gate';
@@ -1555,13 +1572,25 @@ export class BrowserAgentService {
     return this.channelSubscriberCounts.get(key) ?? 0;
   }
 
+  /** Work in progress, or a task that waits for the user. Such a browser stays open when nobody watches it. */
+  private hasOpenWork(session: ManagedSession): boolean {
+    return (
+      session.status === 'working' ||
+      this.isClaudeWorking(session) ||
+      Boolean(session.pauseReason && session.claude?.waiting) ||
+      [...(session.claude?.sites.keys() ?? [])].some((site) => {
+        const other = this.sessions.get(this.sessionKey(session.user.id, site));
+        return Boolean(other && this.isClaudeWorking(other));
+      })
+    );
+  }
+
   private async evictIdleUserSessions(userId: string, keepKey: string): Promise<void> {
     for (const [key, sess] of this.sessions.entries()) {
       if (key === keepKey || sess.user.id !== userId) continue;
       if (sess.isBackgroundWorker) continue;
       const isBusy =
-        sess.status === 'working' ||
-        Boolean(sess.batchQueue && sess.batchQueue.completed < sess.batchQueue.total);
+        this.hasOpenWork(sess) || Boolean(sess.batchQueue && sess.batchQueue.completed < sess.batchQueue.total);
       if (!isBusy && this.getSubscriberCount(key) === 0) {
         await this.closeSession(userId, sess.platform).catch(() => undefined);
       }
@@ -1618,7 +1647,7 @@ export class BrowserAgentService {
       // Single actions set "ready" when they end; for the user the agent works until its task ends.
       status: session.status === 'ready' && this.isClaudeWorking(session) ? 'working' : session.status,
       awaitingAnswer: Boolean(session.pauseReason) && session.claude?.waiting === 'question',
-      awaitingSave: session.pauseReason === 'review' && session.builtIn?.waiting === 'yes',
+      awaitingSave: session.pauseReason === 'review' && (session.builtIn?.waiting === 'yes' || this.waitsForSave(session)),
       currentUrl: session.currentUrl,
       pageTitle: session.pageTitle,
       canGoBack: session.historyBackStack.length > 0,
@@ -1784,6 +1813,10 @@ export class BrowserAgentService {
     if (this.getSubscriberCount(session.key) > 0) return;
     session.idleTimer = setTimeout(() => {
       if (this.getSubscriberCount(session.key) === 0) {
+        if (this.hasOpenWork(session)) {
+          this.scheduleIdleCleanup(session);
+          return;
+        }
         void this.closeSession(session.user.id, session.platform);
       }
     }, 90 * 1000);
@@ -3243,7 +3276,7 @@ export class BrowserAgentService {
 
     const previousReason = session.pauseReason;
 
-    if (previousReason === 'review' && session.builtIn?.waiting === 'yes') {
+    if (previousReason === 'review' && (session.builtIn?.waiting === 'yes' || this.waitsForSave(session))) {
       // "Continue" also belongs to older messages in the chat, so it is no yes to saving.
       this.pushMessage(session, { role: 'agent', kind: 'text', text: 'Shall I save the changes to your profile? Please say "yes" or "no".' });
       return this.toSnapshot(session, true);
@@ -3586,6 +3619,11 @@ export class BrowserAgentService {
     session.builtIn = undefined;
     session.queueRunEpoch += 1;
     this.stopClaude(session);
+    session.saveAsk = undefined;
+    for (const site of session.claude?.sites.keys() ?? []) {
+      const other = this.sessions.get(this.sessionKey(user.id, site));
+      if (other?.claude?.delegated && this.isClaudeWorking(other)) await this.stopAgentWork(user, site);
+    }
     if (session.parallelWorkers) {
       for (const rec of session.parallelWorkers.values()) {
         rec.workerSession.abortWork = true;
@@ -3683,6 +3721,26 @@ export class BrowserAgentService {
     }
 
     const queuedJob = this.activeQueueRecord(session);
+    if (this.waitsForSave(session)) {
+      const yes = SAVE_YES_RE.test(message) && !/\b(?:not|don'?t|but|except|only)\b/i.test(message);
+      session.saveAsk = yes ? { ...session.saveAsk!, approved: true } : undefined;
+      session.pauseReason = null;
+      session.pauseMessage = null;
+      session.status = 'ready';
+      session.filledReview = undefined;
+      const cfg = await this.store.getDecryptedAgentConfig(user.id);
+      if (this.usesClaude(cfg)) {
+        const told = yes
+          ? 'The user looked at the changes and said yes. Press the same save button again now, without changing any field.'
+          : SAVE_NO_RE.test(message)
+            ? `The user does not want these changes saved. They wrote: "${message}". Save nothing here.`
+            : `Nothing was saved, because the user wants something else first: ${message}`;
+        if (session.claude) session.claude.replies = [];
+        if (queuedJob) this.resumeQueueJob(session, queuedJob, told);
+        else this.startClaudeChat(session, cfg, told);
+        return this.toSnapshot(session, true);
+      }
+    }
     const isAnswer = session.claude?.waiting === 'question';
     if ((isAnswer || queuedJob) && classifyAgentIntent(message).kind !== 'continue') {
       const cfg = await this.store.getDecryptedAgentConfig(user.id);
@@ -4284,7 +4342,119 @@ export class BrowserAgentService {
   }
 
   private usesClaude(cfg: AgentProviderConfig): boolean {
-    return cfg.provider === 'claude' && Boolean(cfg.apiKey);
+    return cfg.provider === 'claude_code' || (cfg.provider === 'claude' && Boolean(cfg.apiKey));
+  }
+
+  /** One application after the other with the user's own Claude plan, as its limits are made for one person. */
+  private parallelJobs(session: ManagedSession): number {
+    return session.activeProvider === 'claude_code' ? 1 : env.MAX_PARALLEL_JOBS;
+  }
+
+  private waitsForSave(session: ManagedSession): boolean {
+    return Boolean(session.saveAsk && !session.saveAsk.approved);
+  }
+
+  /** Everything that is filled in on the page, to notice any change after the user said yes. */
+  private async readFormValues(page: Page): Promise<string> {
+    const parts = await Promise.all(
+      page.frames().slice(0, 15).map((frame) =>
+        withTimeout(
+          frame.evaluate(() => {
+            const out: string[] = [];
+            const roots: Array<Document | ShadowRoot> = [document];
+            while (roots.length > 0) {
+              for (const el of Array.from(roots.pop()!.querySelectorAll('*'))) {
+                if (el.shadowRoot) roots.push(el.shadowRoot);
+                if (el instanceof HTMLInputElement) {
+                  if (['hidden', 'password', 'submit', 'button'].includes(el.type)) continue;
+                  out.push(`${el.name}=${el.type === 'checkbox' || el.type === 'radio' ? String(el.checked) : el.value}`);
+                } else if (el instanceof HTMLTextAreaElement || el instanceof HTMLSelectElement) {
+                  out.push(`${el.name}=${el.value}`);
+                } else if (el instanceof HTMLElement && el.getAttribute('contenteditable') === 'true') {
+                  out.push(el.innerText);
+                } else if (el.hasAttribute('aria-checked')) {
+                  out.push(String(el.getAttribute('aria-checked')));
+                }
+              }
+            }
+            return out.join('\n');
+          }),
+          3000,
+        ).catch(() => 'unreadable'),
+      ),
+    );
+    return parts.join('\n--\n');
+  }
+
+  /**
+   * Saving on a job site changes the user's account, so it needs their yes. Returns true when the click has to wait.
+   */
+  private async asksBeforeSave(
+    session: ManagedSession,
+    control: AgentDomControl,
+    controls: AgentDomControl[],
+    badge: string,
+  ): Promise<boolean> {
+    if (!session.page || !saysSave(control)) return false;
+    const fields = controls.filter(
+      (c) => ['input', 'textarea', 'select'].includes(c.tag) && !['submit', 'button', 'hidden'].includes(c.type) && !c.inSearchOrNavChrome,
+    );
+    if (!isProfileSave(control, await this.identifyPage(session.page)) && (fields.length === 0 || hasRealApplicationForm(controls))) {
+      return false;
+    }
+    const values = await this.readFormValues(session.page);
+    const ask = session.saveAsk;
+    session.saveAsk = undefined;
+    if (ask?.approved && ask.values === values) return false;
+
+    const profile = Object.values(await this.store.getProfile(session.user)).flat().map((v) => String(v ?? '').toLowerCase());
+    session.filledReview = fields.flatMap((c): AgentFilledReviewItem[] => {
+      const value = this.shownValue(c);
+      const before = session.firstValues?.get(this.fieldKey(session, c)) ?? '';
+      if (value === before) return [];
+      const exact = value.length > 1 && profile.some((v) => v.includes(value.toLowerCase()));
+      return [
+        {
+          label: (c.groupLabel || c.label || c.placeholder || c.name || 'Field').replace(/\s+/g, ' ').trim().slice(0, 80),
+          value: before ? `${before} → ${value || 'empty'}` : value,
+          source: exact ? 'profile' : 'ai',
+          exact,
+        },
+      ];
+    });
+    session.saveAsk = { values, approved: false };
+    session.status = 'waiting_review';
+    session.pauseReason = 'review';
+    session.pauseMessage = `May I press "${(control.text || control.label || 'Save').trim().slice(0, 40)}" on ${getPlatformAdapter(session.platform).name}? Nothing is saved yet.`;
+    this.pushMessage(session, { role: 'agent', kind: 'gate', providerLabel: badge, text: session.pauseMessage });
+    this.emitState(session);
+    return true;
+  }
+
+  /** Enter in a field of a form with a save button can save it, past the question to the user. */
+  private async enterCouldSave(page: Page, controls: AgentDomControl[]): Promise<boolean> {
+    if (!controls.some((c) => saysSave(c))) return false;
+    return page
+      .evaluate(() => {
+        const el = document.activeElement;
+        return el instanceof HTMLButtonElement || (el instanceof HTMLInputElement && Boolean(el.form));
+      })
+      .catch(() => true);
+  }
+
+  private shownValue(control: AgentDomControl): string {
+    if (control.type === 'checkbox' || control.type === 'radio') return control.checked ? 'ticked' : 'not ticked';
+    return (control.selectedText || control.valuePreview || '').trim();
+  }
+
+  private fieldKey(session: ManagedSession, control: AgentDomControl): string {
+    let page = session.currentUrl;
+    try {
+      page = new URL(page).pathname;
+    } catch {
+      // An address that cannot be read is used as it is.
+    }
+    return `${page}|${control.groupLabel ?? ''}|${control.label}|${control.name}|${control.id}`;
   }
 
   private isClaudeWorking(session: ManagedSession): boolean {
@@ -4439,6 +4609,11 @@ export class BrowserAgentService {
     session.lastControlsCount = controls.length;
     session.currentUrl = page.url() || session.currentUrl;
     session.pageTitle = title;
+    session.firstValues ??= new Map();
+    for (const control of controls) {
+      const key = this.fieldKey(session, control);
+      if (!session.firstValues.has(key)) session.firstValues.set(key, this.shownValue(control));
+    }
     return {
       url: session.currentUrl,
       title,
@@ -4467,12 +4642,18 @@ export class BrowserAgentService {
     cfg: AgentProviderConfig,
     message: string,
     job?: { jobTitle?: string; company?: string },
+    /** The task was handed over by the agent in the chat of another site. Its words are not the user's words. */
+    from?: ClaudeSessionState,
   ): Promise<ClaudeTaskResult> {
     if (session.claude?.running) await session.claude.running.catch(() => undefined);
-    const model = cfg.model || getProviderMeta('claude').defaultModel;
+    const model = cfg.model || getProviderMeta(cfg.provider).defaultModel;
     const previous = session.claude;
     const keep =
-      previous && previous.conversation.model === model && previous.conversation.contextTokens < CLAUDE_CONVERSATION_LIMIT;
+      previous &&
+      !from &&
+      previous.conversation.messages.length > 0 &&
+      Boolean(previous.conversation.sessionId) === (cfg.provider === 'claude_code') &&
+      previous.conversation.model === model && previous.conversation.contextTokens < CLAUDE_CONVERSATION_LIMIT;
     const state: ClaudeSessionState = keep
       ? previous
       : {
@@ -4481,16 +4662,19 @@ export class BrowserAgentService {
           running: null,
           inbox: [],
           waiting: null,
-          said: previous?.said ?? [],
-          replies: previous?.replies ?? [],
+          said: from ? [...from.said] : (previous?.said ?? []),
+          replies: from ? [] : (previous?.replies ?? []),
           pressedSend: false,
+          sites: new Map(),
+          delegated: false,
         };
+    state.delegated = Boolean(from);
     session.claude = state;
     const controller = new AbortController();
     state.controller = controller;
     state.waiting = null;
     state.pressedSend = false;
-    state.said.push(message);
+    if (!from) state.said.push(message);
     session.pauseReason = null;
     session.pauseMessage = null;
     session.activeModel = model;
@@ -4507,6 +4691,8 @@ export class BrowserAgentService {
       .finally(() => {
         if (state.controller === controller) state.controller = null;
         state.running = null;
+        // A yes to saving is only good for the turn it was given for.
+        if (session.saveAsk?.approved) session.saveAsk = undefined;
         if (session.pauseReason) {
           state.waiting ??= session.pauseReason === 'review' ? 'review' : 'gate';
         } else if (!session.batchQueue) {
@@ -4521,6 +4707,13 @@ export class BrowserAgentService {
         };
         this.emitCursor(session);
         this.emitState(session);
+        // Written in the last moment of the work: it still gets an answer.
+        if (!controller.signal.aborted && !session.batchQueue && state.inbox.length > 0) {
+          const late = state.inbox.splice(0).join('\n\n');
+          setImmediate(() => {
+            void this.answerChat(session.user, session.platform, late, [late], true).catch(() => undefined);
+          });
+        }
       });
     return state.running;
   }
@@ -4542,11 +4735,15 @@ export class BrowserAgentService {
     };
     working('Reading the page…');
 
-    const [profile, trainedRules] = await Promise.all([
+    if (cfg.provider === 'claude_code' && (await claudePlanOwner(this.store.dataDir)) !== session.user.id) {
+      throw new Error('this account may not use the Claude plan of this computer. Open "AI engine" and choose another engine.');
+    }
+    const [profile, trainedRules, resumeText] = await Promise.all([
       this.store.getProfile(session.user),
       this.store.listTrainedAnswers(session.user.id),
+      this.readResumeText(session.user),
     ]);
-    const tools = createBrowserTools(this.createClaudeHost(session, state, profile, trainedRules, label));
+    const tools = createBrowserTools(this.createClaudeHost(session, state, profile, trainedRules, label, resumeText, cfg));
     const page = await tools.run('read_page', {});
     const isNew = state.conversation.messages.length === 0;
     const earlier = isNew
@@ -4575,7 +4772,9 @@ export class BrowserAgentService {
       content: `${text}\n\nThe browser now:\n${typeof page.content === 'string' ? page.content : ''}`,
     });
 
-    const end = await runClaudeLoop({
+    const runLoop: (options: Parameters<typeof runClaudeLoop>[0]) => Promise<ClaudeLoopEnd> =
+      cfg.provider === 'claude_code' ? runClaudeCodeLoop : runClaudeLoop;
+    const end = await runLoop({
       apiKey: cfg.apiKey,
       baseUrl: cfg.baseUrl,
       system: CLAUDE_AGENT_SYSTEM,
@@ -4607,6 +4806,75 @@ export class BrowserAgentService {
     return { kind: end.kind, outcome: tools.outcome() };
   }
 
+  private async readResumeText(user: AuthUser): Promise<string> {
+    try {
+      const resume = await this.store.readResumeBuffer(user);
+      if (!resume) return '';
+      return (await extractResumeTextAndLinks(resume.buffer, resume.filename, resume.mimeType)).text.trim().slice(0, 20_000);
+    } catch {
+      return '';
+    }
+  }
+
+  private async describeSites(session: ManagedSession): Promise<string> {
+    const connections = await this.store.getPlatforms(session.user);
+    return connections
+      .map((c) => {
+        const here = c.platform === session.platform ? ' (this chat)' : '';
+        return `${c.platform}: ${getPlatformAdapter(c.platform).name}${here}, ${c.sessionSaved ? 'the user signed in before' : 'not signed in yet'}`;
+      })
+      .join('\n');
+  }
+
+  /** Starts a task on another job site. It runs in the browser of that site, with a fresh conversation. */
+  private async startOnSite(session: ManagedSession, state: ClaudeSessionState, cfg: AgentProviderConfig, site: string, task: string): Promise<string> {
+    if (state.delegated || session.batchQueue || session.isBackgroundWorker) {
+      return 'Not started: other sites can only be started from the main chat.';
+    }
+    const connection = (await this.store.getPlatforms(session.user)).find((c) => c.platform === site);
+    if (!connection) return 'Not started: there is no such site. Use an id from list_sites.';
+    if (connection.platform === session.platform) return 'Not started: this is the site you are on. Do it yourself with your other tools.';
+    const working = [...state.sites.keys()].filter((id) => {
+      const other = this.sessions.get(this.sessionKey(session.user.id, id));
+      return other && this.isClaudeWorking(other);
+    });
+    if (working.length >= MAX_OTHER_SITES) return `Not started: ${working.join(' and ')} are still working. Use check_sites first.`;
+    const other = await this.getActivePage(session.user, connection.platform);
+    // A sign-in page that is simply open is no task: the helper sees it and asks the user to sign in.
+    if (this.isClaudeWorking(other) || other.batchQueue || (other.pauseReason && (other.claude?.waiting || other.builtIn || other.saveAsk))) {
+      return `Not started: ${site} is busy or waits for the user.`;
+    }
+    other.abortWork = false;
+    other.requirements = { ...session.requirements };
+    other.activeProvider = cfg.provider;
+    this.pushMessage(other, { role: 'system', kind: 'text', text: `From your chat on ${getPlatformAdapter(session.platform).name}: ${task}` });
+    state.sites.set(connection.platform, task);
+    void this.runClaudeTask(other, cfg, task, undefined, state);
+    return `Started on ${site}.`;
+  }
+
+  /** How the work on the other sites stands. Waits a little while all of them are still working. */
+  private async checkSites(session: ManagedSession, state: ClaudeSessionState, seconds: number): Promise<string> {
+    if (state.sites.size === 0) return 'Nothing was started on other sites.';
+    const until = Date.now() + seconds * 1000;
+    const read = () =>
+      [...state.sites.keys()].map((site) => {
+        const other = this.sessions.get(this.sessionKey(session.user.id, site));
+        const last = other?.messages.filter((m) => m.role === 'agent' && m.kind !== 'thought').at(-1)?.text.slice(0, 700) ?? '';
+        if (!other) return { working: false, text: `${site}: its browser was closed.` };
+        if (this.isClaudeWorking(other)) return { working: true, text: `${site}: working. Last step: ${last}` };
+        if (other.pauseReason) return { working: false, text: `${site}: waits for the user on that site: ${other.pauseMessage ?? last}` };
+        return { working: false, text: `${site}: ended. ${last}` };
+      });
+    const before = read().filter((s) => s.working).length;
+    let now = read();
+    while (before > 0 && now.filter((s) => s.working).length === before && Date.now() < until && !session.abortWork) {
+      await new Promise((resolve) => setTimeout(resolve, 500));
+      now = read();
+    }
+    return now.map((s) => s.text).join('\n');
+  }
+
   /** What the Claude agent may do with this browser tab. */
   private createClaudeHost(
     session: ManagedSession,
@@ -4614,6 +4882,8 @@ export class BrowserAgentService {
     profile: CandidateProfile,
     trainedRules: AgentTrainedAnswer[],
     label: string,
+    resumeText: string,
+    cfg: AgentProviderConfig,
   ): BrowserHost<AgentDomControl> {
     const livePage = (): Page => {
       if (!session.page || session.page.isClosed()) throw new Error('The browser page was closed.');
@@ -4626,6 +4896,10 @@ export class BrowserAgentService {
 
     return {
       scan: () => this.scanPage(session),
+      resumeText: () => resumeText,
+      listSites: () => this.describeSites(session),
+      startOnSite: (site, task) => this.startOnSite(session, state, cfg, site, task),
+      checkSites: (seconds) => this.checkSites(session, state, seconds),
       picture: async () => {
         const buffer = await livePage().screenshot({ type: 'jpeg', quality: 70, timeout: 8000 }).catch(() => null);
         return buffer ? buffer.toString('base64') : null;
@@ -4701,6 +4975,7 @@ export class BrowserAgentService {
         return {
           known: [
             profileText,
+            resumeText,
             ...trainedRules.map((r) => r.answer),
             ...Object.values(session.requirements).filter((v) => typeof v === 'string'),
             ...state.said,
@@ -5248,6 +5523,14 @@ export class BrowserAgentService {
           });
           return results;
         }
+        if (step.key === 'Enter' && (await this.enterCouldSave(session.page, controls))) {
+          results.push({
+            action: 'press_key',
+            ok: false,
+            detail: 'Not pressed: Enter could save this form. Click the option you want, or the save button.',
+          });
+          continue;
+        }
         await session.page.keyboard.press(step.key).catch(() => undefined);
         this.scheduleFallbackFrame(session, 100);
         results.push({ action: 'press_key', ok: true, detail: `Pressed ${step.key}` });
@@ -5418,6 +5701,14 @@ export class BrowserAgentService {
         });
         this.scheduleFallbackFrame(session, 100);
       } else if (step.type === 'click') {
+        if (await this.asksBeforeSave(session, target, controls, badge)) {
+          results.push({
+            action: `click(ctrl=${step.controlIndex})`,
+            ok: true,
+            detail: `Not pressed yet: the user looks at the changes before "${target.text || 'Save'}"`,
+          });
+          return results;
+        }
         if (await this.sendsApplication(session, target, controls)) {
           const resolved = await this.resolveLiveControlBox(session.page, target);
           await this.moveCursorSmoothly(
@@ -7822,8 +8113,8 @@ export class BrowserAgentService {
         jobId: j.id,
         jobTitle: j.title,
         company: j.company,
-        status: i < env.MAX_PARALLEL_JOBS ? 'applying' : 'queued',
-        detail: i < env.MAX_PARALLEL_JOBS ? 'Launching in parallel…' : 'Queued for next wave',
+        status: i < this.parallelJobs(session) ? 'applying' : 'queued',
+        detail: i < this.parallelJobs(session) ? 'Launching in parallel…' : 'Queued for next wave',
         currentUrl: j.jobUrl,
       })),
     };
@@ -7832,7 +8123,7 @@ export class BrowserAgentService {
     this.resetPlanForJobRun(session);
     this.clearCursor(session, `Starting ${orderedJobs[0].title}`);
     this.updatePlanStep(session, 'search', 'done', `${orderedJobs.length} queued job(s) ready`);
-    const parallelCount = Math.min(orderedJobs.length, env.MAX_PARALLEL_JOBS);
+    const parallelCount = Math.min(orderedJobs.length, this.parallelJobs(session));
     this.pushMessage(session, {
       role: 'agent',
       kind: 'action',
@@ -8321,11 +8612,13 @@ export class BrowserAgentService {
         if (result.outcome === 'not_possible' || !options.pauseBeforeSubmit) return 'done';
         claudeDidIt = true;
       } else {
-        this.pushMessage(session, {
-          role: 'system',
-          kind: 'text',
-          text: 'The built-in steps go on with this job.',
-        });
+        // No silent change to the simple rules: the user decides how this job goes on.
+        session.claude!.waiting = 'question';
+        session.status = 'waiting_review';
+        session.pauseReason = 'review';
+        session.pauseMessage = 'I could not finish this job. Nothing was sent. Press "Continue" to try again, or skip it.';
+        this.emitState(session);
+        return 'review';
       }
     }
 
@@ -8934,7 +9227,7 @@ export class BrowserAgentService {
 
     try {
       while (!isStale() && session.batchQueue && session.batchQueue.pendingJobIds.length > 0) {
-        const waveIds = session.batchQueue.pendingJobIds.slice(0, env.MAX_PARALLEL_JOBS);
+        const waveIds = session.batchQueue.pendingJobIds.slice(0, this.parallelJobs(session));
         const jobs = await this.store.listJobs(session.user, { platform: session.platform });
         const jobMap = new Map(jobs.map((j) => [j.id, j]));
         const waveJobs = waveIds

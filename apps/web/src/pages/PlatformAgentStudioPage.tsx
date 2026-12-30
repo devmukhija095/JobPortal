@@ -31,6 +31,7 @@ import type {
 const PROVIDER_DISPLAY: Record<AgentProviderId, string> = {
   builtin: 'Built-in Agent',
   claude: 'Claude API',
+  claude_code: 'My Claude plan',
   antigravity: 'OpenAI-Compatible',
   openai: 'OpenAI-Compatible',
   cursor: 'OpenAI-Compatible',

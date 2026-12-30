@@ -65,6 +65,11 @@ export function encryptSecret(plain: string): string {
   return `${iv.toString('base64url')}.${tag.toString('base64url')}.${enc.toString('base64url')}`;
 }
 
+/** The own Claude plan works without a key, so a key saved for another engine is never handed on. */
+export function agentKeyFor(provider: unknown, encrypted: string): string {
+  return provider === 'claude_code' ? '' : decryptSecret(encrypted);
+}
+
 export function decryptSecret(token: string): string {
   if (!token) return '';
   const [ivB64, tagB64, encB64] = token.split('.');
@@ -263,6 +268,7 @@ export function normalizeAgentProvider(value: unknown): AgentProviderId {
   const allowed: readonly AgentProviderId[] = [
     'builtin',
     'claude',
+    'claude_code',
     'antigravity',
     'openai',
     'cursor',

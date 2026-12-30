@@ -216,6 +216,7 @@ export interface ApplyEvent {
 export const AGENT_PROVIDER_IDS = [
   'builtin',
   'claude',
+  'claude_code',
   'antigravity',
   'openai',
   'cursor',

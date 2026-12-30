@@ -1,5 +1,6 @@
 import type {
   AgentConfigView,
+  ClaudePlanStatus,
   AgentProviderId,
   AgentProviderMeta,
   AgentRequirements,
@@ -359,7 +360,7 @@ export const api = {
     ),
 
   agentGetConfig: () =>
-    request<{ config: AgentConfigView; providers: AgentProviderMeta[] }>('/api/agent/config'),
+    request<{ config: AgentConfigView; providers: AgentProviderMeta[]; claudePlan?: ClaudePlanStatus }>('/api/agent/config'),
 
   agentSaveConfig: (payload: {
     provider: AgentProviderId;

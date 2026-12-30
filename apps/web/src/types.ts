@@ -233,6 +233,7 @@ export interface AgentChatMessage {
 export type AgentProviderId =
   | 'builtin'
   | 'claude'
+  | 'claude_code'
   | 'antigravity'
   | 'openai'
   | 'cursor'
@@ -246,6 +247,14 @@ export interface AgentProviderMeta {
   requiresKey: boolean;
   keyHint: string;
   description: string;
+}
+
+/** The Claude plan the user signed in to on this computer. */
+export interface ClaudePlanStatus {
+  available: boolean;
+  installed: boolean;
+  signedIn: boolean;
+  usesKey: boolean;
 }
 
 export interface AgentConfigView {

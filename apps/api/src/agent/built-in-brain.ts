@@ -179,13 +179,17 @@ export function isProfilePage(page: PageIdentity): boolean {
   return /profile|mnjuser|^\/in\/|resume|\/account|preferences|onboarding/.test(path) || /\bprofile\b/i.test(page.heading);
 }
 
+/** A button that only says "Save", "Update" or the like. */
+export function saysSave(control: { tag: string; type: string; role: string; text: string; label: string }): boolean {
+  if (!['button', 'a'].includes(control.tag) && !['submit', 'button'].includes(control.type) && control.role !== 'button') return false;
+  if (APPLICATION_WORD_RE.test(`${control.text} ${control.label}`)) return false;
+  return SAVE_TEXT_RE.test((control.text || control.label || '').replace(/\s+/g, ' ').trim());
+}
+
 /** "Save" on the profile page of a job site changes the profile only. It is not the button that sends an application. */
 export function isProfileSave(
   control: { tag: string; type: string; role: string; text: string; label: string },
   page: PageIdentity,
 ): boolean {
-  if (!['button', 'a'].includes(control.tag) && !['submit', 'button'].includes(control.type) && control.role !== 'button') return false;
-  const text = (control.text || control.label || '').replace(/\s+/g, ' ').trim();
-  if (APPLICATION_WORD_RE.test(`${control.text} ${control.label}`)) return false;
-  return SAVE_TEXT_RE.test(text) && isProfilePage(page);
+  return saysSave(control) && isProfilePage(page);
 }
