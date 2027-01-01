@@ -1478,15 +1478,9 @@ export function PlatformAgentStudioPage({
 
             {/* Frosted Prompt Composer Dock */}
             <div className="border-t border-line p-3.5">
-              <div className="mb-2.5 flex flex-wrap gap-1.5">
+              <div className="mb-2 flex flex-wrap gap-1.5">
                 {[
                   { label: 'Help me sign in', cmd: 'open login page' },
-                  { label: 'Fill my profile', cmd: 'complete my profile on this site' },
-                  {
-                    label: 'Find and apply',
-                    cmd: `find ${reqs.targetRole} jobs in ${reqs.location} related to my profile and apply`,
-                  },
-                  { label: 'Search jobs', cmd: `search ${reqs.targetRole} in ${reqs.location}` },
                   { label: 'Read this page', cmd: 'inspect page' },
                   { label: 'Fill this form', cmd: 'fill this form' },
                   { label: 'Next step', cmd: 'apply' },
@@ -1497,6 +1491,32 @@ export function PlatformAgentStudioPage({
                     disabled={sendingChat}
                     onClick={() => void handleChatSend(preset.cmd)}
                     className="ap-btn ap-btn-sm ap-btn-secondary"
+                  >
+                    {preset.label}
+                  </button>
+                ))}
+              </div>
+              <div className="mb-2.5 flex flex-wrap items-center gap-1.5">
+                <span className="mr-0.5 text-xs font-medium text-muted">Commands:</span>
+                {[
+                  { label: 'Profile: Site', cmd: `/profile ${platform}` },
+                  { label: 'Profile: All', cmd: '/profile all' },
+                  { label: 'Apply: Site', cmd: `/apply ${platform} ${Math.max(1, Math.min(20, reqs.maxJobsPerBatch || 5))}` },
+                  { label: 'Apply: All', cmd: `/apply all ${Math.max(1, Math.min(20, reqs.maxJobsPerBatch || 5))}` },
+                  { label: 'Status', cmd: '/status' },
+                  { label: 'Report', cmd: '/report' },
+                  { label: 'Stop', cmd: '/stop' },
+                ].map((preset) => (
+                  <button
+                    key={preset.label}
+                    type="button"
+                    disabled={sendingChat}
+                    onClick={() => void handleChatSend(preset.cmd)}
+                    className={
+                      preset.cmd === '/stop'
+                        ? 'ap-btn ap-btn-sm border border-bad-ink/25 bg-bad text-bad-ink hover:opacity-90'
+                        : 'ap-btn ap-btn-sm ap-btn-secondary'
+                    }
                   >
                     {preset.label}
                   </button>
@@ -1519,7 +1539,7 @@ export function PlatformAgentStudioPage({
                       ? 'Type your answer'
                       : snapshot?.status === 'working'
                         ? 'Tell the agent something while it works'
-                        : 'Say what to do: "update my headline to …"'
+                        : 'Say what to do, or try /help, /profile all, /apply all 5, /stop'
                   }
                   className="min-w-0 flex-1 bg-transparent text-xs text-ink placeholder:text-off outline-none"
                 />

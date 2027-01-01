@@ -886,4 +886,44 @@ export const api = {
       draftedCount: number;
       message: string;
     }>('/api/discovery/job-alerts', { method: 'POST' }),
+
+  // ---- Unified Command Runner API ----
+
+  commandsList: () =>
+    request<{
+      commands: Array<{ command: string; usage: string; description: string; kind: string }>;
+      platforms: Array<{
+        platform: PlatformName;
+        sessionSaved: boolean;
+        profileCommand: string;
+        applyCommand: string;
+      }>;
+    }>('/api/commands'),
+
+  commandsRun: (command: string, platform?: PlatformName) =>
+    request<{ ok: boolean; kind: string; message: string; status?: unknown; run?: unknown; report?: AutomationRunReport | null }>(
+      '/api/commands/run',
+      { method: 'POST', body: JSON.stringify({ command, platform }) },
+    ),
+
+  commandsStatus: () =>
+    request<{
+      runId: string | null;
+      state: 'idle' | 'running' | 'completed' | 'stopped' | 'failed';
+      commandKind: 'profile' | 'apply' | null;
+      target: PlatformName | 'all' | null;
+      activePlatform: PlatformName | null;
+      platformsPlanned: PlatformName[];
+      platformsCompleted: Array<{ platform: PlatformName; status: string; detail: string }>;
+      startedAt: string | null;
+      finishedAt: string | null;
+      summary: string;
+      latestReport: AutomationRunReport | null;
+    }>('/api/commands/status'),
+
+  commandsStop: () =>
+    request<{ stopped: boolean; message: string }>('/api/commands/stop', { method: 'POST' }),
+
+  commandsReports: () =>
+    request<{ reports: AutomationRunReport[] }>('/api/commands/reports'),
 };

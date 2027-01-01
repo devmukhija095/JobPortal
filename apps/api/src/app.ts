@@ -12,11 +12,14 @@ import { registerJobRoutes } from './routes/jobs.routes.js';
 import { registerPlatformRoutes } from './routes/platforms.routes.js';
 import { registerProfileRoutes } from './routes/profile.routes.js';
 import { registerAgentRoutes } from './routes/agent.routes.js';
+import { registerCommandsRoutes } from './routes/commands.routes.js';
 import { registerOutreachRoutes } from './routes/outreach.routes.js';
 import { registerDashboardRoutes } from './routes/dashboard.routes.js';
 import { registerPowerRoutes } from './routes/power.routes.js';
+import { formatHelpText, parseCrewCommand } from './agent/commands.js';
 import { AutomationSchedulerService } from './services/automation-scheduler.service.js';
 import { BrowserAgentService } from './services/browser-agent.service.js';
+import { CommandOrchestratorService, formatCommandReport } from './services/command-orchestrator.service.js';
 import { DataStoreService } from './services/data-store.service.js';
 import type { MailTransportFactory } from './services/email-outreach.service.js';
 import type { MxResolver } from './services/email-safety.service.js';
@@ -68,6 +71,7 @@ export async function buildApp(options: BuildAppOptions = {}): Promise<{
   store: DataStoreService;
   runner: PlaywrightRunnerService;
   agent: BrowserAgentService;
+  commands: CommandOrchestratorService;
   scheduler: AutomationSchedulerService;
 }> {
   const app = Fastify({ logger: options.logger ?? true });
@@ -79,6 +83,7 @@ export async function buildApp(options: BuildAppOptions = {}): Promise<{
   await store.init();
   const runner = new PlaywrightRunnerService(store);
   const agent = new BrowserAgentService(store);
+  const commands = new CommandOrchestratorService(store, agent);
   const scheduler = new AutomationSchedulerService(store, agent, {
     mailTransportFactory: options.mailTransportFactory,
     imapClientFactory: options.imapClientFactory,
@@ -88,6 +93,30 @@ export async function buildApp(options: BuildAppOptions = {}): Promise<{
   });
 
   agent.onHumanCheckDone = (user, platform) => scheduler.resumeSiteSearch(user, platform);
+  agent.onCrewCommand = async (user, platform, raw) => {
+    const cmd = parseCrewCommand(raw, platform);
+    if (!cmd) return `Unrecognized command "${raw}". Try /help.`;
+    if (cmd.kind === 'help') return formatHelpText();
+    if (cmd.kind === 'status') {
+      const st = await commands.getStatus(user.id);
+      const activeLine = st.activePlatform ? ` Active: ${st.activePlatform}.` : '';
+      return `Status: ${st.state}.${activeLine} ${st.summary}`;
+    }
+    if (cmd.kind === 'stop') {
+      const res = await commands.stop(user);
+      return res.message;
+    }
+    if (cmd.kind === 'report') {
+      const reports = await commands.listReports(user.id, 20);
+      const selected =
+        cmd.reportId === 'latest'
+          ? reports[0] ?? null
+          : reports.find((r) => r.id === cmd.reportId) ?? null;
+      return formatCommandReport(selected);
+    }
+    const started = await commands.start(user, cmd, platform);
+    return started.message;
+  };
 
   await app.register(websocket);
 
@@ -120,6 +149,7 @@ export async function buildApp(options: BuildAppOptions = {}): Promise<{
   });
   registerJobRoutes(app, store);
   registerAgentRoutes(app, store, agent);
+  registerCommandsRoutes(app, store, commands);
   registerOutreachRoutes(app, store, agent, {
     mailTransportFactory: options.mailTransportFactory,
     imapClientFactory: options.imapClientFactory,
@@ -174,5 +204,5 @@ export async function buildApp(options: BuildAppOptions = {}): Promise<{
     await store.close();
   });
 
-  return { app, store, runner, agent, scheduler };
+  return { app, store, runner, agent, commands, scheduler };
 }

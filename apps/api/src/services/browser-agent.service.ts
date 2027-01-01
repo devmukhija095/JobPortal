@@ -1563,6 +1563,9 @@ export class BrowserAgentService {
   /** Called when the person finished a human check, so a search that waited for it can go on. */
   onHumanCheckDone?: (user: AuthUser, platform: PlatformName) => Promise<boolean>;
 
+  /** Called when the user sends a slash command (/help, /profile, /apply, /status, /report, /stop). */
+  onCrewCommand?: (user: AuthUser, platform: PlatformName, rawMessage: string) => Promise<string | null>;
+
   constructor(private readonly store: DataStoreService) {}
 
   private sessionKey(userId: string, platform: PlatformName): string {
@@ -3676,9 +3679,83 @@ export class BrowserAgentService {
     return this.toSnapshot(session, false);
   }
 
+  /** Append a command status/report message into an already-open session without starting a browser. */
+  pushCommandMessage(userId: string, platform: PlatformName, text: string): void {
+    const existing = this.sessions.get(this.sessionKey(userId, platform));
+    if (!existing) return;
+    this.pushMessage(existing, { role: 'agent', kind: 'action', text });
+  }
+
+  private buildCommandOnlySnapshot(
+    platform: PlatformName,
+    userText: string,
+    replyText: string,
+  ): AgentSessionSnapshot {
+    const adapter = getPlatformAdapter(platform);
+    const now = nowIso();
+    return {
+      platform,
+      platformName: adapter.name,
+      domain: adapter.domain,
+      activeProvider: 'builtin',
+      activeModel: 'commands',
+      status: 'idle',
+      currentUrl: '',
+      pageTitle: '',
+      canGoBack: false,
+      canGoForward: false,
+      sessionSaved: false,
+      pauseReason: null,
+      pauseMessage: null,
+      cursor: {
+        visible: false,
+        x: 0,
+        y: 0,
+        clicking: false,
+        mode: 'idle',
+        label: '',
+        highlightBox: null,
+      },
+      requirements: {
+        targetRole: '',
+        location: '',
+        minSalary: '',
+        noticePeriod: '',
+        workMode: 'any',
+        autoFillProfile: true,
+        pauseOnCaptcha: true,
+        pauseBeforeSubmit: true,
+        maxJobsPerBatch: 5,
+        customNotes: '',
+      },
+      plan: [],
+      messages: [
+        { id: uid('msg'), timestamp: now, role: 'user', kind: 'text', text: userText },
+        { id: uid('msg'), timestamp: now, role: 'agent', kind: 'action', text: replyText },
+      ],
+      lastControlsCount: 0,
+      extractedCount: 0,
+      batchQueue: null,
+      latestFrame: null,
+    };
+  }
+
   async handleChat(user: AuthUser, platform: PlatformName, rawMessage: string): Promise<AgentSessionSnapshot> {
+    const trimmed = rawMessage.trim();
+    if (trimmed.startsWith('/') && this.onCrewCommand) {
+      const reply = await this.onCrewCommand(user, platform, trimmed);
+      if (reply !== null) {
+        const existing = this.sessions.get(this.sessionKey(user.id, platform));
+        if (existing) {
+          this.pushMessage(existing, { role: 'user', kind: 'text', text: trimmed });
+          this.pushMessage(existing, { role: 'agent', kind: 'action', text: reply });
+          return this.toSnapshot(existing, false);
+        }
+        return this.buildCommandOnlySnapshot(platform, trimmed, reply);
+      }
+    }
     const steps = splitSteps(rawMessage);
-    let snapshot = await this.answerChat(user, platform, rawMessage.trim(), steps);
+    let snapshot = await this.answerChat(user, platform, trimmed, steps);
     const session = this.sessions.get(this.sessionKey(user.id, platform));
     // Every message gets an answer, also when a step ended without a word.
     if (session && !this.isClaudeWorking(session) && session.messages.at(-1)?.role === 'user') {
